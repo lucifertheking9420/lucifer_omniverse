@@ -331,3 +331,210 @@ test('Code.gs proxy config saves in PropertiesService without logging token and 
   assert.equal(htmlOut.getXFrameOptionsMode(), 'ALLOWALL');
   assert.ok(htmlOut.getMetaTags().some((m) => m.k === 'viewport' && m.v.includes('viewport-fit=cover')));
 });
+
+test('Watch Player modular architecture, center tap Play/Pause, double-tap seek, and plugin hooks work', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const appJs = fs.readFileSync(path.join(ROOT, 'backend', 'app', 'static', 'app.js'), 'utf8');
+
+  for (const src of [html, appJs]) {
+    assert.ok(src.includes('const PlayerPlugins ='));
+    assert.ok(src.includes('const PlayerState ='));
+    assert.ok(src.includes('const PlayerControls ='));
+    assert.ok(src.includes('const PlayerGestures ='));
+    assert.ok(src.includes('const PlayerEngine ='));
+    assert.ok(src.includes('id="tap-zone-center"'));
+    assert.equal(src.includes('title="Double-tap -10s"'), false);
+    assert.equal(src.includes('title="Double-tap +10s"'), false);
+  }
+
+  // Extract inline script and run in a minimal DOM sandbox to test PlayerGestures & PlayerControls behavior
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch);
+
+  function makeEl(id, extra = {}) {
+    const listeners = {};
+    const attrs = { id };
+    const classes = new Set(extra.classes || []);
+    return {
+      id,
+      _listeners: listeners,
+      children: [],
+      style: {},
+      classList: {
+        add: (c) => classes.add(c),
+        remove: (c) => classes.delete(c),
+        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+        contains: (c) => classes.has(c),
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
+      dispatch: (type, ev = {}) => {
+        const event = {
+          stopPropagation: () => {},
+          preventDefault: () => {},
+          target: null,
+          currentTarget: null,
+          ...ev,
+        };
+        if (!event.target) event.target = extra.defaultTarget || null;
+        (listeners[type] || []).forEach((fn) => fn(event));
+      },
+      querySelectorAll: () => [],
+      appendChild: (child) => { },
+      remove: () => {},
+      closest: (sel) => (extra.closestMatch && extra.closestMatch(sel) ? extra.closestMatch(sel) : null),
+      ...extra,
+    };
+  }
+
+  class FakeHTMLElement {}
+  const videoEl = Object.assign(makeEl('watch-video'), {
+    paused: true,
+    ended: false,
+    currentTime: 50,
+    duration: 200,
+    volume: 1,
+    muted: false,
+    buffered: { length: 1, end: () => 100 },
+    textTracks: [],
+    play() {
+      this.paused = false;
+      this.dispatch('play');
+      this.dispatch('playing');
+      return Promise.resolve();
+    },
+    pause() {
+      this.paused = true;
+      this.dispatch('pause');
+    },
+  });
+
+  const stageEl = makeEl('player-stage');
+  const tapCenter = makeEl('tap-zone-center');
+  const tapLeft = makeEl('tap-zone-left');
+  const tapRight = makeEl('tap-zone-right');
+  const centerPlayBtn = makeEl('player-center-play');
+  const ctrlPlayBtn = makeEl('ctrl-play-btn');
+  const controlsBar = makeEl('player-controls-bar');
+  const stageSlot = makeEl('player-plugin-stage-slot');
+
+  Object.setPrototypeOf(tapCenter, FakeHTMLElement.prototype);
+  Object.setPrototypeOf(tapLeft, FakeHTMLElement.prototype);
+  Object.setPrototypeOf(tapRight, FakeHTMLElement.prototype);
+  Object.setPrototypeOf(centerPlayBtn, FakeHTMLElement.prototype);
+
+  const blockedButton = Object.assign(makeEl('ctrl-play-btn'), {
+    closest: (sel) => (sel.includes('#player-controls-bar') ? controlsBar : sel.includes('button') ? blockedButton : null),
+  });
+  Object.setPrototypeOf(blockedButton, FakeHTMLElement.prototype);
+
+  const elements = {
+    'watch-video': videoEl,
+    'player-stage': stageEl,
+    'tap-zone-center': tapCenter,
+    'tap-zone-left': tapLeft,
+    'tap-zone-right': tapRight,
+    'player-center-play': centerPlayBtn,
+    'ctrl-play-btn': ctrlPlayBtn,
+    'player-controls-bar': controlsBar,
+    'player-plugin-stage-slot': stageSlot,
+  };
+
+  let fakeNow = 10000;
+  const FakeDate = class extends Date {
+    static now() { return fakeNow; }
+  };
+
+  const docListeners = {};
+  const win = {
+    history: { pushState: () => {}, back: () => {}, state: null },
+    addEventListener: () => {},
+    getComputedStyle: () => ({ overflowX: 'visible' }),
+    OmniversePlayerPlugins: null,
+  };
+
+  const domSandbox = {
+    window: win,
+    HTMLElement: FakeHTMLElement,
+    Date: FakeDate,
+    setTimeout: () => 0,
+    clearTimeout: () => {},
+    URL,
+    URLSearchParams,
+    navigator: { maxTouchPoints: 0 },
+    document: {
+      activeElement: null,
+      body: {},
+      fullscreenElement: null,
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements[id] || null,
+      querySelectorAll: () => [],
+      addEventListener: (evt, fn) => { (docListeners[evt] ||= []).push(fn); },
+    },
+  };
+  win.document = domSandbox.document;
+
+  // Expose PlayerControls / PlayerGestures / PlayerPlugins by stripping outer IIFE for direct verification
+  const exposedCode =
+    scriptMatch[1]
+      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+      .replace(/\}\)\(\);\s*$/, '') +
+    '\n;this.__testExports = { PlayerPlugins, PlayerControls, PlayerGestures, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
+  vm.runInNewContext(exposedCode, domSandbox, { filename: 'Index.html' });
+  const exportsObj = domSandbox.__testExports;
+
+  // Register a sample plugin and verify hooks work
+  let pluginBound = false;
+  win.OmniversePlayerPlugins.register({
+    id: 'test-skip-intro',
+    onRenderStageSlots: () => '<button class="ctrl-btn">Skip Intro</button>',
+    onBindMedia: () => { pluginBound = true; },
+  });
+  assert.ok(exportsObj.PlayerPlugins.collectHtml('onRenderStageSlots', {}).includes('Skip Intro'));
+
+  exportsObj.PlayerControls.bindControlBar(videoEl);
+  exportsObj.PlayerGestures.bindStageGestures(videoEl);
+  exportsObj.PlayerPlugins.notify('onBindMedia', {});
+  assert.equal(pluginBound, true);
+
+  // 1. Center click toggles Play when paused -> playing
+  tapCenter.dispatch('click', { target: tapCenter });
+  assert.equal(videoEl.paused, false);
+  assert.equal(ctrlPlayBtn.textContent, 'Pause');
+  assert.equal(centerPlayBtn.classList.contains('paused-hidden'), true);
+
+  // 2. Center click toggles Pause when playing -> paused
+  tapCenter.dispatch('click', { target: tapCenter });
+  assert.equal(videoEl.paused, true);
+  assert.equal(ctrlPlayBtn.textContent, 'Play');
+  assert.equal(centerPlayBtn.classList.contains('paused-hidden'), false);
+
+  // 3. Click originating from control bar does not toggle via stage gesture
+  tapCenter.dispatch('click', { target: blockedButton });
+  assert.equal(videoEl.paused, true);
+
+  // 4. Single tap on left/right does NOT toggle play/pause; double-tap seeks -10s / +10s
+  fakeNow = 20000;
+  tapLeft.dispatch('click', { target: tapLeft });
+  assert.equal(videoEl.paused, true);
+  assert.equal(videoEl.currentTime, 50);
+
+  fakeNow = 20150;
+  tapLeft.dispatch('click', { target: tapLeft });
+  assert.equal(videoEl.currentTime, 40);
+  assert.equal(videoEl.paused, true);
+
+  fakeNow = 21000;
+  tapRight.dispatch('click', { target: tapRight });
+  fakeNow = 21120;
+  tapRight.dispatch('click', { target: tapRight });
+  assert.equal(videoEl.currentTime, 50);
+  assert.equal(videoEl.paused, true);
+
+  // 5. Recent swipe-back blocks accidental center tap
+  exportsObj.setLastSwipe(30000);
+  fakeNow = 30100;
+  tapCenter.dispatch('click', { target: tapCenter });
+  assert.equal(videoEl.paused, true);
+});

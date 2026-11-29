@@ -444,6 +444,9 @@ def test_watch_api_quick_add_actions_proxy_ssrf_and_player_ui() -> None:
     assert "openWatchPlayer" in js_res.text
     assert "switchWatchServer" in js_res.text
     assert "seekRelative" in js_res.text
+    assert "PlayerGestures" in js_res.text
+    assert "PlayerPlugins" in js_res.text
+    assert "tap-zone-center" in js_res.text
     # Strict iframe sandbox excludes allow-popups and allow-top-navigation
     assert 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' in js_res.text
     assert "allow-popups" not in js_res.text

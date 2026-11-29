@@ -1165,6 +1165,7 @@ button:disabled {
   align-items: center;
   justify-content: center;
   cursor: pointer;
+  touch-action: manipulation;
   transition: opacity 0.2s ease, transform 0.15s ease;
 }
 
@@ -1177,16 +1178,35 @@ button:disabled {
   position: absolute;
   top: 0;
   bottom: 58px;
-  width: 34%;
   z-index: 3;
+  touch-action: manipulation;
 }
 
 .player-tap-zone.left {
   left: 0;
+  width: 30%;
+}
+
+.player-tap-zone.center {
+  left: 30%;
+  width: 40%;
+  cursor: pointer;
 }
 
 .player-tap-zone.right {
   right: 0;
+  width: 30%;
+}
+
+.player-plugin-stage-slot {
+  position: absolute;
+  right: 14px;
+  bottom: 70px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
 }
 
 .seek-ripple {
@@ -1211,6 +1231,13 @@ button:disabled {
 
 .seek-ripple.right {
   right: 14%;
+}
+
+.seek-ripple.center {
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: fit-content;
 }
 
 @keyframes rippleFade {
