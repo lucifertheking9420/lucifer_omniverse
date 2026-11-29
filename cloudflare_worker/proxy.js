@@ -1,12 +1,17 @@
 /**
- * Token-Locked Stateless $0 Cloudflare Worker HLS & WebVTT Proxy
- * --------------------------------------------------------------
- * - Requires ?token=... matching env.PROXY_TOKEN via constant-time SHA-256 comparison (403 otherwise).
- * - Enforces HTTPS-only public targets with SSRF protection against localhost/private/internal IPs.
- * - Forwards Referer and Origin headers to upstream media CDNs (e.g. megaplay.buzz / HLS hosts).
- * - Streams .ts / .m4s / .vtt / .mp4 responses directly with zero buffering overhead.
- * - Rewrites relative & absolute URIs inside .m3u8 playlists back through this Worker,
- *   preserving token, referer, and origin parameters.
+ * Token-Locked Stateless $0 Cloudflare Worker HLS & Media Proxy (`lucifer-hls-proxy`)
+ * ---------------------------------------------------------------------------------
+ * - Requires ?token=... or X-Proxy-Token header matching env.PROXY_TOKEN via
+ *   constant-time SHA-256 verification (returns HTTP 403 otherwise).
+ * - Supports lightweight ?ping=1 health check with CORS headers for Settings "Test Proxy".
+ * - Enforces HTTPS-only public targets with SSRF protection against localhost,
+ *   .local/.internal/metadata hosts, and private/loopback/link-local/reserved IPv4 & IPv6.
+ * - Forwards Referer and Origin headers (from ?referer=&origin= or X-Proxy-Referer/Origin,
+ *   defaulting safely to the target origin) to upstream CDNs.
+ * - Streams .ts / .m4s / .mp4 / .vtt responses directly with zero buffering overhead
+ *   and full CORS + OPTIONS preflight support.
+ * - Rewrites relative & absolute segment, variant playlist, #EXT-X-KEY, and #EXT-X-MAP
+ *   URIs inside .m3u8 playlists back through this Worker preserving token, referer, and origin.
  */
 
 const USER_AGENT =
@@ -15,8 +20,8 @@ const USER_AGENT =
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
-  'Access-Control-Allow-Headers': 'Range, Content-Type, Accept, Origin',
-  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Content-Type',
+  'Access-Control-Allow-Headers': 'Range, Content-Type, Accept, Origin, X-Proxy-Token, X-Proxy-Referer, X-Proxy-Origin',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Content-Type, Accept-Ranges',
   'Access-Control-Max-Age': '86400',
 };
 
@@ -213,7 +218,7 @@ export function buildProxiedUrl(workerBaseUrl, targetUrl, { token, referer, orig
 }
 
 /**
- * Rewrites relative and absolute segment/sub-playlist/key URIs inside an .m3u8
+ * Rewrites relative and absolute segment/sub-playlist/key/map URIs inside an .m3u8
  * playlist to route back through the same Worker URL with token, referer, and origin.
  */
 export function rewriteM3u8(playlistText, upstreamBaseUrl, workerBaseUrl, { token, referer, origin }) {
@@ -255,12 +260,21 @@ function isM3u8Response(contentType, targetUrl) {
   }
 }
 
-function isVttUrl(targetUrl) {
+function resolveMediaContentType(upstreamCt, targetUrl) {
+  const lowerCt = String(upstreamCt || '').toLowerCase();
+  let path = '';
   try {
-    return new URL(targetUrl).pathname.toLowerCase().endsWith('.vtt');
+    path = new URL(targetUrl).pathname.toLowerCase();
   } catch {
-    return false;
+    path = '';
   }
+  if (path.endsWith('.vtt')) return 'text/vtt; charset=utf-8';
+  if (!lowerCt || lowerCt === 'application/octet-stream') {
+    if (path.endsWith('.ts')) return 'video/mp2t';
+    if (path.endsWith('.m4s')) return 'video/iso.segment';
+    if (path.endsWith('.mp4')) return 'video/mp4';
+  }
+  return upstreamCt || 'application/octet-stream';
 }
 
 export async function handleRequest(request, env = {}, fetchImpl = fetch) {
@@ -274,7 +288,11 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
 
   const reqUrl = new URL(request.url);
   const expectedToken = typeof env.PROXY_TOKEN === 'string' ? env.PROXY_TOKEN.trim() : '';
-  const providedToken = reqUrl.searchParams.get('token') || '';
+  const providedToken = (
+    reqUrl.searchParams.get('token') ||
+    request.headers.get('X-Proxy-Token') ||
+    ''
+  ).trim();
 
   if (!expectedToken) {
     return textResponse('Forbidden: PROXY_TOKEN secret is not configured on Worker.', 403);
@@ -285,9 +303,9 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return textResponse('Forbidden: Invalid or missing proxy token.', 403);
   }
 
-  // Fast stateless ping endpoint for the Apps Script Settings modal "Test Proxy" button
+  // Lightweight ping endpoint for Apps Script "Test Proxy" verification
   if (reqUrl.searchParams.get('ping') === '1' && !reqUrl.searchParams.get('url')) {
-    return jsonResponse({ ok: true, service: 'omniverse-hls-proxy' }, 200);
+    return jsonResponse({ ok: true, service: 'lucifer-hls-proxy' }, 200);
   }
 
   let targetUrl;
@@ -297,8 +315,8 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return textResponse(err.message || 'Invalid target URL.', err.statusCode || 422);
   }
 
-  const rawReferer = reqUrl.searchParams.get('referer');
-  const rawOrigin = reqUrl.searchParams.get('origin');
+  const rawReferer = reqUrl.searchParams.get('referer') || request.headers.get('X-Proxy-Referer');
+  const rawOrigin = reqUrl.searchParams.get('origin') || request.headers.get('X-Proxy-Origin');
   let safeReferer = '';
   let safeOrigin = '';
 
@@ -311,6 +329,13 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
       safeOrigin = new URL(validatedOriginUrl).origin;
     } else if (safeReferer) {
       safeOrigin = new URL(safeReferer).origin;
+    } else {
+      // Safe default: target CDN's own origin (never leak Apps Script/browser Referer)
+      safeOrigin = new URL(targetUrl).origin;
+      safeReferer = `${safeOrigin}/`;
+    }
+    if (safeOrigin && !safeReferer) {
+      safeReferer = `${safeOrigin}/`;
     }
   } catch (err) {
     return textResponse(err.message || 'Invalid referer or origin URL.', err.statusCode || 422);
@@ -369,12 +394,9 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     });
   }
 
-  // Zero-buffering direct stream pass-through for .ts / .m4s / .vtt / .mp4 / keys
+  // Zero-buffering direct stream pass-through for .ts / .m4s / .mp4 / .vtt / keys
   const outHeaders = new Headers(CORS_HEADERS);
-  const contentType = isVttUrl(finalUrl)
-    ? 'text/vtt; charset=utf-8'
-    : upstreamCt;
-  outHeaders.set('Content-Type', contentType);
+  outHeaders.set('Content-Type', resolveMediaContentType(upstreamCt, finalUrl));
 
   for (const h of ['Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag', 'Last-Modified']) {
     const val = upstreamResp.headers.get(h);

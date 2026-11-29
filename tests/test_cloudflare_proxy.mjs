@@ -54,6 +54,15 @@ test('proxy handles OPTIONS preflight and authenticated ping', async () => {
   assert.equal(pingRes.status, 200);
   const pingJson = await pingRes.json();
   assert.equal(pingJson.ok, true);
+
+  const headerAuthRes = await handleRequest(
+    new Request(`${WORKER_BASE}?ping=1`, {
+      headers: { 'X-Proxy-Token': SECRET_TOKEN },
+    }),
+    { PROXY_TOKEN: SECRET_TOKEN }
+  );
+  assert.equal(headerAuthRes.status, 200);
+  assert.equal((await headerAuthRes.json()).ok, true);
 });
 
 test('SSRF guard blocks non-HTTPS, localhost, private IPs, and metadata endpoints', async () => {
@@ -150,4 +159,12 @@ test('proxy forwards Referer/Origin headers, rewrites m3u8, and streams vtt/ts r
   assert.equal(vttResp.headers.get('Content-Type'), 'text/vtt; charset=utf-8');
   assert.equal(vttResp.headers.get('Access-Control-Allow-Origin'), '*');
   assert.ok((await vttResp.text()).startsWith('WEBVTT'));
+
+  // Default origin/referer fallback when neither referer nor origin param is passed
+  const tsUrl = `${WORKER_BASE}?url=${encodeURIComponent('https://cdn.megaplay.example/sub/seg-002.ts')}&token=${encodeURIComponent(SECRET_TOKEN)}`;
+  const tsResp = await handleRequest(new Request(tsUrl), { PROXY_TOKEN: SECRET_TOKEN }, fakeFetch);
+  assert.equal(tsResp.status, 200);
+  assert.equal(tsResp.headers.get('Content-Type'), 'video/mp2t');
+  assert.equal(captured[2].headers.origin, 'https://cdn.megaplay.example');
+  assert.equal(captured[2].headers.referer, 'https://cdn.megaplay.example/');
 });
