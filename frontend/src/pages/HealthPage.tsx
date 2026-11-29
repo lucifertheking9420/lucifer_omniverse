@@ -100,8 +100,13 @@ export function HealthPage() {
                 </dd>
               </div>
               {health.sheet.error && (
-                <div className="rounded-xl border border-rose-500/30 bg-rose-950/40 p-2.5 text-[11px] text-rose-200">
-                  {health.sheet.error}
+                <div className="space-y-1 rounded-xl border border-rose-500/30 bg-rose-950/40 p-2.5 text-[11px] text-rose-200">
+                  <div>{health.sheet.error}</div>
+                  {health.sheet.diagnostic_hint && (
+                    <div className="text-amber-200/90">
+                      Hint: {health.sheet.diagnostic_hint}
+                    </div>
+                  )}
                 </div>
               )}
             </dl>

@@ -1,16 +1,26 @@
 import { useMemo, useState } from "react";
-import { Layers, Search } from "lucide-react";
+import { Layers, Search, X } from "lucide-react";
 import { AnimeCard } from "../components/AnimeCard";
-import { ANIME_STATUSES, type AnimeRecord, type AnimeStatus } from "../types/media";
+import { UniversalCatalogSection } from "../components/UniversalCatalogSection";
+import { useUniversalSearch } from "../hooks/useUniversalSearch";
+import {
+  ANIME_STATUSES,
+  type AnimeRecord,
+  type AnimeStatus,
+  type CatalogItem,
+} from "../types/media";
+import type { QuickAddStatus } from "../utils/quickAdd";
 
 interface WatchlistPageProps {
   records: AnimeRecord[];
   initialStatusFilter?: AnimeStatus | "All";
   updatingRows: Record<number, boolean>;
   enrichingRows: Record<number, boolean>;
+  addingCatalogKey: string | null;
   onIncrementEpisode: (record: AnimeRecord) => void;
   onEdit: (record: AnimeRecord) => void;
   onEnrich: (record: AnimeRecord) => void;
+  onQuickAddCatalogItem: (item: CatalogItem, status: QuickAddStatus) => Promise<void>;
 }
 
 type SortKey = "row" | "progress" | "rating" | "name";
@@ -20,14 +30,17 @@ export function WatchlistPage({
   initialStatusFilter = "All",
   updatingRows,
   enrichingRows,
+  addingCatalogKey,
   onIncrementEpisode,
   onEdit,
   onEnrich,
+  onQuickAddCatalogItem,
 }: WatchlistPageProps) {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<AnimeStatus | "All">(initialStatusFilter);
   const [groupByFranchise, setGroupByFranchise] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>("row");
+  const universal = useUniversalSearch(search, records);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -72,9 +85,19 @@ export function WatchlistPage({
             type="search"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search title, genre, platform, franchise, arc..."
-            className="w-full rounded-2xl border border-slate-800 bg-[#111827] py-2.5 pl-9 pr-3 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-500/60"
+            placeholder="Search watchlist or discover new anime on Kitsu..."
+            className="w-full rounded-2xl border border-slate-800 bg-[#111827] py-2.5 pl-9 pr-8 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-500/60"
           />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch("")}
+              aria-label="Clear search"
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1 text-slate-400 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-2">
@@ -129,10 +152,28 @@ export function WatchlistPage({
         })}
       </div>
 
+      {/* Section A: Watchlist Matches */}
+      {universal.trimmedQuery && (
+        <div className="flex items-center justify-between">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+            In Your Watchlist ({filtered.length})
+          </h3>
+          <button
+            type="button"
+            onClick={() => setSearch("")}
+            className="text-xs font-semibold text-slate-400 hover:text-slate-200"
+          >
+            Clear search
+          </button>
+        </div>
+      )}
+
       {/* Results */}
       {filtered.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-8 text-center text-xs text-slate-400">
-          No matching anime entries found.
+          {universal.trimmedQuery
+            ? `No matching entries in your watchlist for "${universal.trimmedQuery}".`
+            : "No matching anime entries found."}
         </div>
       ) : grouped ? (
         <div className="space-y-5">
@@ -175,6 +216,21 @@ export function WatchlistPage({
               onEnrich={onEnrich}
             />
           ))}
+        </div>
+      )}
+
+      {/* Section B: Global Kitsu Catalogue Matches */}
+      {universal.trimmedQuery && (
+        <div className="pt-2">
+          <UniversalCatalogSection
+            query={universal.trimmedQuery}
+            hasMinCatalogQuery={universal.hasMinCatalogQuery}
+            results={universal.catalogResults}
+            loading={universal.catalogLoading}
+            error={universal.catalogError}
+            addingKey={addingCatalogKey}
+            onQuickAdd={onQuickAddCatalogItem}
+          />
         </div>
       )}
     </div>

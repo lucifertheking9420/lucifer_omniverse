@@ -9,8 +9,39 @@ import type {
   HealthResponse,
 } from "../types/media";
 
-const API_BASE = (import.meta.env.VITE_API_BASE_URL || "").replace(/\/$/, "");
 const AUTH_STORAGE_KEY = "omniverse_auth_config";
+const DEFAULT_RETRY_DELAYS_MS = [800, 1600, 3200];
+
+export function sanitizeApiBaseUrl(raw?: string): string {
+  if (!raw) return "";
+  let cleaned = raw.trim();
+  if (
+    cleaned.length >= 2 &&
+    ((cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("'") && cleaned.endsWith("'")))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  return cleaned.replace(/\/+$/, "");
+}
+
+export function buildApiUrl(baseUrl: string, path: string): string {
+  const cleanBase = sanitizeApiBaseUrl(baseUrl);
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return `${cleanBase}${normalizedPath}`;
+}
+
+export function isJsonContentType(contentType: string | null): boolean {
+  if (!contentType) return false;
+  const lower = contentType.toLowerCase();
+  return lower.includes("application/json") || lower.includes("+json");
+}
+
+const API_BASE = sanitizeApiBaseUrl(
+  typeof import.meta !== "undefined" && import.meta.env
+    ? (import.meta.env.VITE_API_BASE_URL as string | undefined)
+    : ""
+);
 
 export interface AuthConfig {
   mode: "none" | "api_key" | "bearer";
@@ -47,9 +78,41 @@ export class OmniverseApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+export interface RequestExecutionOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+  retryDelaysMs?: number[];
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function formatTargetLabel(baseUrl: string, url: string): string {
+  if (baseUrl) return baseUrl;
+  if (typeof window !== "undefined" && window.location?.origin) {
+    return `${window.location.origin} (set VITE_API_BASE_URL)`;
+  }
+  return url;
+}
+
+export async function executeRequest<T>(
+  path: string,
+  init: RequestInit = {},
+  options: RequestExecutionOptions = {}
+): Promise<T> {
+  const baseUrl =
+    options.baseUrl !== undefined ? sanitizeApiBaseUrl(options.baseUrl) : API_BASE;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const retryDelaysMs = options.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
+  const url = buildApiUrl(baseUrl, path);
+  const targetLabel = formatTargetLabel(baseUrl, url);
+
   const auth = getAuthConfig();
   const headers = new Headers(init.headers);
+  if (!headers.has("Accept")) {
+    headers.set("Accept", "application/json");
+  }
   if (!headers.has("Content-Type") && init.body) {
     headers.set("Content-Type", "application/json");
   }
@@ -59,31 +122,99 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     headers.set("Authorization", `Bearer ${auth.token}`);
   }
 
-  const response = await fetch(`${API_BASE}${path}`, {
-    ...init,
-    headers,
-  });
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+    const canRetry = attempt < retryDelaysMs.length;
+    let response: Response;
 
-  if (!response.ok) {
-    let detail = `Request failed with status ${response.status}`;
-    let errorCode = "http_error";
     try {
-      const errBody = await response.json();
-      if (typeof errBody.detail === "string") {
-        detail = errBody.detail;
-      } else if (Array.isArray(errBody.detail) && errBody.detail[0]?.msg) {
-        detail = errBody.detail[0].msg;
+      response = await fetchImpl(url, {
+        ...init,
+        headers,
+      });
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        throw err;
       }
-      if (typeof errBody.error_code === "string") {
-        errorCode = errBody.error_code;
+      if (canRetry) {
+        await sleep(retryDelaysMs[attempt]);
+        continue;
       }
-    } catch {
-      // Non-JSON response fallback
+      throw new OmniverseApiError(
+        `Backend is waking up or unreachable at ${targetLabel} — retry in a moment`,
+        0,
+        "network_error"
+      );
     }
-    throw new OmniverseApiError(detail, response.status, errorCode);
+
+    const contentType = response.headers.get("content-type");
+    if (!isJsonContentType(contentType)) {
+      if (canRetry) {
+        await sleep(retryDelaysMs[attempt]);
+        continue;
+      }
+      throw new OmniverseApiError(
+        `Backend is waking up or unreachable at ${targetLabel} — retry in a moment`,
+        response.status || 503,
+        "non_json_response"
+      );
+    }
+
+    let parsedBody: unknown;
+    try {
+      parsedBody = await response.json();
+    } catch {
+      if (canRetry) {
+        await sleep(retryDelaysMs[attempt]);
+        continue;
+      }
+      throw new OmniverseApiError(
+        `Received invalid JSON from backend at ${targetLabel} — retry in a moment`,
+        response.status || 502,
+        "invalid_json"
+      );
+    }
+
+    if (!response.ok) {
+      const errObj =
+        parsedBody && typeof parsedBody === "object"
+          ? (parsedBody as Record<string, unknown>)
+          : {};
+      let detail = `Request failed with status ${response.status}`;
+      let errorCode = "http_error";
+      if (typeof errObj.detail === "string" && errObj.detail.trim()) {
+        detail = errObj.detail;
+      } else if (
+        Array.isArray(errObj.detail) &&
+        errObj.detail[0] &&
+        typeof (errObj.detail[0] as Record<string, unknown>).msg === "string"
+      ) {
+        detail = (errObj.detail[0] as Record<string, unknown>).msg as string;
+      }
+      if (typeof errObj.error_code === "string" && errObj.error_code.trim()) {
+        errorCode = errObj.error_code;
+      }
+
+      const isTransientGatewayStatus =
+        response.status === 502 || response.status === 503 || response.status === 504;
+      if (isTransientGatewayStatus && errorCode !== "configuration_error" && canRetry) {
+        await sleep(retryDelaysMs[attempt]);
+        continue;
+      }
+      throw new OmniverseApiError(detail, response.status, errorCode);
+    }
+
+    return parsedBody as T;
   }
 
-  return (await response.json()) as T;
+  throw new OmniverseApiError(
+    `Backend is waking up or unreachable at ${targetLabel} — retry in a moment`,
+    503,
+    "backend_unreachable"
+  );
+}
+
+async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  return executeRequest<T>(path, init);
 }
 
 export const omniverseApi = {

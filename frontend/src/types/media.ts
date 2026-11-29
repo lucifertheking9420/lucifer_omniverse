@@ -135,6 +135,7 @@ export interface DomainsResponse {
 
 export interface HealthResponse {
   status: "healthy" | "degraded" | "unhealthy";
+  http_status?: number;
   app_name: string;
   version: string;
   auth_enabled: boolean;
@@ -145,6 +146,7 @@ export interface HealthResponse {
     tab_name: string;
     latency_ms: number | null;
     error: string | null;
+    diagnostic_hint?: string | null;
   };
   kpis: {
     valid: boolean;

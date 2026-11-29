@@ -2,20 +2,26 @@ import { useMemo, useState } from "react";
 import { Bookmark, Flame, Layers, Search, Sparkles, Tv, X } from "lucide-react";
 import { AnimeCard } from "../components/AnimeCard";
 import { KpiStrip } from "../components/KpiStrip";
+import { UniversalCatalogSection } from "../components/UniversalCatalogSection";
+import { useUniversalSearch } from "../hooks/useUniversalSearch";
 import {
   ANIME_STATUSES,
   type AnimeBootstrapResponse,
   type AnimeRecord,
+  type CatalogItem,
 } from "../types/media";
+import type { QuickAddStatus } from "../utils/quickAdd";
 import { STATUS_STYLES } from "../utils/status";
 
 interface DashboardPageProps {
   data: AnimeBootstrapResponse;
   updatingRows: Record<number, boolean>;
   enrichingRows: Record<number, boolean>;
+  addingCatalogKey: string | null;
   onIncrementEpisode: (record: AnimeRecord) => void;
   onEdit: (record: AnimeRecord) => void;
   onEnrich: (record: AnimeRecord) => void;
+  onQuickAddCatalogItem: (item: CatalogItem, status: QuickAddStatus) => Promise<void>;
   onOpenWatchlistOngoing: () => void;
 }
 
@@ -23,12 +29,15 @@ export function DashboardPage({
   data,
   updatingRows,
   enrichingRows,
+  addingCatalogKey,
   onIncrementEpisode,
   onEdit,
   onEnrich,
+  onQuickAddCatalogItem,
   onOpenWatchlistOngoing,
 }: DashboardPageProps) {
   const [heroQuery, setHeroQuery] = useState("");
+  const universal = useUniversalSearch(heroQuery, data.records);
 
   const ongoing = useMemo(
     () => data.records.filter((r) => r.status === "Ongoing"),
@@ -99,7 +108,7 @@ export function DashboardPage({
               type="search"
               value={heroQuery}
               onChange={(e) => setHeroQuery(e.target.value)}
-              placeholder="Live search title, arc, genre, platform..."
+              placeholder="Search your sheet or any anime on Kitsu..."
               className="w-full rounded-2xl border border-slate-700/80 bg-slate-950/80 py-2.5 pl-10 pr-9 text-sm text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-400/70"
             />
             {heroQuery && (
@@ -116,41 +125,53 @@ export function DashboardPage({
         </div>
       </section>
 
-      {/* Live Hero Search Results */}
-      {heroQuery.trim() && (
-        <section className="space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-              Search Results ({searchMatches.length})
-            </h3>
-            <button
-              type="button"
-              onClick={() => setHeroQuery("")}
-              className="text-xs font-semibold text-slate-400 hover:text-slate-200"
-            >
-              Clear
-            </button>
-          </div>
-          {searchMatches.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
-              No anime matched &ldquo;{heroQuery}&rdquo;.
+      {/* Universal Search Results (Section A: Sheet Watchlist + Section B: Global Kitsu) */}
+      {universal.trimmedQuery && (
+        <div className="space-y-5">
+          <section className="space-y-3" aria-label="In your watchlist">
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
+                In Your Watchlist ({searchMatches.length})
+              </h3>
+              <button
+                type="button"
+                onClick={() => setHeroQuery("")}
+                className="text-xs font-semibold text-slate-400 hover:text-slate-200"
+              >
+                Clear search
+              </button>
             </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-              {searchMatches.map((record) => (
-                <AnimeCard
-                  key={record.row_number}
-                  record={record}
-                  isUpdating={Boolean(updatingRows[record.row_number])}
-                  isEnriching={Boolean(enrichingRows[record.row_number])}
-                  onIncrementEpisode={onIncrementEpisode}
-                  onEdit={onEdit}
-                  onEnrich={onEnrich}
-                />
-              ))}
-            </div>
-          )}
-        </section>
+            {searchMatches.length === 0 ? (
+              <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-5 text-center text-xs text-slate-400">
+                Not in your Anime Watchlist yet for &ldquo;{universal.trimmedQuery}&rdquo;.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {searchMatches.map((record) => (
+                  <AnimeCard
+                    key={record.row_number}
+                    record={record}
+                    isUpdating={Boolean(updatingRows[record.row_number])}
+                    isEnriching={Boolean(enrichingRows[record.row_number])}
+                    onIncrementEpisode={onIncrementEpisode}
+                    onEdit={onEdit}
+                    onEnrich={onEnrich}
+                  />
+                ))}
+              </div>
+            )}
+          </section>
+
+          <UniversalCatalogSection
+            query={universal.trimmedQuery}
+            hasMinCatalogQuery={universal.hasMinCatalogQuery}
+            results={universal.catalogResults}
+            loading={universal.catalogLoading}
+            error={universal.catalogError}
+            addingKey={addingCatalogKey}
+            onQuickAdd={onQuickAddCatalogItem}
+          />
+        </div>
       )}
 
       {/* KPI Summary Cards */}

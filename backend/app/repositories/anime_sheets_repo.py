@@ -708,8 +708,10 @@ class GoogleSheetsAnimeRepository(MediaRepository):
             latency_ms = round((time.perf_counter() - start) * 1000, 2)
         except (ConfigurationError, OmniverseError, Exception) as exc:
             latency_ms = round((time.perf_counter() - start) * 1000, 2)
+            err_msg = str(exc) or type(exc).__name__
             return HealthResponse(
                 status="unhealthy",
+                http_status=200,
                 app_name=self._settings.app_name,
                 version=self._settings.app_version,
                 auth_enabled=self._settings.auth_enabled,
@@ -719,7 +721,8 @@ class GoogleSheetsAnimeRepository(MediaRepository):
                     spreadsheet_id=self._settings.google_spreadsheet_id,
                     tab_name=self._settings.anime_sheet_tab,
                     latency_ms=latency_ms,
-                    error=str(exc),
+                    error=err_msg,
+                    diagnostic_hint=self._build_diagnostic_hint(exc),
                 ),
                 kpis=KPIHealthDetail(valid=False),
                 formulas=FormulaHealthDetail(b9_valid=False, fg_healthy=False),
@@ -764,6 +767,7 @@ class GoogleSheetsAnimeRepository(MediaRepository):
 
         return HealthResponse(
             status=overall_status,  # type: ignore[arg-type]
+            http_status=200,
             app_name=self._settings.app_name,
             version=self._settings.app_version,
             auth_enabled=self._settings.auth_enabled,
@@ -786,3 +790,23 @@ class GoogleSheetsAnimeRepository(MediaRepository):
             capacity=capacity,
             active_domains=["anime"],
         )
+
+    def _build_diagnostic_hint(self, exc: Exception) -> str:
+        msg = str(exc).lower()
+        exc_name = type(exc).__name__.lower()
+        if "credentials" in msg or "google_service_account" in msg or isinstance(exc, ConfigurationError):
+            return (
+                "Verify GOOGLE_SERVICE_ACCOUNT_JSON (raw or base64) or "
+                "GOOGLE_APPLICATION_CREDENTIALS is set on the backend host."
+            )
+        if "worksheet" in msg or "worksheetnotfound" in exc_name:
+            return (
+                f"Verify tab '{self._settings.anime_sheet_tab}' exists in spreadsheet "
+                f"'{self._settings.google_spreadsheet_id}'."
+            )
+        if "403" in msg or "permission" in msg or "404" in msg or "notfound" in exc_name:
+            return (
+                f"Share spreadsheet '{self._settings.google_spreadsheet_id}' as Editor "
+                "with the Google service account client_email."
+            )
+        return "Check backend logs, Google Sheets API quota, and network connectivity."

@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.api.dependencies import get_tracker_service
 from app.core.config import Settings, get_settings
+from app.core.exceptions import ConfigurationError
 from app.main import create_app
 from app.providers.kitsu import KitsuCatalogProvider
 from app.providers.stubs import TMDBCatalogProvider
@@ -218,3 +219,165 @@ def test_optional_auth_middleware_api_key_and_jwt() -> None:
         "/api/v1/anime/bootstrap", headers={"Authorization": f"Bearer {token}"}
     )
     assert by_jwt.status_code == 200
+
+
+def test_health_always_returns_valid_json_on_failure() -> None:
+    class FailingGateway(FakeSheetGateway):
+        def batch_get(self, ranges, value_render_option="FORMATTED_VALUE"):
+            raise ConfigurationError("Invalid GOOGLE_SERVICE_ACCOUNT_JSON payload.")
+
+    settings = Settings(
+        google_spreadsheet_id="1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4",
+        anime_sheet_tab="Anime Watchlist",
+    )
+    repo = GoogleSheetsAnimeRepository(gateway=FailingGateway(), settings=settings)
+    registry = MediaDomainRegistry()
+    registry.register(
+        info=DomainInfo(
+            id="anime",
+            label="Anime",
+            status="active",
+            description="Anime tracker",
+            catalog_provider="kitsu",
+            storage_target="Google Sheets",
+        ),
+        repository=repo,
+        catalog_provider=None,
+    )
+    service = MediaTrackerService(registry=registry, cache_ttl_seconds=0)
+    app = create_app(settings)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_tracker_service] = lambda: service
+
+    client = TestClient(app, raise_server_exceptions=False)
+    res = client.get("/api/v1/health")
+    assert res.status_code == 200
+    assert res.headers["content-type"].startswith("application/json")
+    body = res.json()
+    assert body["status"] == "unhealthy"
+    assert body["http_status"] == 200
+    assert body["sheet"]["connected"] is False
+    assert "Invalid GOOGLE_SERVICE_ACCOUNT_JSON" in body["sheet"]["error"]
+    assert body["sheet"]["diagnostic_hint"]
+
+
+def test_unhandled_exception_returns_structured_json() -> None:
+    class CrashGateway(FakeSheetGateway):
+        def batch_get(self, ranges, value_render_option="FORMATTED_VALUE"):
+            raise RuntimeError("boom")
+
+    settings = Settings(google_spreadsheet_id="test_sheet")
+    repo = GoogleSheetsAnimeRepository(gateway=CrashGateway(), settings=settings)
+    registry = MediaDomainRegistry()
+    registry.register(
+        info=DomainInfo(
+            id="anime",
+            label="Anime",
+            status="active",
+            description="Anime tracker",
+            catalog_provider="kitsu",
+            storage_target="Google Sheets",
+        ),
+        repository=repo,
+        catalog_provider=None,
+    )
+    service = MediaTrackerService(registry=registry, cache_ttl_seconds=0)
+    app = create_app(settings)
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_tracker_service] = lambda: service
+
+    client = TestClient(app, raise_server_exceptions=False)
+    res = client.get("/api/v1/anime/bootstrap")
+    assert res.status_code == 500
+    assert res.headers["content-type"].startswith("application/json")
+    assert res.json()["error_code"] == "internal_error"
+
+
+def test_universal_search_quick_add_statuses_and_formula_safety() -> None:
+    client, gw = _build_test_client()
+
+    # 1. "+ Watching" (Ongoing): totalEpisodes defaults to 1 if unknown, currentEpisode = 0
+    watching = client.post(
+        "/api/v1/anime",
+        json={
+            "name": "Dandadan",
+            "status": "Ongoing",
+            "episode_watching_now": 0,
+            "episodes_in_season": 12,
+            "genre": "Action, Comedy, Sci-Fi",
+            "catalogue_poster_url": "https://media.kitsu.app/dandadan.jpg",
+            "catalogue_synopsis": "Aliens and ghosts collide.",
+            "catalogue_release_year": 2024,
+            "catalogue_source_url": "https://kitsu.io/anime/dandadan",
+        },
+    )
+    assert watching.status_code == 201
+    w_data = watching.json()
+    assert w_data["row_number"] == 59
+    assert w_data["status"] == "Ongoing"
+    assert w_data["episode_watching_now"] == 0
+    assert w_data["episodes_in_season"] == 12
+    assert gw.cells[(59, 6)] == "=IF(E59>0, D59/E59, 0)"
+    assert gw.cells[(59, 7)] == '=IF(E59>0, SPARKLINE(D59, {"charttype","bar";"max",E59}), "")'
+    assert (59, 2) not in gw.cells
+
+    # 2. "Watch Later" (Plan to Watch): totalEpisodes = 0 when unknown, currentEpisode = 0
+    watch_later = client.post(
+        "/api/v1/anime",
+        json={
+            "name": "Sakamoto Days",
+            "status": "Plan to Watch",
+            "episode_watching_now": 0,
+            "episodes_in_season": 0,
+            "genre": "Action, Comedy",
+            "catalogue_poster_url": "https://media.kitsu.app/sakamoto.jpg",
+            "catalogue_synopsis": "Retired hitman runs a convenience store.",
+            "catalogue_release_year": 2025,
+            "catalogue_source_url": "https://kitsu.io/anime/sakamoto-days",
+        },
+    )
+    assert watch_later.status_code == 201
+    wl_data = watch_later.json()
+    assert wl_data["row_number"] == 60
+    assert wl_data["status"] == "Plan to Watch"
+    assert wl_data["episode_watching_now"] == 0
+    assert wl_data["episodes_in_season"] == 0
+    assert (60, 2) not in gw.cells
+
+    # 3. "Already Watched" (Completed): currentEpisode == totalEpisodes, M:P populated
+    completed = client.post(
+        "/api/v1/anime",
+        json={
+            "name": "Cyberpunk: Edgerunners",
+            "status": "Completed",
+            "episode_watching_now": 10,
+            "episodes_in_season": 10,
+            "genre": "Action, Sci-Fi",
+            "catalogue_poster_url": "https://media.kitsu.app/edgerunners.jpg",
+            "catalogue_synopsis": "Night City street kid becomes an edgerunner.",
+            "catalogue_release_year": 2022,
+            "catalogue_source_url": "https://kitsu.io/anime/cyberpunk-edgerunners",
+        },
+    )
+    assert completed.status_code == 201
+    c_data = completed.json()
+    assert c_data["row_number"] == 61
+    assert c_data["status"] == "Completed"
+    assert c_data["episode_watching_now"] == 10
+    assert c_data["episodes_in_season"] == 10
+    assert c_data["progress_percent"] == 100.0
+    assert c_data["catalogue_poster_url"] == "https://media.kitsu.app/edgerunners.jpg"
+    assert c_data["catalogue_release_year"] == 2022
+    assert (61, 2) not in gw.cells
+
+    # Duplicate check rejects re-adding Dandadan
+    dup = client.post(
+        "/api/v1/anime",
+        json={
+            "name": "dandadan",
+            "status": "Completed",
+            "episode_watching_now": 12,
+            "episodes_in_season": 12,
+        },
+    )
+    assert dup.status_code == 409

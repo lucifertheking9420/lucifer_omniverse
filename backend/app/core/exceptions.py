@@ -3,7 +3,10 @@
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
 class OmniverseError(Exception):
@@ -90,5 +93,43 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "detail": exc.message,
                 "error_code": exc.error_code,
                 "context": exc.context,
+            },
+        )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(
+        _: Request, exc: StarletteHTTPException
+    ) -> JSONResponse:
+        detail = exc.detail if isinstance(exc.detail, str) else str(exc.detail)
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={
+                "detail": detail,
+                "error_code": "http_error",
+                "context": {"status_code": exc.status_code},
+            },
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_exception_handler(
+        _: Request, exc: RequestValidationError
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=422,
+            content={
+                "detail": jsonable_encoder(exc.errors()),
+                "error_code": "validation_error",
+                "context": {},
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(_: Request, exc: Exception) -> JSONResponse:
+        return JSONResponse(
+            status_code=500,
+            content={
+                "detail": f"Internal server error: {exc}",
+                "error_code": "internal_error",
+                "context": {"exception_type": type(exc).__name__},
             },
         )

@@ -19,6 +19,7 @@ import type {
   AnimeStatus,
   CatalogItem,
 } from "./types/media";
+import { buildQuickAddPayload, type QuickAddStatus } from "./utils/quickAdd";
 
 export default function App() {
   const [activeDomain, setActiveDomain] = useState<ActiveDomainId>("anime");
@@ -32,6 +33,7 @@ export default function App() {
 
   const [updatingRows, setUpdatingRows] = useState<Record<number, boolean>>({});
   const [enrichingRows, setEnrichingRows] = useState<Record<number, boolean>>({});
+  const [addingCatalogKey, setAddingCatalogKey] = useState<string | null>(null);
 
   const [formOpen, setFormOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<AnimeRecord | null>(null);
@@ -136,6 +138,30 @@ export default function App() {
     const created = await omniverseApi.createAnime(payload);
     pushToast("success", `Added '${created.name}' to Row ${created.row_number}`);
     await fetchBootstrap(true);
+  };
+
+  const handleQuickAddCatalogItem = async (
+    item: CatalogItem,
+    targetStatus: QuickAddStatus
+  ) => {
+    const key = `${item.external_id}:${targetStatus}`;
+    setAddingCatalogKey(key);
+    try {
+      const payload = buildQuickAddPayload(item, targetStatus);
+      const created = await omniverseApi.createAnime(payload);
+      pushToast(
+        "success",
+        `Added '${created.name}' (${created.status}) to Row ${created.row_number}`
+      );
+      await fetchBootstrap(true);
+    } catch (err) {
+      pushToast(
+        "error",
+        err instanceof Error ? err.message : `Failed to add '${item.title}'.`
+      );
+    } finally {
+      setAddingCatalogKey(null);
+    }
   };
 
   const handleUpdate = async (rowNumber: number, payload: AnimePatchPayload) => {
@@ -255,9 +281,11 @@ export default function App() {
               data={bootstrap}
               updatingRows={updatingRows}
               enrichingRows={enrichingRows}
+              addingCatalogKey={addingCatalogKey}
               onIncrementEpisode={handleIncrementEpisode}
               onEdit={openEditModal}
               onEnrich={(rec) => void handleEnrich(rec)}
+              onQuickAddCatalogItem={handleQuickAddCatalogItem}
               onOpenWatchlistOngoing={() => {
                 setWatchlistFilter("Ongoing");
                 setActiveTab("watchlist");
@@ -270,9 +298,11 @@ export default function App() {
               initialStatusFilter={watchlistFilter}
               updatingRows={updatingRows}
               enrichingRows={enrichingRows}
+              addingCatalogKey={addingCatalogKey}
               onIncrementEpisode={handleIncrementEpisode}
               onEdit={openEditModal}
               onEnrich={(rec) => void handleEnrich(rec)}
+              onQuickAddCatalogItem={handleQuickAddCatalogItem}
             />
           )
         ) : null}

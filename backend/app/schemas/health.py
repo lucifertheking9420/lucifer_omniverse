@@ -14,6 +14,7 @@ class SheetHealthDetail(BaseModel):
     tab_name: str
     latency_ms: Optional[float] = None
     error: Optional[str] = None
+    diagnostic_hint: Optional[str] = None
 
 
 class KPIHealthDetail(BaseModel):
@@ -33,6 +34,7 @@ class FormulaHealthDetail(BaseModel):
 
 class HealthResponse(BaseModel):
     status: Literal["healthy", "degraded", "unhealthy"]
+    http_status: int = 200
     app_name: str
     version: str
     auth_enabled: bool

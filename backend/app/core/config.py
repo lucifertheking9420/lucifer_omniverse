@@ -1,10 +1,19 @@
 """Application configuration loaded exclusively from environment variables."""
 
 from functools import lru_cache
-from typing import List
+from typing import Any, List
 
-from pydantic import AliasChoices, Field
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+def _clean_env_str(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
+    cleaned = value.strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and cleaned[0] in ("'", '"'):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
 
 
 class Settings(BaseSettings):
@@ -54,6 +63,11 @@ class Settings(BaseSettings):
     catalog_http_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
     tmdb_api_key: str = ""
     mal_client_id: str = ""
+
+    @field_validator("google_spreadsheet_id", "anime_sheet_tab", mode="before")
+    @classmethod
+    def sanitize_sheet_identifiers(cls, value: Any) -> Any:
+        return _clean_env_str(value)
 
     @property
     def cors_origin_list(self) -> List[str]:
