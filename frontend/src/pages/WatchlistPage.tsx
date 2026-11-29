@@ -14,6 +14,8 @@ import type { QuickAddStatus } from "../utils/quickAdd";
 interface WatchlistPageProps {
   records: AnimeRecord[];
   initialStatusFilter?: AnimeStatus | "All";
+  searchQuery?: string;
+  onSearchQueryChange?: (q: string) => void;
   updatingRows: Record<number, boolean>;
   enrichingRows: Record<number, boolean>;
   addingCatalogKey: string | null;
@@ -28,6 +30,8 @@ type SortKey = "row" | "progress" | "rating" | "name";
 export function WatchlistPage({
   records,
   initialStatusFilter = "All",
+  searchQuery,
+  onSearchQueryChange,
   updatingRows,
   enrichingRows,
   addingCatalogKey,
@@ -36,7 +40,9 @@ export function WatchlistPage({
   onEnrich,
   onQuickAddCatalogItem,
 }: WatchlistPageProps) {
-  const [search, setSearch] = useState("");
+  const [localSearch, setLocalSearch] = useState("");
+  const search = searchQuery !== undefined ? searchQuery : localSearch;
+  const setSearch = onSearchQueryChange ?? setLocalSearch;
   const [statusFilter, setStatusFilter] = useState<AnimeStatus | "All">(initialStatusFilter);
   const [groupByFranchise, setGroupByFranchise] = useState(false);
   const [sortBy, setSortBy] = useState<SortKey>("row");

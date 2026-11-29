@@ -66,6 +66,7 @@ test("executeRequest sends Accept: application/json and handles HTML non-JSON er
 
 test("executeRequest retries on 502/503 and network errors and succeeds when backend recovers", async () => {
   let calls = 0;
+  const retryReasons: string[] = [];
 
   const mockFetch = (async () => {
     calls += 1;
@@ -97,11 +98,13 @@ test("executeRequest retries on 502/503 and network errors and succeeds when bac
       baseUrl: "https://lucifer-omniverse-api.onrender.com",
       fetchImpl: mockFetch,
       retryDelaysMs: [1, 1, 1],
+      onRetry: (info) => retryReasons.push(info.reason),
     }
   );
 
   assert.equal(result.status, "healthy");
   assert.equal(calls, 4);
+  assert.deepEqual(retryReasons, ["network", "cold_start", "http_503"]);
 });
 
 test("executeRequest does not retry JSON configuration_error 503", async () => {

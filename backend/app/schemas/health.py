@@ -15,6 +15,7 @@ class SheetHealthDetail(BaseModel):
     latency_ms: Optional[float] = None
     error: Optional[str] = None
     diagnostic_hint: Optional[str] = None
+    credential_source: Optional[str] = None
 
 
 class KPIHealthDetail(BaseModel):

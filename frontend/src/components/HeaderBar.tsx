@@ -1,4 +1,4 @@
-import { Film, KeyRound, RefreshCw, Tv } from "lucide-react";
+import { ArrowLeft, Film, KeyRound, RefreshCw, Tv } from "lucide-react";
 
 export type ActiveDomainId = "anime" | "movies";
 
@@ -9,6 +9,8 @@ interface HeaderBarProps {
   isRefreshing: boolean;
   onOpenAuth: () => void;
   hasAuthConfigured: boolean;
+  canGoBack?: boolean;
+  onBack?: () => void;
 }
 
 export function HeaderBar({
@@ -18,11 +20,23 @@ export function HeaderBar({
   isRefreshing,
   onOpenAuth,
   hasAuthConfigured,
+  canGoBack = false,
+  onBack,
 }: HeaderBarProps) {
   return (
     <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#0b0f17]/90 backdrop-blur-xl">
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-3">
         <div className="flex items-center gap-2.5 min-w-0">
+          {canGoBack && onBack && (
+            <button
+              type="button"
+              onClick={onBack}
+              aria-label="Go back"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-800 bg-slate-900/80 text-slate-200 transition hover:border-cyan-500/40 hover:text-cyan-300 md:hidden"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          )}
           <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-cyan-400/20 to-indigo-500/20 ring-1 ring-cyan-400/30">
             <span className="text-sm font-black tracking-tight text-cyan-300">LO</span>
           </div>

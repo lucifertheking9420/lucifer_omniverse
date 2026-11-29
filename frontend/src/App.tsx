@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertTriangle, RefreshCw } from "lucide-react";
 import { getAuthConfig, omniverseApi } from "./api/client";
 import { AnimeFormModal } from "./components/AnimeFormModal";
@@ -6,7 +6,9 @@ import { AuthModal } from "./components/AuthModal";
 import { BottomNav, type NavTab } from "./components/BottomNav";
 import { HeaderBar, type ActiveDomainId } from "./components/HeaderBar";
 import { MoviesComingSoon } from "./components/MoviesComingSoon";
+import { SwipeBackIndicator } from "./components/SwipeBackIndicator";
 import { ToastStack, type ToastMessage } from "./components/ToastStack";
+import { useEdgeSwipeBack } from "./hooks/useEdgeSwipeBack";
 import { DashboardPage } from "./pages/DashboardPage";
 import { DiscoverPage } from "./pages/DiscoverPage";
 import { HealthPage } from "./pages/HealthPage";
@@ -19,16 +21,26 @@ import type {
   AnimeStatus,
   CatalogItem,
 } from "./types/media";
+import {
+  canNavigateBack,
+  pushNavSnapshot,
+  resolveBackAction,
+  type NavViewSnapshot,
+} from "./utils/navigationStack";
 import { buildQuickAddPayload, type QuickAddStatus } from "./utils/quickAdd";
 
 export default function App() {
   const [activeDomain, setActiveDomain] = useState<ActiveDomainId>("anime");
   const [activeTab, setActiveTab] = useState<NavTab>("dashboard");
   const [watchlistFilter, setWatchlistFilter] = useState<AnimeStatus | "All">("All");
+  const [navStack, setNavStack] = useState<NavViewSnapshot[]>([]);
+  const [dashboardQuery, setDashboardQuery] = useState("");
+  const [watchlistQuery, setWatchlistQuery] = useState("");
 
   const [bootstrap, setBootstrap] = useState<AnimeBootstrapResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
+  const [wakingStatus, setWakingStatus] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [updatingRows, setUpdatingRows] = useState<Record<number, boolean>>({});
@@ -65,8 +77,13 @@ export default function App() {
       setLoading(true);
     }
     setLoadError(null);
+    setWakingStatus(null);
     try {
-      const data = await omniverseApi.bootstrapAnime(forceRefresh);
+      const data = await omniverseApi.bootstrapAnime(forceRefresh, (info) => {
+        setWakingStatus(
+          `Waking up Render backend (attempt ${info.attempt}/${info.maxAttempts})… Free-tier cold starts can take up to 30s.`
+        );
+      });
       setBootstrap(data);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to load Anime Watchlist.";
@@ -74,12 +91,164 @@ export default function App() {
     } finally {
       setLoading(false);
       setRefreshing(false);
+      setWakingStatus(null);
     }
   }, []);
 
   useEffect(() => {
     void fetchBootstrap(false);
   }, [fetchBootstrap]);
+
+  const browserInternalDepthRef = useRef(0);
+
+  const pushHistoryEntry = useCallback(
+    (snapshot: NavViewSnapshot) => {
+      setNavStack((prev) => pushNavSnapshot(prev, snapshot));
+      if (typeof window !== "undefined" && window.history?.pushState) {
+        browserInternalDepthRef.current += 1;
+        window.history.pushState({ omniverseInternal: true }, "");
+      }
+    },
+    []
+  );
+
+  const navigateTo = useCallback(
+    (next: NavViewSnapshot) => {
+      const current: NavViewSnapshot = {
+        domain: activeDomain,
+        tab: activeTab,
+        watchlistFilter,
+      };
+      if (
+        current.domain === next.domain &&
+        current.tab === next.tab &&
+        current.watchlistFilter === next.watchlistFilter
+      ) {
+        return;
+      }
+      pushHistoryEntry(current);
+      setActiveDomain(next.domain);
+      setActiveTab(next.tab);
+      setWatchlistFilter(next.watchlistFilter);
+    },
+    [activeDomain, activeTab, watchlistFilter, pushHistoryEntry]
+  );
+
+  const navContext = {
+    domain: activeDomain,
+    tab: activeTab,
+    watchlistFilter,
+    formOpen,
+    authModalOpen,
+    dashboardQuery,
+    watchlistQuery,
+    stack: navStack,
+  };
+
+  const canGoBack = canNavigateBack(navContext);
+
+  const applyInternalBack = useCallback(() => {
+    const action = resolveBackAction({
+      domain: activeDomain,
+      tab: activeTab,
+      watchlistFilter,
+      formOpen,
+      authModalOpen,
+      dashboardQuery,
+      watchlistQuery,
+      stack: navStack,
+    });
+
+    switch (action.type) {
+      case "close_form_modal":
+        setFormOpen(false);
+        break;
+      case "close_auth_modal":
+        setAuthModalOpen(false);
+        break;
+      case "clear_dashboard_search":
+        setDashboardQuery("");
+        break;
+      case "clear_watchlist_search":
+        setWatchlistQuery("");
+        break;
+      case "pop_view":
+        setNavStack(action.remainingStack);
+        setActiveDomain(action.next.domain);
+        setActiveTab(action.next.tab);
+        setWatchlistFilter(action.next.watchlistFilter);
+        break;
+      case "reset_root":
+        setActiveDomain("anime");
+        setActiveTab("dashboard");
+        setWatchlistFilter("All");
+        break;
+      case "none":
+        break;
+    }
+  }, [
+    activeDomain,
+    activeTab,
+    watchlistFilter,
+    formOpen,
+    authModalOpen,
+    dashboardQuery,
+    watchlistQuery,
+    navStack,
+  ]);
+
+  const handleBack = useCallback(() => {
+    const action = resolveBackAction({
+      domain: activeDomain,
+      tab: activeTab,
+      watchlistFilter,
+      formOpen,
+      authModalOpen,
+      dashboardQuery,
+      watchlistQuery,
+      stack: navStack,
+    });
+    if (action.type === "none") return;
+
+    applyInternalBack();
+
+    // Sync browser history entry only when we explicitly pushed an internal state
+    if (
+      action.type === "pop_view" &&
+      browserInternalDepthRef.current > 0 &&
+      typeof window !== "undefined" &&
+      window.history.state?.omniverseInternal === true
+    ) {
+      browserInternalDepthRef.current -= 1;
+      window.history.back();
+    }
+  }, [
+    activeDomain,
+    activeTab,
+    watchlistFilter,
+    formOpen,
+    authModalOpen,
+    dashboardQuery,
+    watchlistQuery,
+    navStack,
+    applyInternalBack,
+  ]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (browserInternalDepthRef.current > 0) {
+        browserInternalDepthRef.current -= 1;
+      }
+      applyInternalBack();
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [applyInternalBack]);
+
+  const edgeSwipe = useEdgeSwipeBack({
+    enabled: canGoBack,
+    onBack: handleBack,
+  });
 
   // One-tap +1 Episode with optimistic UI update and rollback on failure
   const handleIncrementEpisode = async (record: AnimeRecord) => {
@@ -218,18 +387,28 @@ export default function App() {
     <div className="min-h-screen bg-[#0b0f17] text-slate-100 pb-24">
       <HeaderBar
         activeDomain={activeDomain}
-        onSelectDomain={setActiveDomain}
+        onSelectDomain={(domain) =>
+          navigateTo({ domain, tab: activeTab, watchlistFilter })
+        }
         onRefresh={() => void fetchBootstrap(true)}
         isRefreshing={refreshing}
         onOpenAuth={() => setAuthModalOpen(true)}
         hasAuthConfigured={hasAuthConfigured}
+        canGoBack={canGoBack}
+        onBack={handleBack}
       />
+
+      <SwipeBackIndicator swipe={edgeSwipe} />
 
       <ToastStack toasts={toasts} onDismiss={dismissToast} />
 
       <main className="mx-auto max-w-6xl px-4 py-5">
         {activeDomain === "movies" ? (
-          <MoviesComingSoon onBackToAnime={() => setActiveDomain("anime")} />
+          <MoviesComingSoon
+            onBackToAnime={() =>
+              navigateTo({ domain: "anime", tab: activeTab, watchlistFilter })
+            }
+          />
         ) : activeTab === "health" ? (
           <HealthPage />
         ) : activeTab === "discover" ? (
@@ -240,6 +419,11 @@ export default function App() {
           />
         ) : loading && !bootstrap ? (
           <div className="space-y-4">
+            {wakingStatus && (
+              <div className="rounded-2xl border border-cyan-500/35 bg-cyan-950/40 px-4 py-3 text-xs text-cyan-200">
+                {wakingStatus}
+              </div>
+            )}
             <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
               {Array.from({ length: 6 }).map((_, idx) => (
                 <div
@@ -268,7 +452,9 @@ export default function App() {
               </button>
               <button
                 type="button"
-                onClick={() => setActiveTab("health")}
+                onClick={() =>
+                  navigateTo({ domain: activeDomain, tab: "health", watchlistFilter })
+                }
                 className="rounded-xl border border-slate-700 px-4 py-2 text-xs font-semibold text-slate-200"
               >
                 Open Diagnostics
@@ -279,6 +465,8 @@ export default function App() {
           activeTab === "dashboard" ? (
             <DashboardPage
               data={bootstrap}
+              searchQuery={dashboardQuery}
+              onSearchQueryChange={setDashboardQuery}
               updatingRows={updatingRows}
               enrichingRows={enrichingRows}
               addingCatalogKey={addingCatalogKey}
@@ -287,8 +475,11 @@ export default function App() {
               onEnrich={(rec) => void handleEnrich(rec)}
               onQuickAddCatalogItem={handleQuickAddCatalogItem}
               onOpenWatchlistOngoing={() => {
-                setWatchlistFilter("Ongoing");
-                setActiveTab("watchlist");
+                navigateTo({
+                  domain: "anime",
+                  tab: "watchlist",
+                  watchlistFilter: "Ongoing",
+                });
               }}
             />
           ) : (
@@ -296,6 +487,8 @@ export default function App() {
               key={watchlistFilter}
               records={bootstrap.records}
               initialStatusFilter={watchlistFilter}
+              searchQuery={watchlistQuery}
+              onSearchQueryChange={setWatchlistQuery}
               updatingRows={updatingRows}
               enrichingRows={enrichingRows}
               addingCatalogKey={addingCatalogKey}
@@ -311,9 +504,11 @@ export default function App() {
       <BottomNav
         activeTab={activeTab}
         onSelectTab={(tab) => {
-          if (activeDomain !== "anime") setActiveDomain("anime");
-          if (tab === "watchlist") setWatchlistFilter("All");
-          setActiveTab(tab);
+          navigateTo({
+            domain: "anime",
+            tab,
+            watchlistFilter: tab === "watchlist" ? "All" : watchlistFilter,
+          });
         }}
         onOpenAdd={() => openAddModal()}
       />

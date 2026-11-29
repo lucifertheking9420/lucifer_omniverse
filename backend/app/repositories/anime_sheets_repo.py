@@ -709,6 +709,7 @@ class GoogleSheetsAnimeRepository(MediaRepository):
         except (ConfigurationError, OmniverseError, Exception) as exc:
             latency_ms = round((time.perf_counter() - start) * 1000, 2)
             err_msg = str(exc) or type(exc).__name__
+            cred_source = getattr(self._gateway, "last_credential_source", None)
             return HealthResponse(
                 status="unhealthy",
                 http_status=200,
@@ -723,6 +724,7 @@ class GoogleSheetsAnimeRepository(MediaRepository):
                     latency_ms=latency_ms,
                     error=err_msg,
                     diagnostic_hint=self._build_diagnostic_hint(exc),
+                    credential_source=cred_source,
                 ),
                 kpis=KPIHealthDetail(valid=False),
                 formulas=FormulaHealthDetail(b9_valid=False, fg_healthy=False),
@@ -765,6 +767,7 @@ class GoogleSheetsAnimeRepository(MediaRepository):
             "healthy" if (kpi_health.valid and b9_valid and fg_healthy) else "degraded"
         )
 
+        cred_source = getattr(self._gateway, "last_credential_source", None)
         return HealthResponse(
             status=overall_status,  # type: ignore[arg-type]
             http_status=200,
@@ -777,6 +780,7 @@ class GoogleSheetsAnimeRepository(MediaRepository):
                 spreadsheet_id=self._settings.google_spreadsheet_id,
                 tab_name=self._settings.anime_sheet_tab,
                 latency_ms=latency_ms,
+                credential_source=cred_source,
             ),
             kpis=kpi_health,
             formulas=FormulaHealthDetail(
@@ -796,8 +800,9 @@ class GoogleSheetsAnimeRepository(MediaRepository):
         exc_name = type(exc).__name__.lower()
         if "credentials" in msg or "google_service_account" in msg or isinstance(exc, ConfigurationError):
             return (
-                "Verify GOOGLE_SERVICE_ACCOUNT_JSON (raw or base64) or "
-                "GOOGLE_APPLICATION_CREDENTIALS is set on the backend host."
+                "In Render -> Environment, paste the full Google service-account JSON "
+                "into GOOGLE_SERVICE_ACCOUNT_JSON (or base64 into GOOGLE_SERVICE_ACCOUNT_BASE64, "
+                "or Secret File /etc/secrets/credentials.json), and share the sheet with client_email."
             )
         if "worksheet" in msg or "worksheetnotfound" in exc_name:
             return (

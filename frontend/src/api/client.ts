@@ -10,7 +10,7 @@ import type {
 } from "../types/media";
 
 const AUTH_STORAGE_KEY = "omniverse_auth_config";
-const DEFAULT_RETRY_DELAYS_MS = [800, 1600, 3200];
+const DEFAULT_RETRY_DELAYS_MS = [1200, 2500, 4500, 7000];
 
 export function sanitizeApiBaseUrl(raw?: string): string {
   if (!raw) return "";
@@ -42,6 +42,10 @@ const API_BASE = sanitizeApiBaseUrl(
     ? (import.meta.env.VITE_API_BASE_URL as string | undefined)
     : ""
 );
+
+export function getApiBaseUrl(): string {
+  return API_BASE;
+}
 
 export interface AuthConfig {
   mode: "none" | "api_key" | "bearer";
@@ -78,10 +82,18 @@ export class OmniverseApiError extends Error {
   }
 }
 
+export interface RetryProgressInfo {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  reason: string;
+}
+
 export interface RequestExecutionOptions {
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   retryDelaysMs?: number[];
+  onRetry?: (info: RetryProgressInfo) => void;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -136,7 +148,14 @@ export async function executeRequest<T>(
         throw err;
       }
       if (canRetry) {
-        await sleep(retryDelaysMs[attempt]);
+        const delayMs = retryDelaysMs[attempt];
+        options.onRetry?.({
+          attempt: attempt + 1,
+          maxAttempts: retryDelaysMs.length,
+          delayMs,
+          reason: "network",
+        });
+        await sleep(delayMs);
         continue;
       }
       throw new OmniverseApiError(
@@ -149,7 +168,14 @@ export async function executeRequest<T>(
     const contentType = response.headers.get("content-type");
     if (!isJsonContentType(contentType)) {
       if (canRetry) {
-        await sleep(retryDelaysMs[attempt]);
+        const delayMs = retryDelaysMs[attempt];
+        options.onRetry?.({
+          attempt: attempt + 1,
+          maxAttempts: retryDelaysMs.length,
+          delayMs,
+          reason: "cold_start",
+        });
+        await sleep(delayMs);
         continue;
       }
       throw new OmniverseApiError(
@@ -164,7 +190,14 @@ export async function executeRequest<T>(
       parsedBody = await response.json();
     } catch {
       if (canRetry) {
-        await sleep(retryDelaysMs[attempt]);
+        const delayMs = retryDelaysMs[attempt];
+        options.onRetry?.({
+          attempt: attempt + 1,
+          maxAttempts: retryDelaysMs.length,
+          delayMs,
+          reason: "invalid_json",
+        });
+        await sleep(delayMs);
         continue;
       }
       throw new OmniverseApiError(
@@ -197,7 +230,14 @@ export async function executeRequest<T>(
       const isTransientGatewayStatus =
         response.status === 502 || response.status === 503 || response.status === 504;
       if (isTransientGatewayStatus && errorCode !== "configuration_error" && canRetry) {
-        await sleep(retryDelaysMs[attempt]);
+        const delayMs = retryDelaysMs[attempt];
+        options.onRetry?.({
+          attempt: attempt + 1,
+          maxAttempts: retryDelaysMs.length,
+          delayMs,
+          reason: `http_${response.status}`,
+        });
+        await sleep(delayMs);
         continue;
       }
       throw new OmniverseApiError(detail, response.status, errorCode);
@@ -213,16 +253,23 @@ export async function executeRequest<T>(
   );
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-  return executeRequest<T>(path, init);
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  options: RequestExecutionOptions = {}
+): Promise<T> {
+  return executeRequest<T>(path, init, options);
 }
 
 export const omniverseApi = {
-  getHealth: () => request<HealthResponse>("/api/v1/health"),
+  getHealth: (onRetry?: (info: RetryProgressInfo) => void) =>
+    request<HealthResponse>("/api/v1/health", {}, { onRetry }),
   getDomains: () => request<DomainsResponse>("/api/v1/domains"),
-  bootstrapAnime: (refresh = false) =>
+  bootstrapAnime: (refresh = false, onRetry?: (info: RetryProgressInfo) => void) =>
     request<AnimeBootstrapResponse>(
-      `/api/v1/anime/bootstrap${refresh ? "?refresh=true" : ""}`
+      `/api/v1/anime/bootstrap${refresh ? "?refresh=true" : ""}`,
+      {},
+      { onRetry }
     ),
   createAnime: (payload: AnimeCreatePayload) =>
     request<AnimeRecord>("/api/v1/anime", {

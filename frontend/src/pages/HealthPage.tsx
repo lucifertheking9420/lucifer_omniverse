@@ -1,23 +1,31 @@
 import { useEffect, useState } from "react";
 import { Activity, AlertTriangle, CheckCircle2, Database, RefreshCw, ShieldCheck } from "lucide-react";
-import { omniverseApi } from "../api/client";
+import { getApiBaseUrl, omniverseApi } from "../api/client";
 import type { HealthResponse } from "../types/media";
 
 export function HealthPage() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [wakingStatus, setWakingStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const apiEndpoint = getApiBaseUrl() || (typeof window !== "undefined" ? window.location.origin : "relative");
 
   const runCheck = async () => {
     setLoading(true);
     setError(null);
+    setWakingStatus(null);
     try {
-      const res = await omniverseApi.getHealth();
+      const res = await omniverseApi.getHealth((info) => {
+        setWakingStatus(
+          `Backend is waking up (${info.reason}) — retrying (${info.attempt}/${info.maxAttempts})...`
+        );
+      });
       setHealth(res);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to run health diagnostics.");
     } finally {
       setLoading(false);
+      setWakingStatus(null);
     }
   };
 
@@ -47,6 +55,12 @@ export function HealthPage() {
           <span>Run Check</span>
         </button>
       </div>
+
+      {wakingStatus && (
+        <div className="rounded-2xl border border-cyan-500/35 bg-cyan-950/40 p-3 text-xs text-cyan-200">
+          {wakingStatus}
+        </div>
+      )}
 
       {error && (
         <div className="rounded-2xl border border-rose-500/40 bg-rose-950/60 p-4 text-xs text-rose-200">
@@ -78,15 +92,33 @@ export function HealthPage() {
 
             <dl className="mt-3 space-y-2 text-xs">
               <div className="flex justify-between gap-2">
+                <dt className="text-slate-400">API Endpoint</dt>
+                <dd className="truncate font-mono text-[11px] text-cyan-300">{apiEndpoint}</dd>
+              </div>
+              <div className="flex justify-between gap-2">
                 <dt className="text-slate-400">Connected</dt>
                 <dd className="font-semibold text-slate-200">
                   {health.sheet.connected ? "Yes" : "No"}
                 </dd>
               </div>
               <div className="flex justify-between gap-2">
+                <dt className="text-slate-400">Spreadsheet ID</dt>
+                <dd className="truncate font-mono text-[11px] text-slate-300">
+                  {health.sheet.spreadsheet_id}
+                </dd>
+              </div>
+              <div className="flex justify-between gap-2">
                 <dt className="text-slate-400">Tab</dt>
                 <dd className="font-semibold text-slate-200">{health.sheet.tab_name}</dd>
               </div>
+              {health.sheet.credential_source && (
+                <div className="flex justify-between gap-2">
+                  <dt className="text-slate-400">Credential Source</dt>
+                  <dd className="truncate font-mono text-[11px] text-slate-300">
+                    {health.sheet.credential_source}
+                  </dd>
+                </div>
+              )}
               <div className="flex justify-between gap-2">
                 <dt className="text-slate-400">Latency</dt>
                 <dd className="font-semibold text-cyan-300 tabular-nums">
@@ -100,11 +132,11 @@ export function HealthPage() {
                 </dd>
               </div>
               {health.sheet.error && (
-                <div className="space-y-1 rounded-xl border border-rose-500/30 bg-rose-950/40 p-2.5 text-[11px] text-rose-200">
-                  <div>{health.sheet.error}</div>
+                <div className="space-y-1.5 rounded-xl border border-rose-500/30 bg-rose-950/40 p-2.5 text-[11px] text-rose-200">
+                  <div className="font-medium">{health.sheet.error}</div>
                   {health.sheet.diagnostic_hint && (
-                    <div className="text-amber-200/90">
-                      Hint: {health.sheet.diagnostic_hint}
+                    <div className="text-amber-200/95">
+                      Next step: {health.sheet.diagnostic_hint}
                     </div>
                   )}
                 </div>

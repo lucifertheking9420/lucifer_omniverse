@@ -147,6 +147,7 @@ export interface HealthResponse {
     latency_ms: number | null;
     error: string | null;
     diagnostic_hint?: string | null;
+    credential_source?: string | null;
   };
   kpis: {
     valid: boolean;

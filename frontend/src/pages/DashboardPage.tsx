@@ -15,6 +15,8 @@ import { STATUS_STYLES } from "../utils/status";
 
 interface DashboardPageProps {
   data: AnimeBootstrapResponse;
+  searchQuery?: string;
+  onSearchQueryChange?: (q: string) => void;
   updatingRows: Record<number, boolean>;
   enrichingRows: Record<number, boolean>;
   addingCatalogKey: string | null;
@@ -27,6 +29,8 @@ interface DashboardPageProps {
 
 export function DashboardPage({
   data,
+  searchQuery,
+  onSearchQueryChange,
   updatingRows,
   enrichingRows,
   addingCatalogKey,
@@ -36,7 +40,9 @@ export function DashboardPage({
   onQuickAddCatalogItem,
   onOpenWatchlistOngoing,
 }: DashboardPageProps) {
-  const [heroQuery, setHeroQuery] = useState("");
+  const [localHeroQuery, setLocalHeroQuery] = useState("");
+  const heroQuery = searchQuery !== undefined ? searchQuery : localHeroQuery;
+  const setHeroQuery = onSearchQueryChange ?? setLocalHeroQuery;
   const universal = useUniversalSearch(heroQuery, data.records);
 
   const ongoing = useMemo(
