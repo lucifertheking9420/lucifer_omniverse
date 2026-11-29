@@ -38,6 +38,34 @@
     updatingRows: {},
     enrichingRows: {},
     syncCount: 0,
+    player: {
+      open: false,
+      loading: false,
+      error: null,
+      slug: "",
+      title: "",
+      episode: 1,
+      audioType: "sub",
+      serverIdx: 0,
+      data: null,
+      failedServers: {},
+      fallbackPrompt: null,
+      metaItem: null,
+      hlsInstance: null,
+      iframeTimer: null,
+      pendingSeekTime: null,
+      ccEnabled: true,
+      selectedTrackIdx: 0,
+      playing: false,
+      currentTime: 0,
+      duration: 0,
+      bufferedPct: 0,
+      volume: 1,
+      muted: false,
+      useProxy: false,
+      savingToSheet: false,
+      rippleDir: null,
+    },
   };
 
   let catalogDebounceTimer = null;
@@ -179,7 +207,7 @@
   let internalBrowserDepth = 0;
 
   function canGoBack() {
-    if (state.formOpen || state.authModalOpen) return true;
+    if (state.player.open || state.formOpen || state.authModalOpen) return true;
     if (state.domain === "anime" && state.tab === "dashboard" && state.dashboardQuery.trim()) return true;
     if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistQuery.trim()) return true;
     if (state.navStack.length > 0) return true;
@@ -211,6 +239,10 @@
   }
 
   function applyBack(fromPopState = false) {
+    if (state.player.open) {
+      closeWatchPlayer(fromPopState);
+      return;
+    }
     if (state.formOpen) {
       closeAnimeModal();
       return;
@@ -268,6 +300,14 @@
     function hasScrolledXParent(target) {
       let node = target instanceof HTMLElement ? target : null;
       while (node && node !== document.body) {
+        if (
+          node.classList.contains("seek-track-wrap") ||
+          node.classList.contains("seek-slider") ||
+          node.classList.contains("volume-slider") ||
+          node.classList.contains("episode-strip")
+        ) {
+          return true;
+        }
         const st = window.getComputedStyle(node);
         if ((st.overflowX === "auto" || st.overflowX === "scroll") && node.scrollWidth > node.clientWidth + 2 && node.scrollLeft > 0) {
           return true;
@@ -401,9 +441,9 @@
     catalogDebounceTimer = setTimeout(async () => {
       try {
         const res = await apiRequest(
-          `/catalog/search?q=${encodeURIComponent(q)}&domain=anime&limit=10`,
+          `/watch/search?q=${encodeURIComponent(q)}&limit=10`,
           {},
-          "Searching Kitsu global anime catalogue..."
+          "Searching Anikoto + Kitsu catalogue..."
         );
         if (seq !== catalogSeq) return;
         state.catalogResults = res.results || [];
@@ -628,9 +668,14 @@
               <div class="progress-fill" style="width:${Math.min(100, Math.max(0, rec.progress_percent))}%"></div>
             </div>
             <div class="card-actions">
-              <button type="button" class="btn-chip btn-chip-cyan" data-inc-row="${rec.row_number}" ${canInc ? "" : "disabled"}>
-                ${isUpdating ? "Saving..." : "+1 Ep"}
-              </button>
+              <div class="btn-group">
+                <button type="button" class="btn-watch" data-watch-row="${rec.row_number}">
+                  ▶ Watch Now
+                </button>
+                <button type="button" class="btn-chip btn-chip-cyan" data-inc-row="${rec.row_number}" ${canInc ? "" : "disabled"}>
+                  ${isUpdating ? "Saving..." : "+1 Ep"}
+                </button>
+              </div>
               <div class="btn-group">
                 ${
                   needsEnrich
@@ -655,9 +700,9 @@
       return `
         <section>
           <div class="section-header">
-            <h3 class="section-title indigo">Discover &amp; Add to Tracker (0)</h3>
+            <h3 class="section-title indigo">Discover &amp; Watch Anywhere (0)</h3>
           </div>
-          <div class="empty-box">Type at least 2 characters to search Kitsu global anime catalogue.</div>
+          <div class="empty-box">Type at least 2 characters to search Anikoto streams &amp; Kitsu metadata.</div>
         </section>
       `;
     }
@@ -665,16 +710,16 @@
     return `
       <section>
         <div class="section-header">
-          <h3 class="section-title indigo">Discover &amp; Add to Tracker (${filtered.length})</h3>
-          <span class="hero-sub">Global Kitsu Catalogue</span>
+          <h3 class="section-title indigo">Discover &amp; Watch Anywhere (${filtered.length})</h3>
+          <span class="hero-sub">Anikoto + Kitsu Catalogue</span>
         </div>
         ${
           state.catalogLoading
-            ? `<div class="empty-box">Searching Kitsu global catalogue for "${esc(q)}"...</div>`
+            ? `<div class="empty-box">Searching Anikoto &amp; Kitsu for "${esc(q)}"...</div>`
             : state.catalogError
             ? `<div class="alert-error">${esc(state.catalogError)}</div>`
             : filtered.length === 0
-            ? `<div class="empty-box">No new Kitsu titles found for "${esc(q)}".</div>`
+            ? `<div class="empty-box">No external titles found for "${esc(q)}".</div>`
             : `<div class="cards-grid">${filtered.map(renderUniversalCatalogCard).join("")}</div>`
         }
       </section>
@@ -698,6 +743,13 @@
           <div>
             <div class="card-top">
               <h4 class="card-title">${esc(item.title)}</h4>
+              ${
+                item.dub_available
+                  ? `<span class="status-badge status-ongoing">SUB/DUB</span>`
+                  : item.watch_available
+                  ? `<span class="status-badge status-plan">SUB</span>`
+                  : ""
+              }
             </div>
             <div class="meta-row">
               <span>${item.release_year ?? "TBA"}</span>
@@ -708,8 +760,8 @@
           </div>
           <div class="card-actions">
             <div class="btn-group">
-              <button type="button" class="btn-chip btn-chip-cyan" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Ongoing" ${isBusy ? "disabled" : ""}>
-                ${state.addingCatalogKey === `${item.external_id}:Ongoing` ? "Adding..." : "+ Watching"}
+              <button type="button" class="btn-watch" data-watch-ext-id="${esc(item.external_id)}">
+                ▶ Watch Now
               </button>
               <button type="button" class="btn-chip btn-chip-indigo" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Plan to Watch" ${isBusy ? "disabled" : ""}>
                 ${state.addingCatalogKey === `${item.external_id}:Plan to Watch` ? "Adding..." : "Watch Later"}
@@ -1175,6 +1227,37 @@
       };
     }
 
+    document.querySelectorAll("[data-watch-row]").forEach((btn) => {
+      btn.onclick = () => {
+        const row = Number(btn.getAttribute("data-watch-row"));
+        const rec = state.bootstrap?.records.find((r) => r.row_number === row);
+        if (!rec) return;
+        const nextEp =
+          rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season
+            ? rec.episode_watching_now + 1
+            : Math.max(1, rec.episode_watching_now);
+        void openWatchPlayer({
+          title: rec.name,
+          episode: nextEp,
+          slug: "",
+          metaItem: null,
+        });
+      };
+    });
+    document.querySelectorAll("[data-watch-ext-id]").forEach((btn) => {
+      btn.onclick = () => {
+        const extId = btn.getAttribute("data-watch-ext-id");
+        const pool = state.tab === "discover" ? state.discoverResults : state.catalogResults;
+        const item = (pool || []).find((i) => String(i.external_id) === String(extId));
+        if (!item) return;
+        void openWatchPlayer({
+          title: item.title,
+          episode: 1,
+          slug: item.slug || "",
+          metaItem: item,
+        });
+      };
+    });
     document.querySelectorAll("[data-inc-row]").forEach((btn) => {
       btn.onclick = () => void incrementEpisode(Number(btn.getAttribute("data-inc-row")));
     });
@@ -1230,9 +1313,9 @@
         render();
         try {
           const res = await apiRequest(
-            `/catalog/search?q=${encodeURIComponent(q)}&domain=anime&limit=10`,
+            `/watch/search?q=${encodeURIComponent(q)}&limit=10`,
             {},
-            "Searching Kitsu global catalogue..."
+            "Searching Anikoto + Kitsu catalogue..."
           );
           state.discoverResults = res.results || [];
         } catch (err) {
@@ -1414,7 +1497,802 @@
     };
 
     setupEdgeSwipeBack();
+    setupWatchKeyboardShortcuts();
     void loadBootstrap(false);
+  }
+
+  /* ---------------- In-App Watch Player & Hybrid Engine ---------------- */
+
+  function formatTime(sec) {
+    if (!Number.isFinite(sec) || sec < 0) return "00:00";
+    const total = Math.floor(sec);
+    const hrs = Math.floor(total / 3600);
+    const mins = Math.floor((total % 3600) / 60);
+    const secs = total % 60;
+    const mm = String(mins).padStart(2, "0");
+    const ss = String(secs).padStart(2, "0");
+    return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+  }
+
+  function findSheetRecordForPlayer() {
+    const records = state.bootstrap?.records || [];
+    const targetTitle = state.player.data?.title || state.player.title;
+    const tKey = normalizeTitle(targetTitle);
+    const origKey = normalizeTitle(state.player.title);
+    const srcUrl = state.player.metaItem?.source_url || "";
+    return records.find((r) => {
+      const n = normalizeTitle(r.name);
+      return n === tKey || n === origKey || (srcUrl && r.catalogue_source_url === srcUrl);
+    });
+  }
+
+  function cleanupWatchMedia() {
+    if (state.player.hlsInstance) {
+      try {
+        state.player.hlsInstance.destroy();
+      } catch {}
+      state.player.hlsInstance = null;
+    }
+    if (state.player.iframeTimer) {
+      clearTimeout(state.player.iframeTimer);
+      state.player.iframeTimer = null;
+    }
+    const video = document.getElementById("watch-video");
+    if (video) {
+      try {
+        video.pause();
+        video.removeAttribute("src");
+        video.load();
+      } catch {}
+    }
+  }
+
+  async function openWatchPlayer({ slug = "", title = "", episode = 1, metaItem = null }) {
+    cleanupWatchMedia();
+    if (!state.player.open && window.history?.pushState) {
+      internalBrowserDepth += 1;
+      window.history.pushState({ omniverseInternal: true, watchPlayer: true }, "");
+    }
+    state.player = {
+      ...state.player,
+      open: true,
+      loading: true,
+      error: null,
+      slug: slug || "",
+      title: title || slug,
+      episode: Math.max(1, Number(episode) || 1),
+      audioType: "sub",
+      serverIdx: 0,
+      data: null,
+      failedServers: {},
+      fallbackPrompt: null,
+      metaItem: metaItem || null,
+      pendingSeekTime: null,
+      playing: false,
+      currentTime: 0,
+      duration: 0,
+      bufferedPct: 0,
+      useProxy: false,
+      rippleDir: null,
+    };
+    const drawer = document.getElementById("watch-player-drawer");
+    if (drawer) drawer.classList.remove("hidden");
+    updateHeaderAndNavChrome();
+    await loadWatchEpisode(state.player.episode, state.player.audioType, false);
+  }
+
+  function closeWatchPlayer(fromPopState = false) {
+    cleanupWatchMedia();
+    state.player.open = false;
+    state.player.data = null;
+    const drawer = document.getElementById("watch-player-drawer");
+    if (drawer) drawer.classList.add("hidden");
+    const content = document.getElementById("watch-player-content");
+    if (content) content.innerHTML = "";
+    updateHeaderAndNavChrome();
+    if (!fromPopState && internalBrowserDepth > 0 && window.history.state?.watchPlayer) {
+      internalBrowserDepth -= 1;
+      window.history.back();
+    }
+  }
+
+  async function loadWatchEpisode(episode, audioType = "sub", preserveTime = false) {
+    const videoEl = document.getElementById("watch-video");
+    const savedTime = preserveTime && videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : null;
+    cleanupWatchMedia();
+    state.player.loading = true;
+    state.player.error = null;
+    state.player.episode = Math.max(1, Number(episode) || 1);
+    state.player.audioType = audioType;
+    state.player.serverIdx = 0;
+    state.player.failedServers = {};
+    state.player.fallbackPrompt = null;
+    state.player.pendingSeekTime = savedTime;
+    state.player.useProxy = false;
+    renderWatchPlayer();
+
+    try {
+      const qs = new URLSearchParams({
+        episode: String(state.player.episode),
+        audio: state.player.audioType,
+      });
+      if (state.player.slug) qs.set("slug", state.player.slug);
+      if (state.player.title) qs.set("title", state.player.title);
+
+      const resolved = await apiRequest(
+        `/watch/resolve?${qs.toString()}`,
+        {},
+        `Resolving Episode ${state.player.episode} servers via Anikoto...`
+      );
+      if (!state.player.open) return;
+      state.player.data = resolved;
+      state.player.slug = resolved.slug;
+      state.player.title = resolved.title || state.player.title;
+      state.player.audioType = resolved.audio_type;
+      state.player.serverIdx = 0;
+      state.player.loading = false;
+      renderWatchPlayer();
+      mountWatchMedia();
+    } catch (err) {
+      if (!state.player.open) return;
+      state.player.loading = false;
+      state.player.error = err instanceof Error ? err.message : "Failed to load episode streams.";
+      renderWatchPlayer();
+    }
+  }
+
+  function getActiveWatchServer() {
+    const servers = state.player.data?.servers || [];
+    return servers[state.player.serverIdx] || servers[0] || null;
+  }
+
+  function switchWatchServer(idx, autoFailedReason = null) {
+    const servers = state.player.data?.servers || [];
+    if (idx < 0 || idx >= servers.length) return;
+    const videoEl = document.getElementById("watch-video");
+    const savedTime = videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0 ? videoEl.currentTime : null;
+    cleanupWatchMedia();
+    state.player.serverIdx = idx;
+    state.player.pendingSeekTime = savedTime;
+    state.player.useProxy = false;
+    state.player.fallbackPrompt = autoFailedReason
+      ? `${autoFailedReason} Switched to ${servers[idx].server_label} (${servers[idx].provider_server_name}).`
+      : null;
+    renderWatchPlayer();
+    mountWatchMedia();
+  }
+
+  function handleServerFailure(reason) {
+    const servers = state.player.data?.servers || [];
+    const curIdx = state.player.serverIdx;
+    state.player.failedServers[curIdx] = true;
+    const nextIdx = servers.findIndex((_, idx) => idx > curIdx && !state.player.failedServers[idx]);
+    if (nextIdx !== -1) {
+      switchWatchServer(nextIdx, reason);
+      return;
+    }
+    state.player.fallbackPrompt = `${reason} Try another server above or tap Open Source.`;
+    renderWatchPlayer();
+  }
+
+  function renderWatchSyncSlotHtml() {
+    const p = state.player;
+    const curEp = p.episode;
+    const rec = findSheetRecordForPlayer();
+    if (rec) {
+      return `<button id="watch-mark-ep-btn" type="button" class="btn-chip btn-chip-emerald" ${p.savingToSheet ? "disabled" : ""}>
+        ${
+          p.savingToSheet
+            ? "Syncing Sheet..."
+            : `✓ Mark Ep ${curEp} Watched (+1 Ep) • Sheet: ${rec.episode_watching_now}/${rec.episodes_in_season || "?"}`
+        }
+      </button>`;
+    }
+    return `<button id="watch-add-sheet-btn" type="button" class="btn-chip btn-chip-cyan" ${p.savingToSheet ? "disabled" : ""}>
+      ${p.savingToSheet ? "Saving..." : `+ Add to Google Sheet (Ongoing · Ep ${curEp})`}
+    </button>`;
+  }
+
+  function refreshWatchSyncSlot() {
+    const slot = document.getElementById("watch-sheet-sync-slot");
+    if (!slot) return;
+    slot.innerHTML = renderWatchSyncSlotHtml();
+    document.getElementById("watch-mark-ep-btn")?.addEventListener("click", () => void syncWatchEpisodeToSheet());
+    document.getElementById("watch-add-sheet-btn")?.addEventListener("click", () => void addPlayerAnimeToSheet());
+    const rec = findSheetRecordForPlayer();
+    if (rec) {
+      document.querySelectorAll("[data-watch-ep]").forEach((btn) => {
+        const epNum = Number(btn.getAttribute("data-watch-ep"));
+        btn.classList.toggle("watched", epNum <= rec.episode_watching_now);
+      });
+    }
+  }
+
+  async function syncWatchEpisodeToSheet() {
+    const rec = findSheetRecordForPlayer();
+    const ep = state.player.episode;
+    if (!rec) {
+      await addPlayerAnimeToSheet();
+      return;
+    }
+    if (state.player.savingToSheet) return;
+    state.player.savingToSheet = true;
+    refreshWatchSyncSlot();
+    try {
+      const patchBody = { expected_name: rec.name };
+      if (rec.episodes_in_season > 0 && ep <= rec.episodes_in_season && ep > rec.episode_watching_now) {
+        patchBody.episode_watching_now = ep;
+      } else if (rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season) {
+        patchBody.episode_delta = 1;
+      } else if (rec.episodes_in_season === 0) {
+        patchBody.status = "Ongoing";
+        patchBody.episodes_in_season = state.player.data?.total_episodes || ep;
+        patchBody.episode_watching_now = ep;
+      } else {
+        pushToast("success", `${rec.name} is already at Ep ${rec.episode_watching_now} / ${rec.episodes_in_season}`);
+        state.player.savingToSheet = false;
+        refreshWatchSyncSlot();
+        return;
+      }
+
+      if (rec.episodes_in_season > 0 && (patchBody.episode_watching_now || rec.episode_watching_now + 1) >= rec.episodes_in_season) {
+        patchBody.status = "Completed";
+      } else if (rec.status === "Plan to Watch") {
+        patchBody.status = "Ongoing";
+      }
+
+      const updated = await apiRequest(
+        `/anime/${rec.row_number}`,
+        { method: "PATCH", body: JSON.stringify(patchBody) },
+        `Syncing ${rec.name} Ep ${ep} to Google Sheet...`
+      );
+      pushToast("success", `Synced '${updated.name}': Ep ${updated.episode_watching_now} / ${updated.episodes_in_season}`);
+      await loadBootstrap(true);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Failed to sync episode to Sheet.");
+    } finally {
+      state.player.savingToSheet = false;
+      if (state.player.open) refreshWatchSyncSlot();
+    }
+  }
+
+  async function addPlayerAnimeToSheet() {
+    if (state.player.savingToSheet) return;
+    state.player.savingToSheet = true;
+    refreshWatchSyncSlot();
+    try {
+      const meta = state.player.metaItem || {};
+      const resolved = state.player.data || {};
+      const totalEps = resolved.total_episodes || meta.episode_count || state.player.episode || 1;
+      const epNow = Math.min(state.player.episode, totalEps);
+      const payload = {
+        name: String(resolved.title || meta.title || state.player.title).trim(),
+        status: epNow >= totalEps && totalEps > 0 ? "Completed" : "Ongoing",
+        episode_watching_now: epNow,
+        episodes_in_season: totalEps,
+        genre: (meta.genres || []).slice(0, 3).join(", "),
+        platform: "Anikoto",
+        rating: meta.rating ?? null,
+        notes: "",
+        franchise: "",
+        catalogue_poster_url: resolved.poster_url || meta.poster_url || null,
+        catalogue_synopsis: String(meta.synopsis || "").trim(),
+        catalogue_release_year: meta.release_year || null,
+        catalogue_source_url: meta.source_url || resolved.source_page_url || null,
+      };
+      const created = await apiRequest(
+        "/anime",
+        { method: "POST", body: JSON.stringify(payload) },
+        `Adding '${payload.name}' to Google Sheet...`
+      );
+      pushToast("success", `Added '${created.name}' (Row ${created.row_number}, Ep ${created.episode_watching_now})`);
+      await loadBootstrap(true);
+    } catch (err) {
+      pushToast("error", err instanceof Error ? err.message : "Failed to add anime to Sheet.");
+    } finally {
+      state.player.savingToSheet = false;
+      if (state.player.open) refreshWatchSyncSlot();
+    }
+  }
+
+  function renderWatchPlayer() {
+    const container = document.getElementById("watch-player-content");
+    if (!container || !state.player.open) return;
+
+    const p = state.player;
+    const data = p.data;
+    const servers = data?.servers || [];
+    const activeSrv = getActiveWatchServer();
+    const rec = findSheetRecordForPlayer();
+    const isHlsOrMp4 = activeSrv && (activeSrv.playback_mode === "hls" || activeSrv.playback_mode === "mp4");
+    const openExternalUrl = activeSrv?.embed_url || activeSrv?.stream_url || data?.source_page_url || "";
+    const episodes = data?.episodes || [];
+    const curEp = p.episode;
+    const totalEp = data?.total_episodes || episodes.length || curEp;
+
+    container.innerHTML = `
+      <div class="watch-topbar">
+        <div class="watch-title-group">
+          <button id="watch-close-btn" type="button" class="icon-btn" aria-label="Exit Player">←</button>
+          <div style="min-width:0;">
+            <h2>${esc(p.title || "Watch Player")}</h2>
+            <p>Episode ${curEp}${totalEp ? ` of ${totalEp}` : ""} • ${esc((p.audioType || "sub").toUpperCase())}${
+              activeSrv ? ` • ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})` : ""
+            }</p>
+          </div>
+        </div>
+        <div class="watch-topbar-actions">
+          ${
+            openExternalUrl
+              ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Source ↗</a>`
+              : ""
+          }
+          <button id="watch-close-x" type="button" class="icon-btn" aria-label="Close">✕</button>
+        </div>
+      </div>
+
+      ${
+        p.fallbackPrompt
+          ? `<div class="fallback-banner">
+              <span>${esc(p.fallbackPrompt)}</span>
+              ${
+                openExternalUrl
+                  ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Source ↗</a>`
+                  : ""
+              }
+            </div>`
+          : ""
+      }
+
+      <div id="player-stage" class="player-stage">
+        ${
+          p.loading
+            ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
+            : p.error
+            ? `<div class="player-loading-overlay">
+                <div class="alert-error" style="margin:0;">${esc(p.error)}</div>
+                <div class="btn-group">
+                  <button id="watch-retry-btn" type="button" class="btn-primary">Retry</button>
+                  <button id="watch-err-back-btn" type="button" class="btn-ghost">Back</button>
+                </div>
+              </div>`
+            : isHlsOrMp4
+            ? `
+              <video id="watch-video" playsinline crossorigin="anonymous">
+                ${(activeSrv.subtitles || [])
+                  .map(
+                    (tr, idx) =>
+                      `<track kind="subtitles" label="${esc(tr.label)}" srclang="${esc(tr.lang)}" src="/api/v1/watch/proxy?url=${encodeURIComponent(
+                        tr.url
+                      )}" ${idx === p.selectedTrackIdx && p.ccEnabled ? "default" : ""} />`
+                  )
+                  .join("")}
+              </video>
+              <div id="tap-zone-left" class="player-tap-zone left" title="Double-tap -10s"></div>
+              <div id="tap-zone-right" class="player-tap-zone right" title="Double-tap +10s"></div>
+              <button id="player-center-play" type="button" class="player-center-play ${p.playing ? "paused-hidden" : ""}" aria-label="Play/Pause">
+                ${p.playing ? "❚❚" : "▶"}
+              </button>
+              <div id="player-controls-bar" class="player-controls-bar">
+                <div class="seek-track-wrap">
+                  <div class="seek-rail">
+                    <div id="seek-buffered" class="seek-buffered" style="width:${p.bufferedPct}%"></div>
+                    <div id="seek-played" class="seek-played" style="width:${p.duration > 0 ? (p.currentTime / p.duration) * 100 : 0}%"></div>
+                  </div>
+                  <input id="seek-slider" class="seek-slider" type="range" min="0" max="1000" value="${
+                    p.duration > 0 ? Math.round((p.currentTime / p.duration) * 1000) : 0
+                  }" aria-label="Seek timeline" />
+                </div>
+                <div class="controls-row">
+                  <div class="controls-left">
+                    <button id="ctrl-play-btn" type="button" class="ctrl-btn">${p.playing ? "Pause" : "Play"}</button>
+                    <button id="ctrl-back10-btn" type="button" class="ctrl-btn">-10s</button>
+                    <button id="ctrl-fwd10-btn" type="button" class="ctrl-btn">+10s</button>
+                    <span id="time-readout" class="time-readout">${formatTime(p.currentTime)} / ${formatTime(p.duration)}</span>
+                  </div>
+                  <div class="controls-right">
+                    <button id="ctrl-vol-down" type="button" class="ctrl-btn" title="Volume Down">Vol-</button>
+                    <button id="ctrl-mute-btn" type="button" class="ctrl-btn">${p.muted || p.volume === 0 ? "Muted" : "Mute"}</button>
+                    <input id="volume-slider" class="volume-slider" type="range" min="0" max="1" step="0.05" value="${p.muted ? 0 : p.volume}" aria-label="Volume" />
+                    <button id="ctrl-vol-up" type="button" class="ctrl-btn" title="Volume Up">Vol+</button>
+                    <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>
+                    ${
+                      (activeSrv.subtitles || []).length > 1
+                        ? `<select id="ctrl-cc-track" class="select-input" style="padding:3px 6px;font-size:11px;">
+                            ${(activeSrv.subtitles || [])
+                              .map((tr, i) => `<option value="${i}" ${i === p.selectedTrackIdx ? "selected" : ""}>${esc(tr.label)}</option>`)
+                              .join("")}
+                          </select>`
+                        : ""
+                    }
+                    <button id="ctrl-fs-btn" type="button" class="ctrl-btn">⛶</button>
+                  </div>
+                </div>
+              </div>
+            `
+            : activeSrv?.embed_url
+            ? `<div id="iframe-loading-cue" class="player-loading-overlay">
+                <span class="sync-spinner"></span>
+                <span>Loading ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})...</span>
+              </div>
+              <iframe id="watch-iframe" src="${esc(activeSrv.embed_url)}" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" referrerpolicy="no-referrer"></iframe>`
+            : `<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>`
+        }
+      </div>
+
+      <div class="server-bar-card">
+        <div class="server-row">
+          <div class="server-pills" role="group" aria-label="Stream Servers">
+            ${
+              servers.length
+                ? servers
+                    .map(
+                      (srv, idx) => `
+                  <button
+                    type="button"
+                    class="server-pill ${idx === p.serverIdx ? "active" : ""} ${p.failedServers[idx] ? "failed" : ""}"
+                    data-server-idx="${idx}"
+                  >
+                    <span>${esc(srv.server_label)}</span>
+                    <span class="server-sublabel">${esc(srv.provider_server_name)}</span>
+                  </button>`
+                    )
+                    .join("")
+                : `<span class="hero-sub">No servers loaded yet</span>`
+            }
+          </div>
+
+          <div class="audio-pills" role="group" aria-label="Audio Language">
+            ${(data?.available_audio_types || ["sub"])
+              .map(
+                (lang) => `
+              <button type="button" class="pill-btn ${p.audioType === lang ? "active" : ""}" data-audio-lang="${lang}">
+                ${lang.toUpperCase()}
+              </button>`
+              )
+              .join("")}
+          </div>
+        </div>
+
+        <div class="watch-utils-row">
+          <div class="btn-group">
+            <button id="watch-prev-ep" type="button" class="btn-ghost" ${curEp <= 1 ? "disabled" : ""}>← Prev Ep</button>
+            <button id="watch-next-ep" type="button" class="btn-ghost" ${curEp >= totalEp ? "disabled" : ""}>Next Ep →</button>
+            <button id="watch-fs-fallback" type="button" class="btn-ghost">Fullscreen</button>
+          </div>
+
+          <div id="watch-sheet-sync-slot" class="btn-group">
+            ${renderWatchSyncSlotHtml()}
+          </div>
+        </div>
+
+        ${
+          episodes.length
+            ? `<div class="episode-strip" aria-label="Episodes">
+                ${episodes
+                  .map((ep) => {
+                    const watched = rec && ep.episode_number <= rec.episode_watching_now;
+                    return `<button type="button" class="ep-pill ${ep.episode_number === curEp ? "active" : ""} ${
+                      watched ? "watched" : ""
+                    }" data-watch-ep="${ep.episode_number}">Ep ${ep.episode_number}</button>`;
+                  })
+                  .join("")}
+              </div>`
+            : ""
+        }
+      </div>
+    `;
+
+    bindWatchPlayerEvents();
+  }
+
+  function mountWatchMedia() {
+    const activeSrv = getActiveWatchServer();
+    if (!activeSrv) return;
+
+    if (activeSrv.playback_mode === "embed" && activeSrv.embed_url) {
+      const iframe = document.getElementById("watch-iframe");
+      const cue = document.getElementById("iframe-loading-cue");
+      if (iframe) {
+        state.player.iframeTimer = setTimeout(() => {
+          if (!state.player.open) return;
+          if (cue) cue.classList.add("hidden");
+          const servers = state.player.data?.servers || [];
+          const nextIdx = servers.findIndex((_, idx) => idx > state.player.serverIdx && !state.player.failedServers[idx]);
+          if (nextIdx !== -1) {
+            state.player.fallbackPrompt = `${activeSrv.server_label} took too long to respond. Try Server ${nextIdx + 1} or Open Source.`;
+            renderWatchPlayer();
+            mountWatchMedia();
+          }
+        }, 10000);
+        iframe.onload = () => {
+          if (state.player.iframeTimer) {
+            clearTimeout(state.player.iframeTimer);
+            state.player.iframeTimer = null;
+          }
+          if (cue) cue.classList.add("hidden");
+        };
+        iframe.onerror = () => handleServerFailure(`${activeSrv.server_label} failed to embed.`);
+      }
+      return;
+    }
+
+    const video = document.getElementById("watch-video");
+    if (!video || !activeSrv.stream_url) return;
+
+    const rawUrl = activeSrv.stream_url;
+    const mediaUrl = state.player.useProxy
+      ? `/api/v1/watch/proxy?url=${encodeURIComponent(rawUrl)}${
+          activeSrv.referer ? `&referer=${encodeURIComponent(activeSrv.referer)}` : ""
+        }`
+      : rawUrl;
+
+    video.volume = state.player.volume;
+    video.muted = state.player.muted;
+
+    const applySeekAndPlay = () => {
+      if (state.player.pendingSeekTime !== null && Number.isFinite(state.player.pendingSeekTime)) {
+        video.currentTime = state.player.pendingSeekTime;
+        state.player.pendingSeekTime = null;
+      }
+      applyTrackSelection(video);
+      void video.play().catch(() => {});
+    };
+
+    if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {
+      const hls = new window.Hls({ enableWorker: true });
+      state.player.hlsInstance = hls;
+      hls.loadSource(mediaUrl);
+      hls.attachMedia(video);
+      hls.on(window.Hls.Events.MANIFEST_PARSED, applySeekAndPlay);
+      hls.on(window.Hls.Events.ERROR, (_, errData) => {
+        if (!errData?.fatal) return;
+        if (!state.player.useProxy && errData.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+          state.player.useProxy = true;
+          cleanupWatchMedia();
+          mountWatchMedia();
+          return;
+        }
+        handleServerFailure(`${activeSrv.server_label} stream error.`);
+      });
+    } else if (activeSrv.playback_mode === "mp4" || video.canPlayType("application/vnd.apple.mpegurl")) {
+      video.src = mediaUrl;
+      video.addEventListener("loadedmetadata", applySeekAndPlay, { once: true });
+      video.addEventListener(
+        "error",
+        () => {
+          if (!state.player.useProxy) {
+            state.player.useProxy = true;
+            mountWatchMedia();
+          } else {
+            handleServerFailure(`${activeSrv.server_label} playback failed.`);
+          }
+        },
+        { once: true }
+      );
+    } else {
+      handleServerFailure("Browser lacks HLS support for this stream.");
+    }
+  }
+
+  function applyTrackSelection(video) {
+    if (!video || !video.textTracks) return;
+    for (let i = 0; i < video.textTracks.length; i++) {
+      video.textTracks[i].mode =
+        state.player.ccEnabled && i === state.player.selectedTrackIdx ? "showing" : "disabled";
+    }
+  }
+
+  function seekRelative(deltaSeconds) {
+    const video = document.getElementById("watch-video");
+    if (!video || !Number.isFinite(video.duration)) return;
+    video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSeconds));
+    showSeekRipple(deltaSeconds < 0 ? "left" : "right", deltaSeconds < 0 ? "-10s" : "+10s");
+  }
+
+  function showSeekRipple(side, label) {
+    const stage = document.getElementById("player-stage");
+    if (!stage) return;
+    stage.querySelectorAll(".seek-ripple").forEach((el) => el.remove());
+    const el = document.createElement("div");
+    el.className = `seek-ripple ${side}`;
+    el.textContent = label;
+    stage.appendChild(el);
+    setTimeout(() => el.remove(), 550);
+  }
+
+  function togglePlayerFullscreen() {
+    const stage = document.getElementById("player-stage");
+    if (!stage) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen?.();
+    } else {
+      void stage.requestFullscreen?.();
+    }
+  }
+
+  function bindWatchPlayerEvents() {
+    document.getElementById("watch-close-btn")?.addEventListener("click", () => closeWatchPlayer(false));
+    document.getElementById("watch-close-x")?.addEventListener("click", () => closeWatchPlayer(false));
+    document.getElementById("watch-err-back-btn")?.addEventListener("click", () => closeWatchPlayer(false));
+    document.getElementById("watch-retry-btn")?.addEventListener("click", () => {
+      void loadWatchEpisode(state.player.episode, state.player.audioType, false);
+    });
+    document.getElementById("watch-fs-fallback")?.addEventListener("click", togglePlayerFullscreen);
+
+    document.querySelectorAll("[data-server-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => switchWatchServer(Number(btn.getAttribute("data-server-idx"))));
+    });
+    document.querySelectorAll("[data-audio-lang]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const lang = btn.getAttribute("data-audio-lang");
+        if (lang && lang !== state.player.audioType) {
+          void loadWatchEpisode(state.player.episode, lang, true);
+        }
+      });
+    });
+    document.querySelectorAll("[data-watch-ep]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const ep = Number(btn.getAttribute("data-watch-ep"));
+        if (ep && ep !== state.player.episode) {
+          void loadWatchEpisode(ep, state.player.audioType, false);
+        }
+      });
+    });
+
+    document.getElementById("watch-prev-ep")?.addEventListener("click", () => {
+      if (state.player.episode > 1) void loadWatchEpisode(state.player.episode - 1, state.player.audioType, false);
+    });
+    document.getElementById("watch-next-ep")?.addEventListener("click", () => {
+      const maxEp = state.player.data?.total_episodes || state.player.episode;
+      if (state.player.episode < maxEp) void loadWatchEpisode(state.player.episode + 1, state.player.audioType, false);
+    });
+    document.getElementById("watch-mark-ep-btn")?.addEventListener("click", () => void syncWatchEpisodeToSheet());
+    document.getElementById("watch-add-sheet-btn")?.addEventListener("click", () => void addPlayerAnimeToSheet());
+
+    const video = document.getElementById("watch-video");
+    if (!video) return;
+
+    const togglePlay = () => {
+      if (video.paused) void video.play().catch(() => {});
+      else video.pause();
+    };
+    document.getElementById("player-center-play")?.addEventListener("click", togglePlay);
+    document.getElementById("ctrl-play-btn")?.addEventListener("click", togglePlay);
+    document.getElementById("ctrl-back10-btn")?.addEventListener("click", () => seekRelative(-10));
+    document.getElementById("ctrl-fwd10-btn")?.addEventListener("click", () => seekRelative(10));
+    document.getElementById("ctrl-fs-btn")?.addEventListener("click", togglePlayerFullscreen);
+
+    // Double-tap left/right edges on mobile/touch
+    let lastLeftTap = 0;
+    let lastRightTap = 0;
+    document.getElementById("tap-zone-left")?.addEventListener("click", () => {
+      const now = Date.now();
+      if (now - lastLeftTap < 320) {
+        seekRelative(-10);
+        lastLeftTap = 0;
+      } else {
+        lastLeftTap = now;
+      }
+    });
+    document.getElementById("tap-zone-right")?.addEventListener("click", () => {
+      const now = Date.now();
+      if (now - lastRightTap < 320) {
+        seekRelative(10);
+        lastRightTap = 0;
+      } else {
+        lastRightTap = now;
+      }
+    });
+
+    const syncControls = () => {
+      state.player.playing = !video.paused;
+      state.player.currentTime = video.currentTime || 0;
+      state.player.duration = Number.isFinite(video.duration) ? video.duration : 0;
+      if (video.buffered?.length && state.player.duration > 0) {
+        const end = video.buffered.end(video.buffered.length - 1);
+        state.player.bufferedPct = Math.min(100, (end / state.player.duration) * 100);
+      }
+      const playBtn = document.getElementById("ctrl-play-btn");
+      const centerBtn = document.getElementById("player-center-play");
+      const readout = document.getElementById("time-readout");
+      const slider = document.getElementById("seek-slider");
+      const played = document.getElementById("seek-played");
+      const buffered = document.getElementById("seek-buffered");
+      if (playBtn) playBtn.textContent = video.paused ? "Play" : "Pause";
+      if (centerBtn) {
+        centerBtn.textContent = video.paused ? "▶" : "❚❚";
+        centerBtn.classList.toggle("paused-hidden", !video.paused);
+      }
+      if (readout) readout.textContent = `${formatTime(state.player.currentTime)} / ${formatTime(state.player.duration)}`;
+      const pct = state.player.duration > 0 ? (state.player.currentTime / state.player.duration) * 100 : 0;
+      if (played) played.style.width = `${pct}%`;
+      if (buffered) buffered.style.width = `${state.player.bufferedPct}%`;
+      if (slider && document.activeElement !== slider && state.player.duration > 0) {
+        slider.value = String(Math.round((state.player.currentTime / state.player.duration) * 1000));
+      }
+    };
+
+    video.addEventListener("play", syncControls);
+    video.addEventListener("pause", syncControls);
+    video.addEventListener("timeupdate", syncControls);
+    video.addEventListener("progress", syncControls);
+    video.addEventListener("loadedmetadata", syncControls);
+
+    document.getElementById("seek-slider")?.addEventListener("input", (e) => {
+      if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+      const frac = Number(e.target.value) / 1000;
+      video.currentTime = frac * video.duration;
+      syncControls();
+    });
+
+    const updateVolume = (nextVol, nextMuted) => {
+      state.player.volume = Math.max(0, Math.min(1, nextVol));
+      state.player.muted = nextMuted;
+      video.volume = state.player.volume;
+      video.muted = state.player.muted;
+      const volSlider = document.getElementById("volume-slider");
+      const muteBtn = document.getElementById("ctrl-mute-btn");
+      if (volSlider) volSlider.value = String(state.player.muted ? 0 : state.player.volume);
+      if (muteBtn) muteBtn.textContent = state.player.muted || state.player.volume === 0 ? "Muted" : "Mute";
+    };
+
+    document.getElementById("volume-slider")?.addEventListener("input", (e) => {
+      const val = Number(e.target.value);
+      updateVolume(val, val === 0);
+    });
+    document.getElementById("ctrl-mute-btn")?.addEventListener("click", () => {
+      updateVolume(state.player.volume || 0.8, !state.player.muted);
+    });
+    document.getElementById("ctrl-vol-down")?.addEventListener("click", () => {
+      updateVolume((state.player.muted ? 0 : state.player.volume) - 0.1, false);
+    });
+    document.getElementById("ctrl-vol-up")?.addEventListener("click", () => {
+      updateVolume((state.player.muted ? 0 : state.player.volume) + 0.1, false);
+    });
+
+    document.getElementById("ctrl-cc-btn")?.addEventListener("click", (e) => {
+      state.player.ccEnabled = !state.player.ccEnabled;
+      e.currentTarget.classList.toggle("active", state.player.ccEnabled);
+      applyTrackSelection(video);
+    });
+    document.getElementById("ctrl-cc-track")?.addEventListener("change", (e) => {
+      state.player.selectedTrackIdx = Number(e.target.value) || 0;
+      state.player.ccEnabled = true;
+      document.getElementById("ctrl-cc-btn")?.classList.add("active");
+      applyTrackSelection(video);
+    });
+  }
+
+  function setupWatchKeyboardShortcuts() {
+    window.addEventListener("keydown", (e) => {
+      if (!state.player.open) return;
+      const tag = document.activeElement?.tagName?.toLowerCase();
+      if (tag === "input" || tag === "textarea" || tag === "select") return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeWatchPlayer(false);
+        return;
+      }
+      const video = document.getElementById("watch-video");
+      if (!video) return;
+      if (e.code === "Space") {
+        e.preventDefault();
+        if (video.paused) void video.play().catch(() => {});
+        else video.pause();
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        seekRelative(-10);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        seekRelative(10);
+      } else if (e.key === "m" || e.key === "M") {
+        video.muted = !video.muted;
+        state.player.muted = video.muted;
+      } else if (e.key === "f" || e.key === "F") {
+        togglePlayerFullscreen();
+      }
+    });
   }
 
   document.addEventListener("DOMContentLoaded", init);

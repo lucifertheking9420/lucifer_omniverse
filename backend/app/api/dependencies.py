@@ -5,6 +5,7 @@ from functools import lru_cache
 from fastapi import Depends
 
 from app.core.config import Settings, get_settings
+from app.providers.anikoto import AnikotoStreamProvider
 from app.providers.kitsu import KitsuCatalogProvider
 from app.providers.stubs import TMDBCatalogProvider
 from app.repositories.anime_sheets_repo import GoogleSheetsAnimeRepository
@@ -13,6 +14,7 @@ from app.repositories.apps_script_repo import AppsScriptAnimeRepository
 from app.repositories.base import MediaRepository
 from app.repositories.sheets_gateway import GSpreadSheetGateway
 from app.schemas.catalog import DomainInfo
+from app.services.stream_service import StreamProviderService
 from app.services.tracker_service import MediaDomainRegistry, MediaTrackerService
 
 
@@ -99,4 +101,40 @@ def get_tracker_service(
         kitsu_url=settings.kitsu_api_base_url,
         catalog_timeout=settings.catalog_http_timeout_seconds,
         tmdb_key=settings.tmdb_api_key,
+    )
+
+
+@lru_cache
+def _build_stream_service(
+    anikoto_url: str,
+    stream_timeout: float,
+    stream_cache_ttl: int,
+    kitsu_url: str,
+    catalog_timeout: float,
+) -> StreamProviderService:
+    primary = AnikotoStreamProvider(
+        base_url=anikoto_url,
+        timeout_seconds=stream_timeout,
+    )
+    kitsu = KitsuCatalogProvider(
+        base_url=kitsu_url,
+        timeout_seconds=catalog_timeout,
+    )
+    return StreamProviderService(
+        primary_provider=primary,
+        metadata_provider=kitsu,
+        cache_ttl_seconds=stream_cache_ttl,
+    )
+
+
+def get_stream_service(
+    settings: Settings = Depends(get_settings),
+) -> StreamProviderService:
+    """Return cached StreamProviderService singleton."""
+    return _build_stream_service(
+        anikoto_url=settings.anikoto_base_url,
+        stream_timeout=settings.stream_http_timeout_seconds,
+        stream_cache_ttl=settings.stream_cache_ttl_seconds,
+        kitsu_url=settings.kitsu_api_base_url,
+        catalog_timeout=settings.catalog_http_timeout_seconds,
     )
