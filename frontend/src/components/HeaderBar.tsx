@@ -28,10 +28,12 @@ export function HeaderBar({
           </div>
           <div className="min-w-0">
             <h1 className="truncate text-sm font-bold tracking-wide text-slate-100 sm:text-base">
-              LUCIFER OMNIVERSE
+              {activeDomain === "anime" ? "ANIME TRACKER" : "LUCIFER OMNIVERSE"}
             </h1>
-            <p className="truncate text-[11px] font-medium text-slate-400">
-              Executive Media Command
+            <p className="truncate text-[10px] font-semibold uppercase tracking-widest text-cyan-300/80">
+              {activeDomain === "anime"
+                ? "Your Personal Anime Universe"
+                : "Executive Media Command"}
             </p>
           </div>
         </div>

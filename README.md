@@ -2,130 +2,136 @@
 
 A production-grade, modular, mobile-first personal media tracking application built with **FastAPI (Python)**, **Google Sheets API**, and a dark executive **React + Vite + Tailwind CSS Progressive Web App (PWA)**.
 
-Designed for instant mobile daily use today and effortless wrapping into Android/iOS apps (via **Capacitor** or **TWA**) or public multi-user publishing later.
+Designed to run **100% free** on **Render (Free Web Service)** + **Vercel (Hobby Plan)** with **Google Sheets** as the database, and ready to wrap into an Android/iOS app via Capacitor or TWA.
 
 ---
 
-## Architecture Highlights
+## Architecture & Sheet Safety Guarantees
 
 - **Omniverse Modular Registry (`MediaDomainRegistry` & `MediaTrackerService`):**
   - `anime` is active as Module 1 (`GoogleSheetsAnimeRepository` + `KitsuCatalogProvider`).
-  - `movies` is registered as Module 2 (`TMDBCatalogProvider` scaffold) so new domains (Movies, TV Series, Books) plug in without rewriting auth, caching, routing, or UI shell.
+  - `movies` is registered as Module 2 (`TMDBCatalogProvider` scaffold) so new domains plug in without rewriting auth, caching, routing, or the core UI shell.
 - **Strict Spreadsheet Brain Protection (`Anime Watchlist`):**
   - Target Spreadsheet ID: `1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4`
   - Read-only KPI cells: `A5`, `B5`, `D5`, `F5`, `H5`, `J5`
-  - Header Row: `8` | Active Record Rows: `9–77` (`9–58` primary, `59–77` reserved)
-  - Strictly protected formula columns: **`Col B`** (`=MAP`/`=IMAGE`/`REGEXMATCH`), **`Col F`** (`=D9/E9`), **`Col G`** (`=SPARKLINE(...)`)
-  - Cell-level `batch_update` for `PATCH` (only modified writable cells), `batch_clear` on writable ranges for `DELETE`, optimistic row verification (`rowNumber + expectedName`), and automatic `F/G` relative formula copying on reserved rows `59–77`.
-- **Future-Publish Ready:**
-  - Versioned `/api/v1` REST API, configurable CORS, optional `AUTH_ENABLED=true` middleware (`X-API-Key` and/or HS256 `Authorization: Bearer <jwt>`), and short-TTL bootstrap caching invalidated on every write.
+  - Header Row: `8` | Record Rows: `9–77` (`9–58` primary, `59–77` reserved)
+  - Writable columns: `A, C, D, E, H, I, J, K, L` and catalogue metadata `M:P`
+  - Strictly protected formula columns: **`Col B`** (`MAP`/`IMAGE`), **`Col F`** (`D/E`), **`Col G`** (`SPARKLINE`) — never overwritten on edits or deletes (only blank `F`/`G` cells in reserved rows `59–77` are initialized from Row 9's template when adding a new entry).
+  - Optimistic row verification (`rowNumber + expectedName`), duplicate title rejection, `0 <= currentEpisode <= totalEpisodes` (`totalEpisodes = 0` allowed only for `Plan to Watch`), and non-destructive deletes.
 
 ---
 
-## 1. Google Cloud Service Account Setup
+## 1. Google Cloud Service Account & Sheet Sharing
 
-1. Open [Google Cloud Console](https://console.cloud.google.com/) and create or select a project (e.g., `lucifer-omniverse`).
-2. Enable **Google Sheets API** (and optionally **Google Drive API**) under **APIs & Services → Library**.
-3. Go to **IAM & Admin → Service Accounts → Create Service Account**:
-   - Name: `omniverse-sheets-bot`
-   - Click **Create and Continue** → **Done**.
-4. Open the created service account → **Keys** tab → **Add Key → Create new key → JSON**.
-   - Download the JSON file and store it safely **outside** the Git repository (e.g., `~/.config/lucifer_omniverse/service-account.json`).
-5. Open the JSON file and copy the `client_email` field (e.g. `omniverse-sheets-bot@your-project.iam.gserviceaccount.com`).
+1. Create a Service Account in [Google Cloud Console](https://console.cloud.google.com/) with **Google Sheets API** enabled and download its JSON key.
+2. Open your Google Sheet (`1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4`) → **Share** → add the service account's `client_email` as **Editor**.
+3. Save the local key at `backend/credentials.json` (already ignored by `.gitignore`).
 
 ---
 
-## 2. Share Your Google Sheet with the Service Account
-
-1. Open your Google Spreadsheet:
-   `https://docs.google.com/spreadsheets/d/1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4`
-2. Click **Share** (top-right).
-3. Paste the service account's `client_email`, set permission to **Editor**, uncheck "Notify people", and click **Share**.
-
----
-
-## 3. Configure Environment Variables
-
-Copy `.env.example` to `.env` in the repository root:
-
-```bash
-cp .env.example .env
-```
-
-Set **either** the file path **or** base64-encoded JSON in `.env`:
-
-```env
-GOOGLE_SPREADSHEET_ID=1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4
-ANIME_SHEET_TAB=Anime Watchlist
-GOOGLE_APPLICATION_CREDENTIALS=/home/lucifer/.config/lucifer_omniverse/service-account.json
-# Or for container/cloud deploys:
-# GOOGLE_SERVICE_ACCOUNT_BASE64=<base64 of service-account.json>
-```
-
----
-
-## 4. Local Execution
+## 2. Local Development
 
 ### Backend (`FastAPI`)
 
 ```bash
 cd backend
+cp .env.example .env
+# Verify GOOGLE_SHEET_ID and GOOGLE_APPLICATION_CREDENTIALS=credentials.json in backend/.env
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-- Interactive Swagger Docs: `http://localhost:8000/docs`
-- Diagnostics Endpoint: `http://localhost:8000/api/v1/health`
-
 ### Frontend (`React + Vite PWA`)
 
 ```bash
 cd frontend
+cp .env.example .env.local
+# Local dev can use http://localhost:8000 or leave VITE_API_BASE_URL empty to use Vite's /api proxy
 npm install
 npm run dev
 ```
 
-- Open `http://localhost:5173` on desktop or `http://<YOUR_LAN_IP>:5173` on your phone to install as a PWA (**Add to Home Screen**).
-
-### Run Tests & Production Build
-
-```bash
-# Backend unit & API integration tests
-cd backend && .venv/bin/pytest -v
-
-# Frontend TypeScript check & production PWA build
-cd frontend && npm run build
-```
-
 ---
 
-## 5. API Endpoints (`/api/v1`)
+## 3. Git & GitHub Workflow (Safe Commits & Rollbacks)
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| `GET` | `/api/v1/health` | Sheet connection, KPI validity, `B9` & `F/G` formula health, row capacity |
-| `GET` | `/api/v1/domains` | Registered Omniverse domains (`anime`, `movies`) |
-| `GET` | `/api/v1/anime/bootstrap` | Cached KPI summary (`A5:J5`) + records (`rows 9–77`) + capacity |
-| `POST` | `/api/v1/anime` | Safe add (reserved `59–77` priority, `F/G` formula copy, duplicate check) |
-| `PATCH` | `/api/v1/anime/{row_number}` | Cell-level partial update + `+1 Ep` (`episode_delta`) with `expected_name` lock |
-| `DELETE` | `/api/v1/anime/{row_number}` | Safe clear of writable cells (`A, C:E, H:P`) with `expected_name` lock |
-| `GET` | `/api/v1/catalog/search?q=...` | Unified catalog search (`kitsu` for anime, `tmdb` stub for movies) |
-| `POST` | `/api/v1/anime/{row_number}/enrich` | Auto-fills empty `M:P` metadata from Kitsu without touching user notes/progress |
+`.gitignore` blocks `credentials.json`, `backend/credentials.json`, `.env`, and `backend/.env` so secrets are never pushed.
 
----
-
-## 6. Push to GitHub
+### Commit & Push to GitHub
 
 ```bash
 cd /home/lucifer/lucifer_omniverse
-git status
+git status                       # Verify NO credentials.json or .env appears!
 git add .
-git commit -m "feat: initialize lucifer_omniverse full-stack PWA and Google Sheets backend"
-git branch -M main
-git remote add origin https://github.com/<YOUR_USERNAME>/lucifer_omniverse.git
-git push -u origin main
+git commit -m "chore: configure free Render and Vercel deployment"
+
+# First-time repo creation via GitHub CLI:
+gh repo create lucifer_omniverse --private --source=. --remote=origin --push
+
+# Or push to an existing remote:
+# git remote add origin https://github.com/<YOUR_USERNAME>/lucifer_omniverse.git
+# git push -u origin main
 ```
 
-> **Security check before pushing:** Ensure `git status` never includes `.env` or any `service-account*.json` file.
+### Rolling Back if Something Breaks
+
+```bash
+git log --oneline -n 10          # Inspect recent commits
+git revert <commit-hash>         # Safely undo a bad commit without rewriting history
+# Or inspect an older working state:
+# git checkout <commit-hash>
+```
+
+---
+
+## 4. Deploy Backend on Render (100% Free Tier)
+
+This repository includes [render.yaml](render.yaml) configured for a **Free Python Web Service** (`plan: free`, no paid add-ons or 30-day expiring databases).
+
+1. Push your repository to GitHub.
+2. In the [Render Dashboard](https://dashboard.render.com/), click **New + → Blueprint** (or **New Web Service**), connect your GitHub repo, and select `render.yaml` (or configure manually: **Root Directory:** `backend`, **Build Command:** `pip install -r requirements.txt`, **Start Command:** `uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}`, **Health Check Path:** `/api/v1/health`, **Plan:** `Free`).
+3. Set these **Environment Variables** in Render (**Environment** tab):
+   - `GOOGLE_SHEET_ID` = `1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4`
+   - `ANIME_SHEET_TAB` = `Anime Watchlist`
+   - `CORS_ORIGINS` = `http://localhost:5173,https://<your-vercel-app>.vercel.app`
+   - `CORS_ORIGIN_REGEX` = `^https://.*\.vercel\.app$` *(allows Vercel preview URLs)*
+   - **Service Account Secret (choose ONE):**
+     - **Option A (Easiest):** Set `GOOGLE_SERVICE_ACCOUNT_JSON` and paste the entire contents of `credentials.json` as a secret environment variable.
+     - **Option B (Secret File):** In Render **Secret Files**, create `/etc/secrets/credentials.json` with your JSON contents and set `GOOGLE_APPLICATION_CREDENTIALS=/etc/secrets/credentials.json`.
+     - **Option C (Base64):** Set `GOOGLE_SERVICE_ACCOUNT_BASE64` to `base64 -w0 backend/credentials.json`.
+4. Deploy and copy your live backend URL (e.g. `https://lucifer-omniverse-api.onrender.com`), then verify `https://lucifer-omniverse-api.onrender.com/api/v1/health` returns `"status": "healthy"`.
+
+> [!NOTE]
+> **Render Free Tier Sleep Behavior:** Render free web services spin down after **15 minutes of inactivity** and take roughly **~1 minute to wake** on the next request. Once awake, subsequent taps are fast.
+
+---
+
+## 5. Deploy Frontend PWA on Vercel (Hobby Plan — Free)
+
+[frontend/vercel.json](frontend/vercel.json) is preconfigured for Vite SPA routing and PWA service worker caching.
+
+1. In [Vercel](https://vercel.com/new), import your GitHub repository.
+2. Set **Root Directory** to `frontend` (Framework Preset: **Vite**).
+3. Add the **Environment Variable**:
+   - `VITE_API_BASE_URL` = `https://lucifer-omniverse-api.onrender.com` *(your Render URL, no trailing slash)*
+4. Click **Deploy**.
+5. Once live, copy your `https://<your-app>.vercel.app` domain and confirm it is included in Render's `CORS_ORIGINS` (or matched by `CORS_ORIGIN_REGEX`).
+
+### Install on Your Phone (Add to Home Screen)
+
+- **Android (Chrome):** Open your Vercel URL → tap the **⋮ menu** → **Install app** / **Add to Home screen**.
+- **iOS (Safari):** Open your Vercel URL → tap the **Share** icon → **Add to Home Screen**.
+
+---
+
+## 6. Verification Commands
+
+```bash
+# Backend lint & test suite
+cd backend && .venv/bin/ruff check app tests && .venv/bin/pytest -v
+
+# Frontend TypeScript check & production Vite build
+cd frontend && npm run build
+```

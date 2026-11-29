@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     cors_origins: str = (
         "http://localhost:5173,http://127.0.0.1:5173,capacitor://localhost,http://localhost"
     )
+    cors_origin_regex: str = ""
 
     # Optional Auth Middleware (personal use = false; public publish = true)
     auth_enabled: bool = False
@@ -43,6 +44,7 @@ class Settings(BaseSettings):
     anime_sheet_tab: str = "Anime Watchlist"
     google_application_credentials: str = ""
     google_service_account_base64: str = ""
+    google_service_account_json: str = ""
 
     # Caching
     bootstrap_cache_ttl_seconds: int = Field(default=15, ge=0, le=300)

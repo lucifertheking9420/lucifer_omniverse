@@ -25,6 +25,16 @@ class GSpreadSheetGateway:
         self._worksheet: Optional[gspread.Worksheet] = None
 
     def _load_credentials(self) -> Credentials:
+        raw_json = self._settings.google_service_account_json.strip()
+        if raw_json:
+            try:
+                info = json.loads(raw_json)
+                return Credentials.from_service_account_info(info, scopes=SHEETS_SCOPES)
+            except Exception as exc:
+                raise ConfigurationError(
+                    "Invalid GOOGLE_SERVICE_ACCOUNT_JSON payload."
+                ) from exc
+
         b64_creds = self._settings.google_service_account_base64.strip()
         if b64_creds:
             try:
@@ -38,6 +48,17 @@ class GSpreadSheetGateway:
 
         cred_path = self._settings.google_application_credentials.strip()
         if cred_path:
+            if cred_path.startswith("{"):
+                try:
+                    info = json.loads(cred_path)
+                    return Credentials.from_service_account_info(
+                        info, scopes=SHEETS_SCOPES
+                    )
+                except Exception as exc:
+                    raise ConfigurationError(
+                        "Invalid inline JSON in GOOGLE_APPLICATION_CREDENTIALS."
+                    ) from exc
+
             resolved = Path(cred_path)
             if not resolved.is_file() and not resolved.is_absolute():
                 backend_root = Path(__file__).resolve().parents[2]
@@ -58,8 +79,8 @@ class GSpreadSheetGateway:
                 ) from exc
 
         raise ConfigurationError(
-            "Google credentials not configured. Set GOOGLE_APPLICATION_CREDENTIALS "
-            "or GOOGLE_SERVICE_ACCOUNT_BASE64."
+            "Google credentials not configured. Set GOOGLE_APPLICATION_CREDENTIALS, "
+            "GOOGLE_SERVICE_ACCOUNT_JSON, or GOOGLE_SERVICE_ACCOUNT_BASE64."
         )
 
     def _get_worksheet(self) -> gspread.Worksheet:
