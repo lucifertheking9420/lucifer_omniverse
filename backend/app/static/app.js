@@ -63,6 +63,7 @@
       volume: 1,
       muted: false,
       useProxy: false,
+      popupBlockEnabled: true,
       savingToSheet: false,
       rippleDir: null,
     },
@@ -1629,7 +1630,16 @@
       state.player.slug = resolved.slug;
       state.player.title = resolved.title || state.player.title;
       state.player.audioType = resolved.audio_type;
-      state.player.serverIdx = 0;
+      const servers = resolved.servers || [];
+      const firstHealthy = servers.findIndex((s) => s.healthy !== false);
+      state.player.serverIdx = firstHealthy >= 0 ? firstHealthy : 0;
+      const picked = servers[state.player.serverIdx];
+      state.player.useProxy = Boolean(picked?.requires_proxy);
+      if (servers.some((s) => s.healthy === false)) {
+        servers.forEach((s, i) => {
+          if (s.healthy === false) state.player.failedServers[i] = true;
+        });
+      }
       state.player.loading = false;
       renderWatchPlayer();
       mountWatchMedia();
@@ -1654,7 +1664,7 @@
     cleanupWatchMedia();
     state.player.serverIdx = idx;
     state.player.pendingSeekTime = savedTime;
-    state.player.useProxy = false;
+    state.player.useProxy = Boolean(servers[idx]?.requires_proxy);
     state.player.fallbackPrompt = autoFailedReason
       ? `${autoFailedReason} Switched to ${servers[idx].server_label} (${servers[idx].provider_server_name}).`
       : null;
@@ -1822,6 +1832,14 @@
           </div>
         </div>
         <div class="watch-topbar-actions">
+          <button
+            id="watch-popup-block-btn"
+            type="button"
+            class="ctrl-btn ${p.popupBlockEnabled ? "active" : ""}"
+            title="Blocks all new-tab popups and top-navigation redirects inside embedded players"
+          >
+            ${p.popupBlockEnabled ? "Popup Block: ON" : "Popup Block: OFF"}
+          </button>
           ${
             openExternalUrl
               ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Source ↗</a>`
@@ -1864,7 +1882,9 @@
                     (tr, idx) =>
                       `<track kind="subtitles" label="${esc(tr.label)}" srclang="${esc(tr.lang)}" src="/api/v1/watch/proxy?url=${encodeURIComponent(
                         tr.url
-                      )}" ${idx === p.selectedTrackIdx && p.ccEnabled ? "default" : ""} />`
+                      )}${
+                        activeSrv.referer ? `&referer=${encodeURIComponent(activeSrv.referer)}` : ""
+                      }" ${idx === p.selectedTrackIdx && p.ccEnabled ? "default" : ""} />`
                   )
                   .join("")}
               </video>
@@ -1915,7 +1935,13 @@
                 <span class="sync-spinner"></span>
                 <span>Loading ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})...</span>
               </div>
-              <iframe id="watch-iframe" src="${esc(activeSrv.embed_url)}" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" referrerpolicy="no-referrer"></iframe>`
+              <iframe
+                id="watch-iframe"
+                src="${esc(activeSrv.embed_url)}"
+                ${p.popupBlockEnabled ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' : ""}
+                allow="fullscreen; autoplay; encrypted-media; picture-in-picture"
+                allowfullscreen
+              ></iframe>`
             : `<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>`
         }
       </div>
@@ -1930,11 +1956,12 @@
                       (srv, idx) => `
                   <button
                     type="button"
-                    class="server-pill ${idx === p.serverIdx ? "active" : ""} ${p.failedServers[idx] ? "failed" : ""}"
+                    class="server-pill ${idx === p.serverIdx ? "active" : ""} ${p.failedServers[idx] || srv.healthy === false ? "failed" : ""}"
                     data-server-idx="${idx}"
+                    title="${esc(srv.health_note || srv.provider_server_name)}"
                   >
-                    <span>${esc(srv.server_label)}</span>
-                    <span class="server-sublabel">${esc(srv.provider_server_name)}</span>
+                    <span>${p.failedServers[idx] || srv.healthy === false ? "⚠ " : ""}${esc(srv.server_label)}</span>
+                    <span class="server-sublabel">${esc(srv.provider_server_name)} • ${esc((srv.playback_mode || "embed").toUpperCase())}</span>
                   </button>`
                     )
                     .join("")
@@ -2000,11 +2027,9 @@
           const servers = state.player.data?.servers || [];
           const nextIdx = servers.findIndex((_, idx) => idx > state.player.serverIdx && !state.player.failedServers[idx]);
           if (nextIdx !== -1) {
-            state.player.fallbackPrompt = `${activeSrv.server_label} took too long to respond. Try Server ${nextIdx + 1} or Open Source.`;
-            renderWatchPlayer();
-            mountWatchMedia();
+            handleServerFailure(`${activeSrv.server_label} timed out loading.`);
           }
-        }, 10000);
+        }, 8000);
         iframe.onload = () => {
           if (state.player.iframeTimer) {
             clearTimeout(state.player.iframeTimer);
@@ -2021,7 +2046,8 @@
     if (!video || !activeSrv.stream_url) return;
 
     const rawUrl = activeSrv.stream_url;
-    const mediaUrl = state.player.useProxy
+    const shouldProxy = Boolean(activeSrv.requires_proxy || state.player.useProxy);
+    const mediaUrl = shouldProxy
       ? `/api/v1/watch/proxy?url=${encodeURIComponent(rawUrl)}${
           activeSrv.referer ? `&referer=${encodeURIComponent(activeSrv.referer)}` : ""
         }`
@@ -2040,14 +2066,24 @@
     };
 
     if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {
-      const hls = new window.Hls({ enableWorker: true });
+      const auth = getAuthConfig();
+      const hls = new window.Hls({
+        enableWorker: true,
+        xhrSetup: (xhr) => {
+          if (auth.mode === "api_key" && auth.token) {
+            xhr.setRequestHeader("X-API-Key", auth.token);
+          } else if (auth.mode === "bearer" && auth.token) {
+            xhr.setRequestHeader("Authorization", `Bearer ${auth.token}`);
+          }
+        },
+      });
       state.player.hlsInstance = hls;
       hls.loadSource(mediaUrl);
       hls.attachMedia(video);
       hls.on(window.Hls.Events.MANIFEST_PARSED, applySeekAndPlay);
       hls.on(window.Hls.Events.ERROR, (_, errData) => {
         if (!errData?.fatal) return;
-        if (!state.player.useProxy && errData.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+        if (!shouldProxy && errData.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
           state.player.useProxy = true;
           cleanupWatchMedia();
           mountWatchMedia();
@@ -2061,7 +2097,7 @@
       video.addEventListener(
         "error",
         () => {
-          if (!state.player.useProxy) {
+          if (!shouldProxy) {
             state.player.useProxy = true;
             mountWatchMedia();
           } else {
@@ -2114,6 +2150,20 @@
   function bindWatchPlayerEvents() {
     document.getElementById("watch-close-btn")?.addEventListener("click", () => closeWatchPlayer(false));
     document.getElementById("watch-close-x")?.addEventListener("click", () => closeWatchPlayer(false));
+    document.getElementById("watch-popup-block-btn")?.addEventListener("click", () => {
+      state.player.popupBlockEnabled = !state.player.popupBlockEnabled;
+      const srv = getActiveWatchServer();
+      renderWatchPlayer();
+      if (srv?.playback_mode === "embed") {
+        mountWatchMedia();
+      }
+      pushToast(
+        "success",
+        state.player.popupBlockEnabled
+          ? "Popup Block ON: Embedded iframes are sandboxed against popups."
+          : "Popup Block OFF: Sandbox removed for this session."
+      );
+    });
     document.getElementById("watch-err-back-btn")?.addEventListener("click", () => closeWatchPlayer(false));
     document.getElementById("watch-retry-btn")?.addEventListener("click", () => {
       void loadWatchEpisode(state.player.episode, state.player.audioType, false);

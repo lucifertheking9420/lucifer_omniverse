@@ -26,6 +26,9 @@ class WatchServerSource(BaseModel):
     stream_url: Optional[str] = None
     embed_url: Optional[str] = None
     referer: Optional[str] = None
+    requires_proxy: bool = False
+    healthy: bool = True
+    health_note: Optional[str] = None
     subtitles: List[WatchSubtitleTrack] = Field(default_factory=list)
 
 

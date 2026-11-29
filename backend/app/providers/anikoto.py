@@ -1,12 +1,17 @@
 """Primary Anikoto stream provider (https://anikoto.cz/watch)."""
 
+import asyncio
+import base64
 import html
+import json
 import re
 from html.parser import HTMLParser
 from typing import Any, Dict, List, Literal, Optional, Tuple
-from urllib.parse import urljoin, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 import httpx
+from cryptography.hazmat.primitives import padding
+from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 
 from app.core.exceptions import CatalogProviderError
 from app.providers.watch_base import BaseStreamProvider
@@ -21,6 +26,29 @@ from app.schemas.watch import (
 
 _WATCH_SLUG_RE = re.compile(r"/watch/([^/?#]+)", re.IGNORECASE)
 _DIRECT_MEDIA_RE = re.compile(r"\.(?:m3u8|mp4)(?:[?#].*)?$", re.IGNORECASE)
+_MEGAPLAY_ENC_KEY = b"i?LMTAx0Q6,:}50U".ljust(32, b"\x00")[:32]
+_MEGAPLAY_ENC_IV = b"W0;27ToaUpl_P%'c".ljust(16, b"\x00")[:16]
+
+
+def _decrypt_megaplay_enc(enc_b64u: str) -> Optional[Dict[str, Any]]:
+    """Decrypt standard MegaPlay/VidTube AES-256-CBC `enc` payload into {file: ...}."""
+    if not enc_b64u:
+        return None
+    try:
+        padded_b64 = enc_b64u.replace("-", "+").replace("_", "/")
+        padded_b64 += "=" * ((4 - len(padded_b64) % 4) % 4)
+        raw = base64.b64decode(padded_b64)
+        decryptor = Cipher(
+            algorithms.AES(_MEGAPLAY_ENC_KEY),
+            modes.CBC(_MEGAPLAY_ENC_IV),
+        ).decryptor()
+        padded_plain = decryptor.update(raw) + decryptor.finalize()
+        unpadder = padding.PKCS7(128).unpadder()
+        plain = unpadder.update(padded_plain) + unpadder.finalize()
+        parsed = json.loads(plain.decode("utf-8"))
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
 
 
 def _extract_slug(href: str) -> Optional[str]:
@@ -501,7 +529,122 @@ class AnikotoStreamProvider(BaseStreamProvider):
             cached=False,
         )
 
-    def _classify_resolved_result(
+    def _parse_tracks(self, raw_tracks: Any) -> List[WatchSubtitleTrack]:
+        subtitles: List[WatchSubtitleTrack] = []
+        if not isinstance(raw_tracks, list):
+            return subtitles
+        for idx, tr in enumerate(raw_tracks):
+            if isinstance(tr, dict) and tr.get("file"):
+                label = str(tr.get("label") or f"Track {idx + 1}")
+                subtitles.append(
+                    WatchSubtitleTrack(
+                        url=str(tr["file"]),
+                        label=label,
+                        lang="en" if "eng" in label.lower() else label[:2].lower(),
+                        default=bool(tr.get("default")) or "english" in label.lower(),
+                    )
+                )
+        return subtitles
+
+    async def _raw_get(
+        self, url: str, *, headers: Dict[str, str], params: Optional[Dict[str, Any]] = None
+    ) -> httpx.Response:
+        if self._external_client is not None:
+            return await self._external_client.get(url, params=params, headers=headers)
+        async with httpx.AsyncClient(timeout=self._timeout, follow_redirects=True) as client:
+            return await client.get(url, params=params, headers=headers)
+
+    async def _extract_embed_hls(
+        self,
+        embed_url: str,
+        anikoto_referer: str,
+    ) -> Tuple[Optional[str], List[WatchSubtitleTrack], Optional[str], bool, Optional[str]]:
+        """Inspect an embed page for direct .m3u8 + .vtt tracks and verify HTTP health."""
+        parsed = urlparse(embed_url)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+            return None, [], None, False, "Invalid embed URL"
+
+        embed_origin = f"{parsed.scheme}://{parsed.netloc}"
+        embed_referer = f"{embed_origin}/"
+        try:
+            page_resp = await self._raw_get(
+                embed_url,
+                headers={**self._headers(ajax=False, referer=anikoto_referer)},
+            )
+        except httpx.RequestError as exc:
+            return None, [], None, False, f"Embed unreachable: {exc}"
+
+        if page_resp.status_code in (404, 410) or page_resp.status_code >= 500:
+            return None, [], None, False, f"Embed returned HTTP {page_resp.status_code}"
+
+        html_text = page_resp.text or ""
+        id_match = re.search(r'data-id=["\']([^"\']+)["\']', html_text, re.IGNORECASE)
+        extracted_tracks: List[WatchSubtitleTrack] = []
+        stream_url: Optional[str] = None
+
+        if id_match:
+            file_id = id_match.group(1).strip()
+            qs = parse_qs(parsed.query)
+            gs_params: Dict[str, Any] = {"id": file_id}
+            if qs.get("s"):
+                gs_params["s"] = qs["s"][0]
+            gs_path = "/videojs/stream/getSources" if "/videojs/" in parsed.path else "/stream/getSources"
+            try:
+                gs_resp = await self._raw_get(
+                    f"{embed_origin}{gs_path}",
+                    params=gs_params,
+                    headers=self._headers(ajax=True, referer=embed_url),
+                )
+                if 200 <= gs_resp.status_code < 300:
+                    gs_data = gs_resp.json()
+                    if isinstance(gs_data, dict):
+                        extracted_tracks = self._parse_tracks(gs_data.get("tracks"))
+                        src_obj = gs_data.get("sources")
+                        if isinstance(src_obj, dict) and src_obj.get("file"):
+                            stream_url = str(src_obj["file"]).strip()
+                        elif isinstance(src_obj, list) and src_obj and isinstance(src_obj[0], dict):
+                            stream_url = str(src_obj[0].get("file") or "").strip() or None
+                        elif isinstance(gs_data.get("enc"), str):
+                            decrypted = _decrypt_megaplay_enc(gs_data["enc"])
+                            if decrypted and isinstance(decrypted.get("file"), str):
+                                stream_url = decrypted["file"].strip()
+            except Exception:
+                stream_url = None
+
+        if not stream_url:
+            direct_m3u8 = re.search(
+                r'(https?://[^"\'\s<>]+\.m3u8(?:\?[^"\'\s<>]*)?)',
+                html_text,
+                re.IGNORECASE,
+            )
+            if direct_m3u8:
+                stream_url = direct_m3u8.group(1)
+
+        if stream_url:
+            try:
+                probe = await self._raw_get(
+                    stream_url,
+                    headers={
+                        **self._headers(ajax=False, referer=embed_referer),
+                        "Origin": embed_origin,
+                        "Accept": "application/vnd.apple.mpegurl,application/x-mpegURL,*/*",
+                    },
+                )
+                if 200 <= probe.status_code < 300 and (
+                    "#EXTM3U" in (probe.text or "") or ".mp4" in urlparse(stream_url).path.lower()
+                ):
+                    return stream_url, extracted_tracks, embed_referer, True, None
+                note = f"Stream CDN returned HTTP {probe.status_code}"
+                # Embed page itself returned 200; allow embed fallback but flag note
+                return None, extracted_tracks, embed_referer, True, note
+            except httpx.RequestError as exc:
+                return None, extracted_tracks, embed_referer, True, f"Stream probe failed: {exc}"
+
+        return None, extracted_tracks, embed_referer, 200 <= page_resp.status_code < 400, (
+            None if page_resp.status_code < 400 else f"HTTP {page_resp.status_code}"
+        )
+
+    async def _classify_resolved_result(
         self,
         *,
         rank: int,
@@ -514,20 +657,7 @@ class AnikotoStreamProvider(BaseStreamProvider):
         if not raw_url:
             return None
 
-        subtitles: List[WatchSubtitleTrack] = []
-        raw_tracks = result_obj.get("tracks") or []
-        if isinstance(raw_tracks, list):
-            for idx, tr in enumerate(raw_tracks):
-                if isinstance(tr, dict) and tr.get("file"):
-                    label = str(tr.get("label") or f"Track {idx + 1}")
-                    subtitles.append(
-                        WatchSubtitleTrack(
-                            url=str(tr["file"]),
-                            label=label,
-                            lang="en" if "eng" in label.lower() else label[:2].lower(),
-                            default=bool(tr.get("default")) or "english" in label.lower(),
-                        )
-                    )
+        subtitles = self._parse_tracks(result_obj.get("tracks"))
 
         # Direct HLS/MP4 source if provided unencrypted in result.sources or result.url
         sources_obj = result_obj.get("sources")
@@ -553,7 +683,34 @@ class AnikotoStreamProvider(BaseStreamProvider):
                 stream_url=direct_stream,
                 embed_url=raw_url if raw_url != direct_stream else None,
                 referer=referer,
+                requires_proxy=False,
+                healthy=True,
                 subtitles=subtitles,
+            )
+
+        extracted_stream, extracted_tracks, stream_ref, healthy, health_note = (
+            await self._extract_embed_hls(raw_url, referer)
+        )
+        merged_tracks = subtitles or extracted_tracks
+
+        if extracted_stream:
+            mode_ext: Literal["hls", "mp4", "embed"] = (
+                "mp4" if ".mp4" in urlparse(extracted_stream).path.lower() else "hls"
+            )
+            return WatchServerSource(
+                server_rank=rank,
+                server_label=f"Server {rank}" + (" (Primary)" if rank == 1 else ""),
+                provider_server_name=raw_server["name"],
+                audio_type=audio_type,
+                link_id=raw_server["link_id"],
+                playback_mode=mode_ext,
+                stream_url=extracted_stream,
+                embed_url=raw_url,
+                referer=stream_ref or referer,
+                requires_proxy=True,
+                healthy=True,
+                health_note=None,
+                subtitles=merged_tracks,
             )
 
         return WatchServerSource(
@@ -565,8 +722,11 @@ class AnikotoStreamProvider(BaseStreamProvider):
             playback_mode="embed",
             stream_url=None,
             embed_url=raw_url,
-            referer=referer,
-            subtitles=subtitles,
+            referer=stream_ref or referer,
+            requires_proxy=False,
+            healthy=healthy,
+            health_note=health_note,
+            subtitles=merged_tracks,
         )
 
     async def resolve_episode(
@@ -609,11 +769,9 @@ class AnikotoStreamProvider(BaseStreamProvider):
         )
         candidates = srv_parser.servers_by_type.get(selected_audio) or []
 
-        resolved_servers: List[WatchServerSource] = []
-        intro: Optional[List[int]] = None
-        outro: Optional[List[int]] = None
-
-        for idx, raw_srv in enumerate(candidates[:3], start=1):
+        async def _resolve_one(
+            idx: int, raw_srv: Dict[str, str]
+        ) -> Optional[Tuple[WatchServerSource, Any, Any]]:
             try:
                 emb_json = await self._get_json(
                     f"{self._base_url}/ajax/server",
@@ -621,28 +779,61 @@ class AnikotoStreamProvider(BaseStreamProvider):
                     referer=watch_ep_url,
                 )
             except CatalogProviderError:
-                continue
+                return None
 
             result_obj = emb_json.get("result")
             if not isinstance(result_obj, dict):
-                continue
+                return None
 
-            skip_data = result_obj.get("skip_data")
-            if isinstance(skip_data, dict):
-                if intro is None and isinstance(skip_data.get("intro"), list):
-                    intro = [int(x) for x in skip_data["intro"][:2]]
-                if outro is None and isinstance(skip_data.get("outro"), list):
-                    outro = [int(x) for x in skip_data["outro"][:2]]
-
-            classified = self._classify_resolved_result(
-                rank=len(resolved_servers) + 1,
+            classified = await self._classify_resolved_result(
+                rank=idx,
                 raw_server=raw_srv,
                 audio_type=selected_audio,
                 result_obj=result_obj,
                 referer=watch_ep_url,
             )
-            if classified is not None:
-                resolved_servers.append(classified)
+            if classified is None:
+                return None
+            skip_data = result_obj.get("skip_data")
+            return classified, (skip_data.get("intro") if isinstance(skip_data, dict) else None), (
+                skip_data.get("outro") if isinstance(skip_data, dict) else None
+            )
+
+        raw_outcomes = await asyncio.gather(
+            *(_resolve_one(idx, srv) for idx, srv in enumerate(candidates[:4], start=1))
+        )
+
+        intro: Optional[List[int]] = None
+        outro: Optional[List[int]] = None
+        collected: List[WatchServerSource] = []
+        for outcome in raw_outcomes:
+            if outcome is None:
+                continue
+            srv_obj, raw_intro, raw_outro = outcome
+            if intro is None and isinstance(raw_intro, list):
+                intro = [int(x) for x in raw_intro[:2]]
+            if outro is None and isinstance(raw_outro, list):
+                outro = [int(x) for x in raw_outro[:2]]
+            collected.append(srv_obj)
+
+        # Prefer healthy direct HLS servers first, then healthy embeds, then unhealthy fallbacks
+        collected.sort(
+            key=lambda s: (
+                0 if s.healthy else 1,
+                0 if s.playback_mode in ("hls", "mp4") else 1,
+                s.server_rank,
+            )
+        )
+        resolved_servers: List[WatchServerSource] = []
+        for final_rank, srv_obj in enumerate(collected[:3], start=1):
+            resolved_servers.append(
+                srv_obj.model_copy(
+                    update={
+                        "server_rank": final_rank,
+                        "server_label": f"Server {final_rank}" + (" (Primary)" if final_rank == 1 else ""),
+                    }
+                )
+            )
 
         if not resolved_servers:
             raise CatalogProviderError(

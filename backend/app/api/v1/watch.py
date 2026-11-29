@@ -141,9 +141,19 @@ async def watch_stream_proxy(
 ) -> Response:
     """Optional HTTPS-only CORS proxy for direct HLS (.m3u8/.ts) and WebVTT (.vtt) tracks."""
     safe_url = _validate_public_https_url(url)
-    headers = {"User-Agent": "Mozilla/5.0 (compatible; LuciferOmniversePlayer/1.0)"}
-    if referer and referer.startswith("https://"):
-        headers["Referer"] = referer
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        ),
+        "Accept": "*/*",
+    }
+    safe_referer: Optional[str] = None
+    if referer and referer.strip().startswith("https://"):
+        safe_referer = _validate_public_https_url(referer)
+        ref_parsed = urlparse(safe_referer)
+        headers["Referer"] = safe_referer
+        headers["Origin"] = f"{ref_parsed.scheme}://{ref_parsed.netloc}"
 
     try:
         async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
@@ -162,7 +172,7 @@ async def watch_stream_proxy(
 
     body: bytes
     if is_m3u8:
-        rewritten = _rewrite_m3u8(resp.text, str(resp.url), referer)
+        rewritten = _rewrite_m3u8(resp.text, str(resp.url), safe_referer)
         body = rewritten.encode("utf-8")
         media_type = "application/vnd.apple.mpegurl"
     else:
