@@ -1,0 +1,4063 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0b0f17" />
+    <title>Anime Tracker — Lucifer Omniverse</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #0b0f17;
+        --surface: #111827;
+        --surface-2: #0f172a;
+        --border: #1e293b;
+        --text: #f1f5f9;
+        --muted: #94a3b8;
+        --cyan: #22d3ee;
+        --indigo: #818cf8;
+        --emerald: #34d399;
+        --amber: #fbbf24;
+        --rose: #fb7185;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        background-color: var(--bg);
+        color: var(--text);
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        -webkit-tap-highlight-color: transparent;
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      .app-shell {
+        min-height: 100vh;
+        padding-bottom: 92px;
+      }
+
+      .sync-banner {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 60;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        background: rgba(8, 51, 68, 0.94);
+        border-bottom: 1px solid rgba(34, 211, 238, 0.45);
+        color: #a5f3fc;
+        font-size: 12px;
+        font-weight: 600;
+        padding: 6px 12px;
+        backdrop-filter: blur(8px);
+      }
+
+      .sync-spinner {
+        width: 12px;
+        height: 12px;
+        border-radius: 999px;
+        border: 2px solid rgba(34, 211, 238, 0.35);
+        border-top-color: #22d3ee;
+        animation: spin 0.7s linear infinite;
+      }
+
+      @keyframes spin {
+        to {
+          transform: rotate(360deg);
+        }
+      }
+
+      .swipe-back-indicator {
+        position: fixed;
+        left: 0;
+        z-index: 70;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 10px 14px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.4);
+        background: rgba(15, 23, 42, 0.92);
+        color: #e2e8f0;
+        font-size: 12px;
+        font-weight: 700;
+        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45);
+        pointer-events: none;
+        backdrop-filter: blur(10px);
+      }
+
+      .swipe-back-indicator.ready {
+        border-color: rgba(34, 211, 238, 0.75);
+        background: rgba(8, 51, 68, 0.92);
+        color: #a5f3fc;
+      }
+
+      .header-bar {
+        position: sticky;
+        top: 0;
+        z-index: 30;
+        border-bottom: 1px solid rgba(30, 41, 59, 0.9);
+        background: rgba(11, 15, 23, 0.9);
+        backdrop-filter: blur(16px);
+      }
+
+      .header-inner {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 12px 16px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .brand-group {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .brand-badge {
+        width: 36px;
+        height: 36px;
+        flex-shrink: 0;
+        border-radius: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        font-weight: 900;
+        font-size: 13px;
+        color: var(--cyan);
+        background: linear-gradient(135deg, rgba(34, 211, 238, 0.16), rgba(99, 102, 241, 0.2));
+        border: 1px solid rgba(34, 211, 238, 0.35);
+      }
+
+      .brand-text h1 {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 800;
+        letter-spacing: 0.04em;
+      }
+
+      .brand-text p {
+        margin: 1px 0 0;
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.08em;
+        color: rgba(34, 211, 238, 0.85);
+      }
+
+      .domain-switcher {
+        display: flex;
+        gap: 4px;
+        padding: 4px;
+        border-radius: 12px;
+        background: rgba(15, 23, 42, 0.85);
+        border: 1px solid var(--border);
+      }
+
+      .domain-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 6px 10px;
+        border-radius: 8px;
+        cursor: pointer;
+      }
+
+      .domain-btn.active {
+        background: rgba(34, 211, 238, 0.14);
+        color: var(--cyan);
+        box-shadow: inset 0 0 0 1px rgba(34, 211, 238, 0.4);
+      }
+
+      .soon-pill {
+        font-size: 9px;
+        text-transform: uppercase;
+        padding: 2px 5px;
+        border-radius: 5px;
+        background: #1e293b;
+        color: var(--amber);
+      }
+
+      .header-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .icon-btn {
+        width: 36px;
+        height: 36px;
+        border-radius: 11px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.75);
+        color: var(--text);
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 15px;
+      }
+
+      .icon-btn:hover {
+        border-color: rgba(34, 211, 238, 0.45);
+      }
+
+      .icon-btn.proxy-active {
+        border-color: rgba(52, 211, 153, 0.55);
+        background: rgba(52, 211, 153, 0.14);
+        color: #6ee7b7;
+      }
+
+      .mobile-only {
+        display: inline-flex;
+      }
+
+      @media (min-width: 768px) {
+        .mobile-only {
+          display: none !important;
+        }
+      }
+
+      .main-container {
+        max-width: 1120px;
+        margin: 0 auto;
+        padding: 18px 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 20px;
+      }
+
+      .hero-card {
+        border-radius: 22px;
+        border: 1px solid rgba(30, 41, 59, 0.95);
+        background: linear-gradient(135deg, #111827, #0f172a 55%, #0b0f17);
+        padding: 20px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      @media (min-width: 768px) {
+        .hero-card {
+          flex-direction: row;
+          align-items: flex-end;
+          justify-content: space-between;
+        }
+      }
+
+      .hero-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #67e8f9;
+        background: rgba(34, 211, 238, 0.12);
+        border: 1px solid rgba(34, 211, 238, 0.32);
+        padding: 4px 10px;
+        border-radius: 999px;
+      }
+
+      .hero-card h2 {
+        margin: 10px 0 4px;
+        font-size: 24px;
+        font-weight: 800;
+      }
+
+      .hero-sub {
+        margin: 0;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .search-wrap {
+        position: relative;
+        width: 100%;
+      }
+
+      @media (min-width: 768px) {
+        .hero-search-wrap {
+          max-width: 360px;
+        }
+      }
+
+      .search-input {
+        width: 100%;
+        border-radius: 14px;
+        border: 1px solid #334155;
+        background: rgba(2, 6, 23, 0.85);
+        color: var(--text);
+        padding: 11px 36px 11px 14px;
+        font-size: 14px;
+        outline: none;
+      }
+
+      .search-input:focus {
+        border-color: var(--cyan);
+      }
+
+      .search-clear {
+        position: absolute;
+        right: 8px;
+        top: 50%;
+        transform: translateY(-50%);
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        cursor: pointer;
+        font-size: 14px;
+        padding: 4px 6px;
+      }
+
+      .kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      @media (min-width: 640px) {
+        .kpi-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+      }
+
+      @media (min-width: 1024px) {
+        .kpi-grid {
+          grid-template-columns: repeat(6, minmax(0, 1fr));
+        }
+      }
+
+      .kpi-card {
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: rgba(17, 24, 39, 0.9);
+        padding: 12px 14px;
+      }
+
+      .kpi-label {
+        font-size: 11px;
+        font-weight: 600;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+      }
+
+      .kpi-value {
+        margin-top: 6px;
+        font-size: 22px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .section-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 10px;
+      }
+
+      .section-title {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #e2e8f0;
+      }
+
+      .section-title.cyan {
+        color: #67e8f9;
+      }
+
+      .section-title.indigo {
+        color: #a5b4fc;
+      }
+
+      .link-btn {
+        border: 0;
+        background: transparent;
+        color: var(--cyan);
+        font-size: 12px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .cards-grid {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+
+      @media (min-width: 768px) {
+        .cards-grid {
+          grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+      }
+
+      .anime-card {
+        display: flex;
+        gap: 12px;
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: rgba(17, 24, 39, 0.95);
+        padding: 12px;
+      }
+
+      .poster-box {
+        position: relative;
+        width: 78px;
+        height: 112px;
+        flex-shrink: 0;
+        border-radius: 12px;
+        overflow: hidden;
+        border: 1px solid var(--border);
+        background: #0f172a;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+      }
+
+      .poster-box img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+
+      .poster-initials {
+        font-size: 18px;
+        font-weight: 800;
+      }
+
+      .poster-row {
+        font-size: 9px;
+        text-transform: uppercase;
+        color: #64748b;
+      }
+
+      .rating-pill {
+        position: absolute;
+        bottom: 4px;
+        left: 4px;
+        background: rgba(2, 6, 23, 0.85);
+        color: var(--amber);
+        font-size: 10px;
+        font-weight: 700;
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+
+      .card-body {
+        flex: 1;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+      }
+
+      .card-top {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 8px;
+      }
+
+      .card-title {
+        margin: 0;
+        font-size: 14px;
+        font-weight: 700;
+        color: var(--text);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .status-badge {
+        flex-shrink: 0;
+        font-size: 10px;
+        font-weight: 700;
+        padding: 3px 8px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.3);
+        background: rgba(30, 41, 59, 0.7);
+      }
+
+      .status-ongoing {
+        color: #67e8f9;
+        border-color: rgba(34, 211, 238, 0.45);
+        background: rgba(34, 211, 238, 0.12);
+      }
+
+      .status-completed {
+        color: #6ee7b7;
+        border-color: rgba(52, 211, 153, 0.45);
+        background: rgba(52, 211, 153, 0.12);
+      }
+
+      .status-plan {
+        color: #a5b4fc;
+        border-color: rgba(129, 140, 248, 0.45);
+        background: rgba(129, 140, 248, 0.12);
+      }
+
+      .status-hold {
+        color: #fcd34d;
+        border-color: rgba(251, 191, 36, 0.45);
+        background: rgba(251, 191, 36, 0.12);
+      }
+
+      .status-dropped {
+        color: #fda4af;
+        border-color: rgba(251, 113, 133, 0.45);
+        background: rgba(251, 113, 133, 0.12);
+      }
+
+      .meta-row {
+        margin-top: 4px;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .tag {
+        background: #1e293b;
+        color: #cbd5e1;
+        padding: 2px 6px;
+        border-radius: 6px;
+        font-size: 10px;
+      }
+
+      .notes-line {
+        margin: 4px 0 0;
+        font-size: 11px;
+        color: var(--muted);
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .progress-row {
+        margin-top: 8px;
+        display: flex;
+        justify-content: space-between;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        color: #cbd5e1;
+      }
+
+      .progress-track {
+        margin-top: 4px;
+        height: 6px;
+        border-radius: 999px;
+        background: #1e293b;
+        overflow: hidden;
+      }
+
+      .progress-fill {
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--cyan), var(--indigo));
+        transition: width 0.25s ease;
+      }
+
+      .card-actions {
+        margin-top: 10px;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+
+      .btn-group {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+      }
+
+      .btn-primary,
+      .btn-secondary,
+      .btn-ghost,
+      .btn-danger,
+      .btn-chip {
+        border-radius: 10px;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 7px 11px;
+        cursor: pointer;
+        border: 1px solid transparent;
+      }
+
+      .btn-primary {
+        background: linear-gradient(90deg, var(--cyan), var(--indigo));
+        color: #020617;
+      }
+
+      .btn-secondary {
+        background: rgba(99, 102, 241, 0.16);
+        border-color: rgba(99, 102, 241, 0.4);
+        color: #c7d2fe;
+      }
+
+      .btn-chip-cyan {
+        background: rgba(34, 211, 238, 0.14);
+        border-color: rgba(34, 211, 238, 0.35);
+        color: #67e8f9;
+      }
+
+      .btn-chip-indigo {
+        background: rgba(129, 140, 248, 0.14);
+        border-color: rgba(129, 140, 248, 0.35);
+        color: #c7d2fe;
+      }
+
+      .btn-chip-emerald {
+        background: rgba(52, 211, 153, 0.14);
+        border-color: rgba(52, 211, 153, 0.35);
+        color: #6ee7b7;
+      }
+
+      .btn-ghost {
+        background: rgba(30, 41, 59, 0.7);
+        border-color: #334155;
+        color: #cbd5e1;
+      }
+
+      .btn-danger {
+        background: rgba(244, 63, 94, 0.14);
+        border-color: rgba(244, 63, 94, 0.45);
+        color: #fda4af;
+      }
+
+      button:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+
+      .filter-pills {
+        display: flex;
+        gap: 8px;
+        overflow-x: auto;
+        padding-bottom: 4px;
+        scrollbar-width: none;
+      }
+
+      .filter-pills::-webkit-scrollbar {
+        display: none;
+      }
+
+      .pill-btn {
+        flex-shrink: 0;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.8);
+        color: var(--muted);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 6px 13px;
+        cursor: pointer;
+      }
+
+      .pill-btn.active {
+        border-color: rgba(34, 211, 238, 0.55);
+        background: rgba(34, 211, 238, 0.14);
+        color: var(--cyan);
+      }
+
+      .toolbar-row {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      @media (min-width: 640px) {
+        .toolbar-row {
+          flex-direction: row;
+          align-items: center;
+        }
+      }
+
+      .toolbar-controls {
+        display: flex;
+        gap: 8px;
+      }
+
+      .select-input {
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        color: var(--text);
+        font-size: 12px;
+        font-weight: 600;
+        padding: 8px 10px;
+      }
+
+      .panels-grid {
+        display: grid;
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+
+      @media (min-width: 768px) {
+        .panels-grid {
+          grid-template-columns: repeat(3, minmax(0, 1fr));
+        }
+      }
+
+      .panel-card {
+        border-radius: 18px;
+        border: 1px solid var(--border);
+        background: rgba(17, 24, 39, 0.9);
+        padding: 16px;
+      }
+
+      .panel-card h3 {
+        margin: 0 0 12px;
+        font-size: 11px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.07em;
+        color: var(--muted);
+      }
+
+      .empty-box {
+        border-radius: 16px;
+        border: 1px dashed #334155;
+        background: rgba(15, 23, 42, 0.45);
+        padding: 20px;
+        text-align: center;
+        font-size: 12px;
+        color: var(--muted);
+      }
+
+      .error-box {
+        max-width: 520px;
+        margin: 24px auto;
+        border-radius: 22px;
+        border: 1px solid rgba(244, 63, 94, 0.4);
+        background: var(--surface);
+        padding: 24px;
+        text-align: center;
+      }
+
+      .alert-error {
+        border-radius: 12px;
+        border: 1px solid rgba(244, 63, 94, 0.45);
+        background: rgba(136, 19, 55, 0.35);
+        color: #fecdd3;
+        padding: 10px 12px;
+        font-size: 12px;
+        margin-bottom: 10px;
+      }
+
+      .alert-success {
+        border-radius: 12px;
+        border: 1px solid rgba(52, 211, 153, 0.45);
+        background: rgba(6, 78, 59, 0.35);
+        color: #a7f3d0;
+        padding: 10px 12px;
+        font-size: 12px;
+        margin-bottom: 10px;
+      }
+
+      .bottom-nav {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 40;
+        border-top: 1px solid rgba(30, 41, 59, 0.95);
+        background: rgba(11, 15, 23, 0.96);
+        backdrop-filter: blur(16px);
+        padding-bottom: env(safe-area-inset-bottom);
+      }
+
+      .bottom-nav-inner {
+        max-width: 640px;
+        margin: 0 auto;
+        display: flex;
+        align-items: center;
+        justify-content: space-around;
+        padding: 6px 8px;
+      }
+
+      .nav-btn {
+        flex: 1;
+        min-height: 46px;
+        border: 0;
+        background: transparent;
+        color: var(--muted);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 2px;
+        font-size: 11px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .nav-btn.active {
+        color: var(--cyan);
+      }
+
+      .nav-icon {
+        font-size: 16px;
+        line-height: 1;
+      }
+
+      .nav-fab {
+        width: 54px;
+        height: 46px;
+        border: 0;
+        border-radius: 16px;
+        background: linear-gradient(135deg, var(--cyan), var(--indigo));
+        color: #020617;
+        font-size: 24px;
+        font-weight: 900;
+        cursor: pointer;
+        box-shadow: 0 8px 20px rgba(34, 211, 238, 0.25);
+      }
+
+      .toast-stack {
+        position: fixed;
+        top: 66px;
+        right: 14px;
+        z-index: 65;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        max-width: 340px;
+      }
+
+      .toast-item {
+        border-radius: 12px;
+        padding: 10px 14px;
+        font-size: 12px;
+        font-weight: 600;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.96);
+        color: var(--text);
+        box-shadow: 0 12px 24px rgba(0, 0, 0, 0.4);
+      }
+
+      .toast-item.success {
+        border-color: rgba(52, 211, 153, 0.5);
+        color: #a7f3d0;
+      }
+
+      .toast-item.error {
+        border-color: rgba(251, 113, 133, 0.55);
+        color: #fecdd3;
+      }
+
+      .modal-backdrop {
+        position: fixed;
+        inset: 0;
+        z-index: 55;
+        background: rgba(0, 0, 0, 0.72);
+        backdrop-filter: blur(4px);
+        display: flex;
+        align-items: flex-end;
+        justify-content: center;
+      }
+
+      @media (min-width: 640px) {
+        .modal-backdrop {
+          align-items: center;
+          padding: 16px;
+        }
+      }
+
+      .modal-sheet {
+        width: 100%;
+        max-width: 520px;
+        max-height: 92vh;
+        overflow-y: auto;
+        border-radius: 24px 24px 0 0;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        padding: 20px;
+      }
+
+      @media (min-width: 640px) {
+        .modal-sheet {
+          border-radius: 24px;
+        }
+      }
+
+      .modal-sm {
+        max-width: 440px;
+      }
+
+      .modal-header {
+        display: flex;
+        align-items: flex-start;
+        justify-content: space-between;
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+
+      .modal-header h2 {
+        margin: 0;
+        font-size: 16px;
+      }
+
+      .modal-header p {
+        margin: 3px 0 0;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .form-stack {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .field {
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        font-size: 11px;
+        font-weight: 600;
+        color: #cbd5e1;
+      }
+
+      .field input,
+      .field select,
+      .details-box input,
+      .details-box textarea,
+      .kitsu-row input {
+        width: 100%;
+        border-radius: 10px;
+        border: 1px solid #334155;
+        background: #0f172a;
+        color: var(--text);
+        padding: 9px 10px;
+        font-size: 13px;
+        outline: none;
+      }
+
+      .grid-2 {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
+      }
+
+      .grid-3 {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      .kitsu-box {
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.75);
+        padding: 10px;
+        margin-bottom: 12px;
+      }
+
+      .kitsu-row {
+        display: flex;
+        gap: 8px;
+      }
+
+      .kitsu-mini-results {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        margin-top: 8px;
+      }
+
+      .kitsu-mini-item {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        border: 1px solid var(--border);
+        background: #020617;
+        color: var(--text);
+        border-radius: 10px;
+        padding: 6px 8px;
+        text-align: left;
+        cursor: pointer;
+      }
+
+      .kitsu-mini-item img {
+        width: 28px;
+        height: 40px;
+        border-radius: 4px;
+        object-fit: cover;
+      }
+
+      .details-box {
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.55);
+        padding: 10px;
+        font-size: 12px;
+      }
+
+      .mt-sm {
+        margin-top: 8px;
+      }
+
+      .modal-footer {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding-top: 6px;
+      }
+
+      .footer-right {
+        display: flex;
+        gap: 8px;
+      }
+
+      .muted-note {
+        font-size: 12px;
+        color: var(--muted);
+        margin: 0 0 12px;
+      }
+
+      .diag-dl {
+        margin: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        font-size: 12px;
+      }
+
+      .diag-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .diag-row dt {
+        color: var(--muted);
+      }
+
+      .diag-row dd {
+        margin: 0;
+        font-weight: 600;
+        text-align: right;
+        word-break: break-all;
+      }
+
+      /* Watch Player Drawer & Controls */
+      .watch-drawer {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        background: rgba(5, 8, 15, 0.98);
+        overflow-y: auto;
+        padding-bottom: calc(28px + env(safe-area-inset-bottom));
+      }
+
+      .watch-shell {
+        max-width: 1080px;
+        margin: 0 auto;
+        padding: 12px 14px 28px;
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .watch-topbar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .watch-title-group {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+      }
+
+      .watch-title-group h2 {
+        margin: 0;
+        font-size: 15px;
+        font-weight: 800;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .watch-title-group p {
+        margin: 2px 0 0;
+        font-size: 11px;
+        color: var(--muted);
+      }
+
+      .watch-topbar-actions {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex-shrink: 0;
+        flex-wrap: wrap;
+      }
+
+      .player-stage {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background: #020617;
+        border-radius: 18px;
+        overflow: hidden;
+        border: 1px solid rgba(51, 65, 85, 0.75);
+        box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65);
+        user-select: none;
+        touch-action: pan-y;
+      }
+
+      .player-stage video,
+      .player-stage iframe {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        display: block;
+        background: #000;
+      }
+
+      .player-loading-overlay {
+        position: absolute;
+        inset: 0;
+        z-index: 6;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 10px;
+        background: rgba(2, 6, 23, 0.85);
+        color: #cbd5e1;
+        font-size: 13px;
+        text-align: center;
+        padding: 16px;
+      }
+
+      .player-center-play {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        z-index: 4;
+        width: 60px;
+        height: 60px;
+        border-radius: 999px;
+        border: 1px solid rgba(34, 211, 238, 0.6);
+        background: rgba(15, 23, 42, 0.78);
+        color: var(--text);
+        font-size: 22px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: opacity 0.2s ease, transform 0.15s ease;
+      }
+
+      .player-center-play.paused-hidden {
+        opacity: 0;
+        pointer-events: none;
+      }
+
+      .player-tap-zone {
+        position: absolute;
+        top: 0;
+        bottom: 58px;
+        width: 34%;
+        z-index: 3;
+      }
+
+      .player-tap-zone.left {
+        left: 0;
+      }
+
+      .player-tap-zone.right {
+        right: 0;
+      }
+
+      .seek-ripple {
+        position: absolute;
+        top: 50%;
+        transform: translateY(-50%);
+        z-index: 5;
+        padding: 10px 16px;
+        border-radius: 999px;
+        background: rgba(15, 23, 42, 0.88);
+        border: 1px solid rgba(34, 211, 238, 0.65);
+        color: var(--cyan);
+        font-size: 13px;
+        font-weight: 800;
+        pointer-events: none;
+        animation: rippleFade 0.55s ease forwards;
+      }
+
+      .seek-ripple.left {
+        left: 14%;
+      }
+
+      .seek-ripple.right {
+        right: 14%;
+      }
+
+      @keyframes rippleFade {
+        0% {
+          opacity: 0;
+          transform: translateY(-50%) scale(0.85);
+        }
+        25% {
+          opacity: 1;
+          transform: translateY(-50%) scale(1.04);
+        }
+        100% {
+          opacity: 0;
+          transform: translateY(-50%) scale(1);
+        }
+      }
+
+      .player-controls-bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 5;
+        padding: 20px 12px 10px;
+        background: linear-gradient(to top, rgba(2, 6, 23, 0.96), rgba(2, 6, 23, 0.72) 60%, transparent);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .seek-track-wrap {
+        position: relative;
+        height: 18px;
+        display: flex;
+        align-items: center;
+        touch-action: none;
+      }
+
+      .seek-rail {
+        position: absolute;
+        left: 0;
+        right: 0;
+        height: 5px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.25);
+        overflow: hidden;
+        pointer-events: none;
+      }
+
+      .seek-buffered {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        background: rgba(148, 163, 184, 0.45);
+      }
+
+      .seek-played {
+        position: absolute;
+        left: 0;
+        top: 0;
+        bottom: 0;
+        background: linear-gradient(90deg, var(--cyan), var(--indigo));
+      }
+
+      .seek-slider {
+        position: relative;
+        width: 100%;
+        margin: 0;
+        appearance: none;
+        background: transparent;
+        cursor: pointer;
+        height: 18px;
+      }
+
+      .seek-slider::-webkit-slider-thumb {
+        appearance: none;
+        width: 14px;
+        height: 14px;
+        border-radius: 999px;
+        background: var(--cyan);
+        border: 2px solid #020617;
+        box-shadow: 0 0 8px rgba(34, 211, 238, 0.7);
+      }
+
+      .controls-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        flex-wrap: wrap;
+      }
+
+      .controls-left,
+      .controls-right {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .ctrl-btn {
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: rgba(15, 23, 42, 0.85);
+        color: var(--text);
+        border-radius: 8px;
+        padding: 5px 8px;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+
+      .ctrl-btn.active {
+        border-color: rgba(34, 211, 238, 0.7);
+        color: var(--cyan);
+        background: rgba(8, 51, 68, 0.85);
+      }
+
+      .time-readout {
+        font-size: 11px;
+        font-weight: 600;
+        color: #cbd5e1;
+        font-variant-numeric: tabular-nums;
+        margin-left: 4px;
+      }
+
+      .volume-slider {
+        width: 68px;
+        accent-color: var(--cyan);
+        cursor: pointer;
+      }
+
+      .server-bar-card {
+        border-radius: 16px;
+        border: 1px solid var(--border);
+        background: rgba(17, 24, 39, 0.92);
+        padding: 12px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .server-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .server-pills,
+      .audio-pills {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+
+      .server-pill {
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: #0f172a;
+        color: #cbd5e1;
+        padding: 7px 11px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .server-pill.active {
+        border-color: rgba(34, 211, 238, 0.7);
+        background: rgba(34, 211, 238, 0.14);
+        color: var(--cyan);
+      }
+
+      .server-pill.failed {
+        border-color: rgba(251, 113, 133, 0.55);
+        color: #fda4af;
+      }
+
+      .server-sublabel {
+        font-size: 10px;
+        color: var(--muted);
+        font-weight: 600;
+      }
+
+      .watch-utils-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .episode-strip {
+        display: flex;
+        gap: 6px;
+        overflow-x: auto;
+        padding: 4px 0;
+        scrollbar-width: thin;
+      }
+
+      .ep-pill {
+        flex-shrink: 0;
+        min-width: 52px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: #0f172a;
+        color: #cbd5e1;
+        padding: 7px 10px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+
+      .ep-pill.active {
+        border-color: rgba(34, 211, 238, 0.75);
+        background: rgba(34, 211, 238, 0.18);
+        color: var(--cyan);
+      }
+
+      .ep-pill.watched {
+        border-color: rgba(52, 211, 153, 0.45);
+        color: #a7f3d0;
+      }
+
+      .fallback-banner {
+        border-radius: 12px;
+        border: 1px solid rgba(251, 191, 36, 0.45);
+        background: rgba(120, 53, 15, 0.35);
+        color: #fde68a;
+        padding: 9px 12px;
+        font-size: 12px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .btn-watch {
+        border-radius: 10px;
+        border: 1px solid rgba(34, 211, 238, 0.55);
+        background: linear-gradient(135deg, rgba(34, 211, 238, 0.22), rgba(129, 140, 248, 0.24));
+        color: #e0f2fe;
+        font-size: 11px;
+        font-weight: 800;
+        padding: 6px 10px;
+        cursor: pointer;
+      }
+
+      .btn-watch:disabled {
+        opacity: 0.45;
+        cursor: not-allowed;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app-shell">
+      <div id="sync-banner" class="sync-banner hidden" role="status" aria-live="polite">
+        <span class="sync-spinner"></span>
+        <span id="sync-banner-text">Syncing with Google Sheet...</span>
+      </div>
+
+      <div id="swipe-back-indicator" class="swipe-back-indicator hidden" aria-hidden="true">
+        <span class="swipe-back-arrow">←</span>
+        <span id="swipe-back-label">Back</span>
+      </div>
+
+      <header class="header-bar">
+        <div class="header-inner">
+          <div class="brand-group">
+            <button id="mobile-back-btn" type="button" class="icon-btn mobile-only hidden" aria-label="Go back">←</button>
+            <div class="brand-badge">LO</div>
+            <div class="brand-text">
+              <h1 id="header-title">ANIME TRACKER</h1>
+              <p id="header-subtitle">Standalone Apps Script</p>
+            </div>
+          </div>
+
+          <div class="domain-switcher" role="tablist" aria-label="Media Domains">
+            <button type="button" class="domain-btn active" data-domain-btn="anime">
+              <span>Anime</span>
+            </button>
+            <button type="button" class="domain-btn" data-domain-btn="movies">
+              <span>Movies</span>
+              <span class="soon-pill">Soon</span>
+            </button>
+          </div>
+
+          <div class="header-actions">
+            <button id="proxy-settings-btn" type="button" class="icon-btn" title="HLS Proxy Settings" aria-label="HLS Proxy Settings">
+              ⚙
+            </button>
+            <button id="refresh-btn" type="button" class="icon-btn" title="Refresh from Sheet" aria-label="Refresh">
+              ↻
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+      <main id="main-content" class="main-container"></main>
+
+      <nav class="bottom-nav" aria-label="Primary Navigation">
+        <div class="bottom-nav-inner">
+          <button type="button" class="nav-btn active" data-tab-btn="dashboard">
+            <span class="nav-icon">⌂</span>
+            <span>Dashboard</span>
+          </button>
+          <button type="button" class="nav-btn" data-tab-btn="watchlist">
+            <span class="nav-icon">☰</span>
+            <span>Watchlist</span>
+          </button>
+          <button id="fab-add-btn" type="button" class="nav-fab" aria-label="Add Anime">+</button>
+          <button type="button" class="nav-btn" data-tab-btn="discover">
+            <span class="nav-icon">◎</span>
+            <span>Discover</span>
+          </button>
+          <button type="button" class="nav-btn" data-tab-btn="health">
+            <span class="nav-icon">⚡</span>
+            <span>Health</span>
+          </button>
+        </div>
+      </nav>
+
+      <!-- Add / Edit Anime Modal -->
+      <div id="anime-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+        <div class="modal-sheet">
+          <div class="modal-header">
+            <div>
+              <h2 id="anime-modal-title">Add Anime to Watchlist</h2>
+              <p id="anime-modal-subtitle">Auto-assigns reserved rows 59–77 first • Formula-safe</p>
+            </div>
+            <button id="anime-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+
+          <div id="modal-kitsu-lookup" class="kitsu-box">
+            <div class="kitsu-row">
+              <input id="modal-kitsu-query" type="text" placeholder="Quick pre-fill from Kitsu (e.g. Dandadan)..." />
+              <button id="modal-kitsu-btn" type="button" class="btn-secondary">Lookup</button>
+            </div>
+            <div id="modal-kitsu-results" class="kitsu-mini-results"></div>
+          </div>
+
+          <div id="anime-modal-error" class="alert-error hidden"></div>
+
+          <form id="anime-form" class="form-stack">
+            <input type="hidden" id="form-row-number" />
+            <input type="hidden" id="form-expected-name" />
+
+            <label class="field">
+              <span>Anime Name *</span>
+              <input id="form-name" type="text" required maxlength="200" />
+            </label>
+
+            <div class="grid-3">
+              <label class="field">
+                <span>Status</span>
+                <select id="form-status">
+                  <option value="Ongoing">Ongoing</option>
+                  <option value="Completed">Completed</option>
+                  <option value="Plan to Watch">Plan to Watch</option>
+                  <option value="On Hold">On Hold</option>
+                  <option value="Dropped">Dropped</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Ep Now</span>
+                <input id="form-ep-now" type="number" min="0" value="0" />
+              </label>
+              <label class="field">
+                <span>Season Eps</span>
+                <input id="form-ep-total" type="number" min="0" value="12" />
+              </label>
+            </div>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Genre</span>
+                <input id="form-genre" type="text" placeholder="Action, Fantasy" />
+              </label>
+              <label class="field">
+                <span>Platform</span>
+                <input id="form-platform" type="text" placeholder="Crunchyroll, Netflix" />
+              </label>
+            </div>
+
+            <div class="grid-2">
+              <label class="field">
+                <span>Rating (0–10)</span>
+                <input id="form-rating" type="number" step="0.1" min="0" max="10" placeholder="8.5" />
+              </label>
+              <label class="field">
+                <span>Franchise</span>
+                <input id="form-franchise" type="text" placeholder="Optional franchise" />
+              </label>
+            </div>
+
+            <label class="field">
+              <span>Notes / Current Arc</span>
+              <input id="form-notes" type="text" placeholder="Shibuya Incident Arc..." />
+            </label>
+
+            <details class="details-box">
+              <summary>Catalogue Metadata (Cols M:P)</summary>
+              <div class="form-stack mt-sm">
+                <input id="form-cat-poster" type="url" placeholder="Poster HTTPS URL (Col M)" />
+                <div class="grid-2">
+                  <input id="form-cat-year" type="number" min="1900" max="2100" placeholder="Release Year (Col O)" />
+                  <input id="form-cat-source" type="url" placeholder="Source HTTPS URL (Col P)" />
+                </div>
+                <textarea id="form-cat-synopsis" rows="2" placeholder="Synopsis (Col N)"></textarea>
+              </div>
+            </details>
+
+            <div class="modal-footer">
+              <button id="form-delete-btn" type="button" class="btn-danger hidden">Clear Row</button>
+              <div class="footer-right">
+                <button id="form-cancel-btn" type="button" class="btn-ghost">Cancel</button>
+                <button id="form-submit-btn" type="submit" class="btn-primary">Save Anime</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- Cloudflare Worker HLS Proxy Settings Modal -->
+      <div id="proxy-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-label="HLS Proxy Settings">
+        <div class="modal-sheet modal-sm">
+          <div class="modal-header">
+            <div>
+              <h2>Ad-Free HLS Proxy Settings</h2>
+              <p>Saved in Apps Script PropertiesService • Enables Mode A (hls.js)</p>
+            </div>
+            <button id="proxy-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>
+          </div>
+          <p class="muted-note">
+            Enter your token-locked <code>$0</code> Cloudflare Worker URL &amp; secret token to stream ad-free HLS + WebVTT captions. Leave blank to use Sandboxed Iframe mode.
+          </p>
+          <div id="proxy-test-feedback" class="hidden"></div>
+          <form id="proxy-form" class="form-stack">
+            <label class="field">
+              <span>Cloudflare Worker URL (HTTPS)</span>
+              <input id="proxy-url-input" type="url" placeholder="https://omniverse-hls-proxy.yourname.workers.dev" />
+            </label>
+            <label class="field">
+              <span>Secret Proxy Token (PROXY_TOKEN)</span>
+              <input id="proxy-token-input" type="password" placeholder="Paste your secret Worker token..." autocomplete="off" />
+            </label>
+            <div class="modal-footer">
+              <button id="proxy-test-btn" type="button" class="btn-secondary">Test Proxy</button>
+              <div class="footer-right">
+                <button id="proxy-clear-btn" type="button" class="btn-ghost">Clear</button>
+                <button id="proxy-save-btn" type="submit" class="btn-primary">Save</button>
+              </div>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <!-- In-App Watch Player Drawer -->
+      <div id="watch-player-drawer" class="watch-drawer hidden" role="dialog" aria-modal="true" aria-label="In-App Watch Player">
+        <div id="watch-player-content" class="watch-shell"></div>
+      </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
+    <script>
+      (() => {
+        const STATUSES = ["Ongoing", "Completed", "Plan to Watch", "On Hold", "Dropped"];
+        const ANIME_TAB = "Anime Watchlist";
+
+        const state = {
+          domain: "anime",
+          tab: "dashboard",
+          watchlistFilter: "All",
+          sortBy: "row",
+          groupByFranchise: false,
+          dashboardQuery: "",
+          watchlistQuery: "",
+          discoverQuery: "",
+          discoverResults: [],
+          discoverLoading: false,
+          discoverError: null,
+          catalogResults: [],
+          catalogLoading: false,
+          catalogError: null,
+          bootstrap: null,
+          loading: true,
+          loadError: null,
+          health: null,
+          healthLoading: false,
+          healthError: null,
+          proxyConfig: { configured: false, proxyUrl: "", proxyToken: "", hasToken: false },
+          navStack: [],
+          formOpen: false,
+          proxyModalOpen: false,
+          editingRecord: null,
+          addingCatalogKey: null,
+          updatingRows: {},
+          enrichingRows: {},
+          syncCount: 0,
+          player: {
+            open: false,
+            loading: false,
+            error: null,
+            slug: "",
+            title: "",
+            episode: 1,
+            audioType: "sub",
+            serverIdx: 0,
+            data: null,
+            failedServers: {},
+            fallbackPrompt: null,
+            metaItem: null,
+            hlsInstance: null,
+            iframeTimer: null,
+            pendingSeekTime: null,
+            ccEnabled: true,
+            selectedTrackIdx: 0,
+            playing: false,
+            currentTime: 0,
+            duration: 0,
+            bufferedPct: 0,
+            volume: 1,
+            muted: false,
+            forceEmbedFallback: false,
+            popupBlockEnabled: true,
+            savingToSheet: false,
+          },
+        };
+
+        let catalogDebounceTimer = null;
+        let catalogSeq = 0;
+
+        function esc(val) {
+          return String(val ?? "")
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+        }
+
+        function setSyncing(delta, label) {
+          state.syncCount = Math.max(0, state.syncCount + delta);
+          const banner = document.getElementById("sync-banner");
+          const txt = document.getElementById("sync-banner-text");
+          if (!banner) return;
+          if (state.syncCount > 0) {
+            if (label && txt) txt.textContent = label;
+            banner.classList.remove("hidden");
+          } else {
+            banner.classList.add("hidden");
+          }
+        }
+
+        function pushToast(type, text) {
+          const stack = document.getElementById("toast-stack");
+          if (!stack) return;
+          const el = document.createElement("div");
+          el.className = `toast-item ${type}`;
+          el.textContent = text;
+          stack.appendChild(el);
+          setTimeout(() => {
+            el.remove();
+          }, 4200);
+        }
+
+        function gasCall(fnName, args = [], label = "Syncing with Google Apps Script...") {
+          setSyncing(1, label);
+          return new Promise((resolve, reject) => {
+            if (!window.google || !google.script || !google.script.run) {
+              setSyncing(-1);
+              reject(new Error("google.script.run is unavailable outside Google Apps Script."));
+              return;
+            }
+            const runner = google.script.run
+              .withSuccessHandler((res) => {
+                setSyncing(-1);
+                if (res && (res.ok === false || res.success === false) && res.error) {
+                  reject(new Error(res.error));
+                  return;
+                }
+                resolve(res);
+              })
+              .withFailureHandler((err) => {
+                setSyncing(-1);
+                reject(new Error((err && err.message) || String(err) || "Apps Script call failed."));
+              });
+            runner[fnName](...args);
+          });
+        }
+
+        function isProxyConfigured() {
+          return Boolean(state.proxyConfig?.proxyUrl && state.proxyConfig?.proxyToken);
+        }
+
+        function buildProxiedUrl(targetUrl, referer, origin) {
+          if (!targetUrl || !isProxyConfigured()) return targetUrl;
+          const u = new URL(state.proxyConfig.proxyUrl);
+          u.search = "";
+          u.searchParams.set("url", targetUrl);
+          if (referer) u.searchParams.set("referer", referer);
+          if (origin) u.searchParams.set("origin", origin);
+          u.searchParams.set("token", state.proxyConfig.proxyToken);
+          return u.toString();
+        }
+
+        function normalizeTitle(t) {
+          return String(t || "").trim().toLowerCase().replace(/\s+/g, " ");
+        }
+
+        function isInWatchlist(item) {
+          const records = state.bootstrap?.records || [];
+          const tKey = normalizeTitle(item.title);
+          const sKey = item.subtitle ? normalizeTitle(item.subtitle) : "";
+          return records.some((r) => {
+            const n = normalizeTitle(r.name);
+            return (
+              n === tKey ||
+              (sKey && n === sKey) ||
+              (item.source_url && r.catalogue_source_url === item.source_url)
+            );
+          });
+        }
+
+        function buildQuickAddPayload(item, targetStatus) {
+          const knownEps = typeof item.episode_count === "number" && item.episode_count > 0 ? item.episode_count : null;
+          let epNow = 0;
+          let epTotal = 0;
+          if (targetStatus === "Ongoing") {
+            epTotal = knownEps ?? 1;
+            epNow = 0;
+          } else if (targetStatus === "Plan to Watch") {
+            epTotal = knownEps ?? 0;
+            epNow = 0;
+          } else {
+            epTotal = knownEps ?? 1;
+            epNow = epTotal;
+          }
+          return {
+            name: String(item.title || "").trim(),
+            status: targetStatus,
+            episode_watching_now: epNow,
+            episodes_in_season: epTotal,
+            genre: (item.genres || []).slice(0, 3).join(", "),
+            platform: "",
+            rating: null,
+            notes: "",
+            franchise: "",
+            catalogue_poster_url: item.poster_url || null,
+            catalogue_synopsis: String(item.synopsis || "").trim(),
+            catalogue_release_year: item.release_year || null,
+            catalogue_source_url: item.source_url || null,
+          };
+        }
+
+        /* ---------------- Navigation & Mobile Gesture Back ---------------- */
+        let internalBrowserDepth = 0;
+
+        function canGoBack() {
+          if (state.proxyModalOpen || state.player.open || state.formOpen) return true;
+          if (state.domain === "anime" && state.tab === "dashboard" && state.dashboardQuery.trim()) return true;
+          if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistQuery.trim()) return true;
+          if (state.navStack.length > 0) return true;
+          return state.domain !== "anime" || state.tab !== "dashboard";
+        }
+
+        function navigateTo(next) {
+          const cur = {
+            domain: state.domain,
+            tab: state.tab,
+            watchlistFilter: state.watchlistFilter,
+          };
+          if (cur.domain === next.domain && cur.tab === next.tab && cur.watchlistFilter === next.watchlistFilter) {
+            return;
+          }
+          state.navStack.push(cur);
+          if (state.navStack.length > 25) state.navStack.shift();
+          try {
+            if (window.history?.pushState) {
+              internalBrowserDepth += 1;
+              window.history.pushState({ omniverseInternal: true }, "");
+            }
+          } catch {}
+          state.domain = next.domain;
+          state.tab = next.tab;
+          state.watchlistFilter = next.watchlistFilter;
+          if (next.tab === "health" && !state.health && !state.healthLoading) {
+            void loadHealth();
+          }
+          render();
+        }
+
+        function applyBack(fromPopState = false) {
+          if (state.proxyModalOpen) {
+            closeProxyModal();
+            return;
+          }
+          if (state.player.open) {
+            closeWatchPlayer(fromPopState);
+            return;
+          }
+          if (state.formOpen) {
+            closeAnimeModal();
+            return;
+          }
+          if (state.domain === "anime" && state.tab === "dashboard" && state.dashboardQuery.trim()) {
+            state.dashboardQuery = "";
+            state.catalogResults = [];
+            render();
+            return;
+          }
+          if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistQuery.trim()) {
+            state.watchlistQuery = "";
+            state.catalogResults = [];
+            render();
+            return;
+          }
+          if (state.navStack.length > 0) {
+            const prev = state.navStack.pop();
+            state.domain = prev.domain;
+            state.tab = prev.tab;
+            state.watchlistFilter = prev.watchlistFilter;
+            render();
+            try {
+              if (!fromPopState && internalBrowserDepth > 0 && window.history.state?.omniverseInternal) {
+                internalBrowserDepth -= 1;
+                window.history.back();
+              }
+            } catch {}
+            return;
+          }
+          if (state.domain !== "anime" || state.tab !== "dashboard") {
+            state.domain = "anime";
+            state.tab = "dashboard";
+            state.watchlistFilter = "All";
+            render();
+          }
+        }
+
+        window.addEventListener("popstate", () => {
+          if (internalBrowserDepth > 0) internalBrowserDepth -= 1;
+          applyBack(true);
+        });
+
+        function setupEdgeSwipeBack() {
+          const indicator = document.getElementById("swipe-back-indicator");
+          const label = document.getElementById("swipe-back-label");
+          let active = false;
+          let startX = 0;
+          let startY = 0;
+          let lock = "pending";
+          let ready = false;
+
+          function hasScrolledXParent(target) {
+            let node = target instanceof HTMLElement ? target : null;
+            while (node && node !== document.body) {
+              if (
+                node.classList.contains("seek-track-wrap") ||
+                node.classList.contains("seek-slider") ||
+                node.classList.contains("volume-slider") ||
+                node.classList.contains("episode-strip")
+              ) {
+                return true;
+              }
+              const st = window.getComputedStyle(node);
+              if ((st.overflowX === "auto" || st.overflowX === "scroll") && node.scrollWidth > node.clientWidth + 2 && node.scrollLeft > 0) {
+                return true;
+              }
+              node = node.parentElement;
+            }
+            return false;
+          }
+
+          function resetSwipe() {
+            active = false;
+            lock = "pending";
+            ready = false;
+            if (indicator) {
+              indicator.classList.add("hidden");
+              indicator.classList.remove("ready");
+            }
+          }
+
+          window.addEventListener(
+            "touchstart",
+            (e) => {
+              if (!canGoBack() || e.touches.length !== 1) return resetSwipe();
+              const t = e.touches[0];
+              const touchCapable = navigator.maxTouchPoints > 0 || "ontouchstart" in window;
+              if (t.clientX > 28 || (window.innerWidth >= 768 && !touchCapable)) return resetSwipe();
+              if (hasScrolledXParent(e.target)) return resetSwipe();
+              active = true;
+              startX = t.clientX;
+              startY = t.clientY;
+              lock = "pending";
+              ready = false;
+            },
+            { passive: true }
+          );
+
+          window.addEventListener(
+            "touchmove",
+            (e) => {
+              if (!active || e.touches.length !== 1) return;
+              const t = e.touches[0];
+              const dx = t.clientX - startX;
+              const dy = t.clientY - startY;
+              if (lock === "pending") {
+                if (dx < -6 || (Math.abs(dy) >= 8 && Math.abs(dy) > Math.abs(dx) * 0.85)) {
+                  resetSwipe();
+                  return;
+                }
+                if (dx >= 12 && dx > Math.abs(dy) * 1.25) {
+                  lock = "horizontal";
+                }
+              }
+              if (lock === "horizontal") {
+                if (e.cancelable) e.preventDefault();
+                ready = dx >= 72;
+                if (indicator && label) {
+                  const top = Math.max(72, Math.min(window.innerHeight - 90, startY - 22));
+                  const tx = Math.min(54, Math.max(0, dx) * 0.55) - 10;
+                  indicator.style.top = `${top}px`;
+                  indicator.style.transform = `translate3d(${tx}px, 0, 0)`;
+                  indicator.classList.remove("hidden");
+                  indicator.classList.toggle("ready", ready);
+                  label.textContent = ready ? "Release to go back" : "Back";
+                }
+              }
+            },
+            { passive: false }
+          );
+
+          window.addEventListener(
+            "touchend",
+            () => {
+              if (!active) return;
+              const shouldBack = lock === "horizontal" && ready && canGoBack();
+              resetSwipe();
+              if (shouldBack) applyBack(false);
+            },
+            { passive: true }
+          );
+          window.addEventListener("touchcancel", resetSwipe, { passive: true });
+        }
+
+        /* ---------------- Data Actions via google.script.run ---------------- */
+        async function loadBootstrap(refresh = false) {
+          state.loading = !state.bootstrap;
+          state.loadError = null;
+          render();
+          try {
+            const boot = await gasCall(
+              "getOmniverseWebAppBootstrap",
+              [],
+              refresh ? "Refreshing Anime Watchlist..." : "Loading Anime Watchlist from Google Sheet..."
+            );
+            state.bootstrap = boot;
+            if (boot.proxyConfig) {
+              state.proxyConfig = boot.proxyConfig;
+            }
+          } catch (err) {
+            state.loadError = err instanceof Error ? err.message : "Failed to load watchlist.";
+          } finally {
+            state.loading = false;
+            render();
+          }
+        }
+
+        async function loadHealth() {
+          state.healthLoading = true;
+          state.healthError = null;
+          render();
+          try {
+            state.health = await gasCall("omniverseDiagnostics", [], "Running Sheet & Formula diagnostics...");
+          } catch (err) {
+            state.healthError = err instanceof Error ? err.message : "Diagnostics failed.";
+          } finally {
+            state.healthLoading = false;
+            render();
+          }
+        }
+
+        function triggerUniversalCatalogSearch(rawQuery) {
+          const q = rawQuery.trim();
+          if (catalogDebounceTimer) clearTimeout(catalogDebounceTimer);
+          if (q.length < 2) {
+            state.catalogResults = [];
+            state.catalogLoading = false;
+            state.catalogError = null;
+            renderSearchSectionsOnly();
+            return;
+          }
+          state.catalogLoading = true;
+          state.catalogError = null;
+          renderSearchSectionsOnly();
+
+          const seq = ++catalogSeq;
+          catalogDebounceTimer = setTimeout(async () => {
+            try {
+              const res = await gasCall("watchSearchAnime", [q, 10], "Searching Anikoto + Kitsu catalogue...");
+              if (seq !== catalogSeq) return;
+              state.catalogResults = res.results || [];
+            } catch (err) {
+              if (seq !== catalogSeq) return;
+              state.catalogResults = [];
+              state.catalogError = err instanceof Error ? err.message : "Catalog search failed.";
+            } finally {
+              if (seq === catalogSeq) {
+                state.catalogLoading = false;
+                renderSearchSectionsOnly();
+              }
+            }
+          }, 350);
+        }
+
+        async function incrementEpisode(rowNumber) {
+          const rec = state.bootstrap?.records.find((r) => r.row_number === rowNumber);
+          if (!rec || state.updatingRows[rowNumber]) return;
+          state.updatingRows[rowNumber] = true;
+          render();
+          try {
+            await gasCall(
+              "omniverseUpdateAnime",
+              [{ rowNumber, expectedName: rec.name, episode_delta: 1 }],
+              `Saving +1 Ep for ${rec.name}...`
+            );
+            pushToast("success", `${rec.name}: Ep ${rec.episode_watching_now + 1}`);
+            await loadBootstrap(true);
+          } catch (err) {
+            pushToast("error", err instanceof Error ? err.message : "Failed to update episode.");
+          } finally {
+            delete state.updatingRows[rowNumber];
+            render();
+          }
+        }
+
+        async function enrichRow(rowNumber, expectedName) {
+          state.enrichingRows[rowNumber] = true;
+          render();
+          try {
+            const res = await gasCall(
+              "omniverseEnrichAnime",
+              [{ rowNumber, expectedName }],
+              `Enriching Row ${rowNumber} metadata via Kitsu...`
+            );
+            pushToast(
+              "success",
+              res.enriched_fields?.length
+                ? `Enriched ${expectedName} (${res.enriched_fields.length} fields)`
+                : `${expectedName}: M:P already populated`
+            );
+            await loadBootstrap(true);
+          } catch (err) {
+            pushToast("error", err instanceof Error ? err.message : "Enrich failed.");
+          } finally {
+            delete state.enrichingRows[rowNumber];
+            render();
+          }
+        }
+
+        async function quickAddFromCatalog(item, status) {
+          const key = `${item.external_id}:${status}`;
+          state.addingCatalogKey = key;
+          renderSearchSectionsOnly();
+          try {
+            const payload = buildQuickAddPayload(item, status);
+            const res = await gasCall("omniverseAddAnime", [payload], `Adding '${item.title}' (${status})...`);
+            const created = res.record || res;
+            pushToast("success", `Added '${created.name}' (${created.status}) to Row ${created.row_number}`);
+            await loadBootstrap(true);
+          } catch (err) {
+            pushToast("error", err instanceof Error ? err.message : `Failed to add '${item.title}'.`);
+          } finally {
+            state.addingCatalogKey = null;
+            render();
+          }
+        }
+
+        /* ---------------- Modals ---------------- */
+        function openAnimeModal(record = null, prefill = null) {
+          state.formOpen = true;
+          state.editingRecord = record;
+          const modal = document.getElementById("anime-modal");
+          const errEl = document.getElementById("anime-modal-error");
+          const delBtn = document.getElementById("form-delete-btn");
+          const lookupBox = document.getElementById("modal-kitsu-lookup");
+          errEl.classList.add("hidden");
+          document.getElementById("modal-kitsu-results").innerHTML = "";
+          document.getElementById("modal-kitsu-query").value = "";
+
+          if (record) {
+            document.getElementById("anime-modal-title").textContent = `Edit Row ${record.row_number}`;
+            document.getElementById("anime-modal-subtitle").textContent = "Optimistic row lock • Protected B/F/G formulas";
+            document.getElementById("form-row-number").value = String(record.row_number);
+            document.getElementById("form-expected-name").value = record.name;
+            document.getElementById("form-name").value = record.name;
+            document.getElementById("form-status").value = record.status;
+            document.getElementById("form-ep-now").value = String(record.episode_watching_now);
+            document.getElementById("form-ep-total").value = String(record.episodes_in_season);
+            document.getElementById("form-genre").value = record.genre || "";
+            document.getElementById("form-platform").value = record.platform || "";
+            document.getElementById("form-rating").value = record.rating !== null ? String(record.rating) : "";
+            document.getElementById("form-franchise").value = record.franchise || "";
+            document.getElementById("form-notes").value = record.notes || "";
+            document.getElementById("form-cat-poster").value = record.catalogue_poster_url || "";
+            document.getElementById("form-cat-year").value = record.catalogue_release_year || "";
+            document.getElementById("form-cat-source").value = record.catalogue_source_url || "";
+            document.getElementById("form-cat-synopsis").value = record.catalogue_synopsis || "";
+            delBtn.classList.remove("hidden");
+            lookupBox.classList.add("hidden");
+          } else {
+            document.getElementById("anime-modal-title").textContent = "Add Anime to Watchlist";
+            document.getElementById("anime-modal-subtitle").textContent = "Prioritizes reserved rows 59–77 • Formula-safe";
+            document.getElementById("form-row-number").value = "";
+            document.getElementById("form-expected-name").value = "";
+            document.getElementById("form-name").value = prefill ? prefill.title : "";
+            document.getElementById("form-status").value = prefill ? "Plan to Watch" : "Ongoing";
+            document.getElementById("form-ep-now").value = "0";
+            document.getElementById("form-ep-total").value = prefill ? String(prefill.episode_count ?? 0) : "12";
+            document.getElementById("form-genre").value = prefill ? (prefill.genres || []).slice(0, 3).join(", ") : "";
+            document.getElementById("form-platform").value = "";
+            document.getElementById("form-rating").value = "";
+            document.getElementById("form-franchise").value = "";
+            document.getElementById("form-notes").value = "";
+            document.getElementById("form-cat-poster").value = prefill?.poster_url || "";
+            document.getElementById("form-cat-year").value = prefill?.release_year || "";
+            document.getElementById("form-cat-source").value = prefill?.source_url || "";
+            document.getElementById("form-cat-synopsis").value = prefill?.synopsis || "";
+            delBtn.classList.add("hidden");
+            lookupBox.classList.remove("hidden");
+          }
+          modal.classList.remove("hidden");
+          updateHeaderAndNavChrome();
+        }
+
+        function closeAnimeModal() {
+          state.formOpen = false;
+          state.editingRecord = null;
+          document.getElementById("anime-modal").classList.add("hidden");
+          updateHeaderAndNavChrome();
+        }
+
+        async function openProxyModal() {
+          state.proxyModalOpen = true;
+          const feedback = document.getElementById("proxy-test-feedback");
+          feedback.className = "hidden";
+          feedback.textContent = "";
+          try {
+            const cfg = await gasCall("getWatchProxyConfig", [], "Loading Proxy Settings...");
+            state.proxyConfig = cfg || state.proxyConfig;
+          } catch {}
+          document.getElementById("proxy-url-input").value = state.proxyConfig.proxyUrl || "";
+          document.getElementById("proxy-token-input").value = state.proxyConfig.proxyToken || "";
+          document.getElementById("proxy-modal").classList.remove("hidden");
+          updateHeaderAndNavChrome();
+        }
+
+        function closeProxyModal() {
+          state.proxyModalOpen = false;
+          document.getElementById("proxy-modal").classList.add("hidden");
+          updateHeaderAndNavChrome();
+        }
+
+        async function testProxyConnection() {
+          const feedback = document.getElementById("proxy-test-feedback");
+          const rawUrl = document.getElementById("proxy-url-input").value.trim().replace(/\/+$/, "");
+          const token = document.getElementById("proxy-token-input").value.trim();
+
+          feedback.className = "alert-error";
+          if (!/^https:\/\/[^/?#]+/i.test(rawUrl)) {
+            feedback.textContent = "Enter a valid HTTPS Cloudflare Worker URL first.";
+            return;
+          }
+          if (!token) {
+            feedback.textContent = "Enter your PROXY_TOKEN secret first.";
+            return;
+          }
+
+          feedback.className = "empty-box";
+          feedback.textContent = "Testing token lock & CORS...";
+          try {
+            const unauthUrl = new URL(rawUrl);
+            unauthUrl.search = "";
+            unauthUrl.searchParams.set("ping", "1");
+            const unauthResp = await fetch(unauthUrl.toString(), { method: "GET" });
+            if (unauthResp.status !== 403) {
+              feedback.className = "alert-error";
+              feedback.textContent = `Security check warning: expected HTTP 403 without token, got ${unauthResp.status}.`;
+              return;
+            }
+            const authUrl = new URL(rawUrl);
+            authUrl.search = "";
+            authUrl.searchParams.set("ping", "1");
+            authUrl.searchParams.set("token", token);
+            const authResp = await fetch(authUrl.toString(), { method: "GET" });
+            if (!authResp.ok) {
+              feedback.className = "alert-error";
+              feedback.textContent = `Token rejected or Worker error (HTTP ${authResp.status}). Verify PROXY_TOKEN matches Wrangler secret.`;
+              return;
+            }
+            const data = await authResp.json();
+            if (data && data.ok) {
+              feedback.className = "alert-success";
+              feedback.textContent = "✓ Proxy verified! Token-locked (403 unauthenticated, 200 authenticated + CORS OK).";
+            } else {
+              feedback.className = "alert-error";
+              feedback.textContent = "Unexpected Worker ping response.";
+            }
+          } catch (err) {
+            feedback.className = "alert-error";
+            feedback.textContent = `Proxy unreachable: ${err instanceof Error ? err.message : "Network/CORS error"}`;
+          }
+        }
+
+        /* ---------------- Renderers ---------------- */
+        function statusBadgeClass(st) {
+          if (st === "Ongoing") return "status-ongoing";
+          if (st === "Completed") return "status-completed";
+          if (st === "Plan to Watch") return "status-plan";
+          if (st === "On Hold") return "status-hold";
+          return "status-dropped";
+        }
+
+        function renderAnimeCard(rec) {
+          const initials =
+            rec.name
+              .split(/\s+/)
+              .slice(0, 2)
+              .map((w) => w[0] || "")
+              .join("")
+              .toUpperCase() || "?";
+          const isUpdating = Boolean(state.updatingRows[rec.row_number]);
+          const isEnriching = Boolean(state.enrichingRows[rec.row_number]);
+          const canInc = !isUpdating && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season;
+          const needsEnrich =
+            !rec.catalogue_poster_url || !rec.catalogue_synopsis || rec.catalogue_release_year === null || !rec.catalogue_source_url;
+
+          return `
+            <article class="anime-card">
+              <div class="poster-box">
+                ${
+                  rec.resolved_poster_url
+                    ? `<img src="${esc(rec.resolved_poster_url)}" alt="${esc(rec.name)}" loading="lazy" />`
+                    : `<span class="poster-initials">${esc(initials)}</span><span class="poster-row">Row ${rec.row_number}</span>`
+                }
+                ${rec.rating !== null ? `<span class="rating-pill">★ ${rec.rating.toFixed(1)}</span>` : ""}
+              </div>
+              <div class="card-body">
+                <div>
+                  <div class="card-top">
+                    <h4 class="card-title">${esc(rec.name)}</h4>
+                    <span class="status-badge ${statusBadgeClass(rec.status)}">${esc(rec.status)}</span>
+                  </div>
+                  <div class="meta-row">
+                    ${rec.platform ? `<span class="tag">${esc(rec.platform)}</span>` : ""}
+                    ${rec.genre ? `<span>${esc(rec.genre)}</span>` : ""}
+                    ${rec.catalogue_release_year ? `<span>• ${rec.catalogue_release_year}</span>` : ""}
+                  </div>
+                  ${rec.notes ? `<p class="notes-line">${esc(rec.notes)}</p>` : ""}
+                </div>
+                <div>
+                  <div class="progress-row">
+                    <span>Ep ${rec.episode_watching_now} / ${rec.episodes_in_season || "?"}</span>
+                    <span>${Math.round(rec.progress_percent)}%</span>
+                  </div>
+                  <div class="progress-track">
+                    <div class="progress-fill" style="width:${Math.min(100, Math.max(0, rec.progress_percent))}%"></div>
+                  </div>
+                  <div class="card-actions">
+                    <div class="btn-group">
+                      <button type="button" class="btn-watch" data-watch-row="${rec.row_number}">▶ Watch Now</button>
+                      <button type="button" class="btn-chip btn-chip-cyan" data-inc-row="${rec.row_number}" ${canInc ? "" : "disabled"}>
+                        ${isUpdating ? "Saving..." : "+1 Ep"}
+                      </button>
+                    </div>
+                    <div class="btn-group">
+                      ${
+                        needsEnrich
+                          ? `<button type="button" class="btn-ghost" data-enrich-row="${rec.row_number}" ${isEnriching ? "disabled" : ""}>${
+                              isEnriching ? "..." : "Enrich"
+                            }</button>`
+                          : ""
+                      }
+                      <button type="button" class="btn-ghost" data-edit-row="${rec.row_number}">Edit</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </article>
+          `;
+        }
+
+        function renderUniversalDiscoverSection(query) {
+          const q = query.trim();
+          if (!q) return "";
+          if (q.length < 2) {
+            return `
+              <section>
+                <div class="section-header">
+                  <h3 class="section-title indigo">Discover &amp; Watch Anywhere (0)</h3>
+                </div>
+                <div class="empty-box">Type at least 2 characters to search Anikoto streams &amp; Kitsu metadata.</div>
+              </section>
+            `;
+          }
+          const filtered = (state.catalogResults || []).filter((item) => !isInWatchlist(item));
+          return `
+            <section>
+              <div class="section-header">
+                <h3 class="section-title indigo">Discover &amp; Watch Anywhere (${filtered.length})</h3>
+                <span class="hero-sub">Anikoto + Kitsu Catalogue</span>
+              </div>
+              ${
+                state.catalogLoading
+                  ? `<div class="empty-box">Searching Anikoto &amp; Kitsu for "${esc(q)}"...</div>`
+                  : state.catalogError
+                  ? `<div class="alert-error">${esc(state.catalogError)}</div>`
+                  : filtered.length === 0
+                  ? `<div class="empty-box">No external titles found for "${esc(q)}".</div>`
+                  : `<div class="cards-grid">${filtered.map(renderUniversalCatalogCard).join("")}</div>`
+              }
+            </section>
+          `;
+        }
+
+        function renderUniversalCatalogCard(item) {
+          const busyPrefix = `${item.external_id}:`;
+          const isBusy = Boolean(state.addingCatalogKey && state.addingCatalogKey.startsWith(busyPrefix));
+          return `
+            <article class="anime-card">
+              <div class="poster-box">
+                ${
+                  item.poster_url
+                    ? `<img src="${esc(item.poster_url)}" alt="${esc(item.title)}" loading="lazy" />`
+                    : `<span class="poster-row">No Art</span>`
+                }
+                ${item.rating !== null && item.rating !== undefined ? `<span class="rating-pill">★ ${Number(item.rating).toFixed(1)}</span>` : ""}
+              </div>
+              <div class="card-body">
+                <div>
+                  <div class="card-top">
+                    <h4 class="card-title">${esc(item.title)}</h4>
+                    ${
+                      item.dub_available
+                        ? `<span class="status-badge status-ongoing">SUB/DUB</span>`
+                        : item.watch_available
+                        ? `<span class="status-badge status-plan">SUB</span>`
+                        : ""
+                    }
+                  </div>
+                  <div class="meta-row">
+                    <span>${item.release_year ?? "TBA"}</span>
+                    <span>• ${item.episode_count !== null && item.episode_count !== undefined ? `${item.episode_count} eps` : "? eps"}</span>
+                    ${(item.genres || []).slice(0, 3).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}
+                  </div>
+                  ${item.synopsis ? `<p class="notes-line">${esc(item.synopsis)}</p>` : ""}
+                </div>
+                <div class="card-actions">
+                  <div class="btn-group">
+                    <button type="button" class="btn-watch" data-watch-ext-id="${esc(item.external_id)}">▶ Watch Now</button>
+                    <button type="button" class="btn-chip btn-chip-indigo" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Plan to Watch" ${isBusy ? "disabled" : ""}>
+                      ${state.addingCatalogKey === `${item.external_id}:Plan to Watch` ? "Adding..." : "Watch Later"}
+                    </button>
+                    <button type="button" class="btn-chip btn-chip-emerald" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Completed" ${isBusy ? "disabled" : ""}>
+                      ${state.addingCatalogKey === `${item.external_id}:Completed` ? "Adding..." : "Already Watched"}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </article>
+          `;
+        }
+
+        function filterRecords(records, q, statusFilter = "All") {
+          const cleaned = q.trim().toLowerCase();
+          return records.filter((r) => {
+            if (statusFilter !== "All" && r.status !== statusFilter) return false;
+            if (!cleaned) return true;
+            return (
+              r.name.toLowerCase().includes(cleaned) ||
+              r.genre.toLowerCase().includes(cleaned) ||
+              r.platform.toLowerCase().includes(cleaned) ||
+              r.franchise.toLowerCase().includes(cleaned) ||
+              r.notes.toLowerCase().includes(cleaned)
+            );
+          });
+        }
+
+        function renderDashboard(boot) {
+          const q = state.dashboardQuery;
+          const matches = q.trim() ? filterRecords(boot.records, q) : [];
+          const ongoing = boot.records.filter((r) => r.status === "Ongoing");
+          const watchLater = boot.records.filter((r) => r.status === "Plan to Watch");
+
+          return `
+            <section class="hero-card">
+              <div>
+                <span class="hero-badge">STANDALONE APPS SCRIPT • ${isProxyConfigured() ? "AD-FREE HLS READY" : "IFRAME FALLBACK"}</span>
+                <h2>Every story. One place.</h2>
+                <p class="hero-sub">Bound directly to ${esc(ANIME_TAB)} • Rows 9–77 protected • No laptop server needed</p>
+              </div>
+              <div class="search-wrap hero-search-wrap">
+                <input id="dashboard-search-input" class="search-input" type="search" value="${esc(q)}" placeholder="Search sheet or any anime on Anikoto/Kitsu..." />
+                ${q ? `<button id="dashboard-search-clear" class="search-clear" type="button">✕</button>` : ""}
+              </div>
+            </section>
+
+            <div id="universal-search-container" class="${q.trim() ? "" : "hidden"}">
+              ${renderDashboardSearchSections(matches, q)}
+            </div>
+
+            <section class="kpi-grid">
+              <div class="kpi-card"><div class="kpi-label">Total Seasons</div><div class="kpi-value">${boot.kpis.total_seasons}</div></div>
+              <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value">${boot.kpis.completed_anime}</div></div>
+              <div class="kpi-card"><div class="kpi-label">Episodes</div><div class="kpi-value">${boot.kpis.episodes_watched}</div></div>
+              <div class="kpi-card"><div class="kpi-label">Hours</div><div class="kpi-value">${boot.kpis.hours_watched}</div></div>
+              <div class="kpi-card"><div class="kpi-label">Active Series</div><div class="kpi-value">${boot.kpis.active_series}</div></div>
+              <div class="kpi-card"><div class="kpi-label">Avg Rating</div><div class="kpi-value">${boot.kpis.average_rating}</div></div>
+            </section>
+
+            <section>
+              <div class="section-header">
+                <h3 class="section-title">Continue Watching (${ongoing.length})</h3>
+                ${ongoing.length ? `<button id="view-all-ongoing-btn" class="link-btn" type="button">View all →</button>` : ""}
+              </div>
+              ${
+                ongoing.length === 0
+                  ? `<div class="empty-box">No ongoing anime right now. Tap <strong>+</strong> to start tracking.</div>`
+                  : `<div class="cards-grid">${ongoing.slice(0, 4).map(renderAnimeCard).join("")}</div>`
+              }
+            </section>
+
+            <section>
+              <div class="section-header">
+                <h3 class="section-title">Watch Later (${watchLater.length})</h3>
+              </div>
+              ${
+                watchLater.length === 0
+                  ? `<div class="empty-box">Plan to Watch queue is empty.</div>`
+                  : `<div class="cards-grid">${watchLater.slice(0, 4).map(renderAnimeCard).join("")}</div>`
+              }
+            </section>
+
+            <section class="panels-grid">
+              <div class="panel-card">
+                <h3>Sheet Row Capacity</h3>
+                <div class="kpi-value">${boot.capacity.used_slots} / ${boot.capacity.total_slots}</div>
+                <p class="hero-sub" style="margin-top:6px;">
+                  Primary (9–58): ${boot.capacity.primary_used} used • ${boot.capacity.primary_remaining} free<br />
+                  Reserved (59–77): ${boot.capacity.reserved_used} used • ${boot.capacity.reserved_remaining} free
+                </p>
+              </div>
+              <div class="panel-card">
+                <h3>Status Mix</h3>
+                ${STATUSES.map((st) => {
+                  const cnt = boot.records.filter((r) => r.status === st).length;
+                  return `<div class="diag-row" style="margin-bottom:4px;"><span style="color:#cbd5e1">${esc(st)}</span><strong>${cnt}</strong></div>`;
+                }).join("")}
+              </div>
+              <div class="panel-card">
+                <h3>Playback Mode</h3>
+                <div class="diag-dl">
+                  <div class="diag-row"><dt>Runtime</dt><dd>Apps Script /exec</dd></div>
+                  <div class="diag-row"><dt>HLS Proxy</dt><dd>${isProxyConfigured() ? "Configured (Mode A)" : "Not Set (Mode B Iframe)"}</dd></div>
+                  <div class="diag-row"><dt>Action</dt><dd><button id="dash-open-proxy-btn" type="button" class="link-btn">Configure ⚙</button></dd></div>
+                </div>
+              </div>
+            </section>
+          `;
+        }
+
+        function renderDashboardSearchSections(matches, q) {
+          return `
+            <div class="form-stack">
+              <section>
+                <div class="section-header">
+                  <h3 class="section-title cyan">In Your Watchlist (${matches.length})</h3>
+                  <button id="clear-dash-search-link" class="link-btn" type="button">Clear search</button>
+                </div>
+                ${
+                  matches.length === 0
+                    ? `<div class="empty-box">Not in your Anime Watchlist yet for "${esc(q.trim())}".</div>`
+                    : `<div class="cards-grid">${matches.map(renderAnimeCard).join("")}</div>`
+                }
+              </section>
+              ${renderUniversalDiscoverSection(q)}
+            </div>
+          `;
+        }
+
+        function renderWatchlist(boot) {
+          const q = state.watchlistQuery;
+          const filtered = filterRecords(boot.records, q, state.watchlistFilter).sort((a, b) => {
+            if (state.sortBy === "progress") return b.progress_percent - a.progress_percent;
+            if (state.sortBy === "rating") return (b.rating ?? -1) - (a.rating ?? -1);
+            if (state.sortBy === "name") return a.name.localeCompare(b.name);
+            return a.row_number - b.row_number;
+          });
+
+          const pills = ["All", ...STATUSES]
+            .map((st) => {
+              const count = st === "All" ? boot.records.length : boot.records.filter((r) => r.status === st).length;
+              return `<button type="button" class="pill-btn ${state.watchlistFilter === st ? "active" : ""}" data-status-pill="${esc(st)}">${esc(st)} (${count})</button>`;
+            })
+            .join("");
+
+          return `
+            <div class="toolbar-row">
+              <div class="search-wrap" style="flex:1;">
+                <input id="watchlist-search-input" class="search-input" type="search" value="${esc(q)}" placeholder="Search watchlist or discover new anime..." />
+                ${q ? `<button id="watchlist-search-clear" class="search-clear" type="button">✕</button>` : ""}
+              </div>
+              <div class="toolbar-controls">
+                <button id="group-franchise-btn" type="button" class="btn-ghost">${
+                  state.groupByFranchise ? "Franchises: On" : "Franchises"
+                }</button>
+                <select id="sort-select" class="select-input">
+                  <option value="row" ${state.sortBy === "row" ? "selected" : ""}>Sort: Sheet Row</option>
+                  <option value="progress" ${state.sortBy === "progress" ? "selected" : ""}>Sort: Progress %</option>
+                  <option value="rating" ${state.sortBy === "rating" ? "selected" : ""}>Sort: Rating</option>
+                  <option value="name" ${state.sortBy === "name" ? "selected" : ""}>Sort: Title A–Z</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="filter-pills">${pills}</div>
+
+            <div id="watchlist-search-container">
+              ${renderWatchlistResults(filtered, q)}
+            </div>
+          `;
+        }
+
+        function renderWatchlistResults(filtered, q) {
+          let listHtml = "";
+          if (filtered.length === 0) {
+            listHtml = `<div class="empty-box">No matching anime entries found in your watchlist.</div>`;
+          } else if (state.groupByFranchise) {
+            const buckets = {};
+            filtered.forEach((r) => {
+              const k = r.franchise?.trim() || "Standalone / Unassigned";
+              if (!buckets[k]) buckets[k] = [];
+              buckets[k].push(r);
+            });
+            listHtml = Object.entries(buckets)
+              .sort(([a], [b]) => a.localeCompare(b))
+              .map(
+                ([fname, recs]) => `
+                  <section>
+                    <div class="section-header">
+                      <h3 class="section-title cyan">${esc(fname)} (${recs.length})</h3>
+                    </div>
+                    <div class="cards-grid">${recs.map(renderAnimeCard).join("")}</div>
+                  </section>
+                `
+              )
+              .join("");
+          } else {
+            listHtml = `<div class="cards-grid">${filtered.map(renderAnimeCard).join("")}</div>`;
+          }
+
+          return `
+            <div class="form-stack">
+              ${
+                q.trim()
+                  ? `<div class="section-header"><h3 class="section-title cyan">In Your Watchlist (${filtered.length})</h3><button id="clear-wl-search-link" class="link-btn" type="button">Clear search</button></div>`
+                  : ""
+              }
+              ${listHtml}
+              ${q.trim() ? renderUniversalDiscoverSection(q) : ""}
+            </div>
+          `;
+        }
+
+        function renderDiscover() {
+          return `
+            <div class="panel-card">
+              <h3>Anikoto + Kitsu Anime Search</h3>
+              <form id="discover-form" class="kitsu-row">
+                <input id="discover-query-input" type="search" value="${esc(state.discoverQuery)}" placeholder="Search anime to stream or track (e.g. Frieren, Dandadan)..." />
+                <button type="submit" class="btn-primary" ${state.discoverLoading ? "disabled" : ""}>${
+                  state.discoverLoading ? "Searching..." : "Search"
+                }</button>
+              </form>
+            </div>
+            ${state.discoverError ? `<div class="alert-error">${esc(state.discoverError)}</div>` : ""}
+            <div class="cards-grid">
+              ${(state.discoverResults || []).map(renderUniversalCatalogCard).join("")}
+            </div>
+          `;
+        }
+
+        function renderHealth() {
+          const h = state.health;
+          return `
+            <div class="panel-card">
+              <div class="section-header" style="margin:0;">
+                <div>
+                  <h3 style="margin:0;">System Diagnostics</h3>
+                  <p class="hero-sub">Standalone Apps Script → ${esc(ANIME_TAB)}</p>
+                </div>
+                <button id="run-health-btn" type="button" class="btn-ghost" ${state.healthLoading ? "disabled" : ""}>${
+                  state.healthLoading ? "Checking..." : "Run Check"
+                }</button>
+              </div>
+            </div>
+            ${state.healthError ? `<div class="alert-error">${esc(state.healthError)}</div>` : ""}
+            ${
+              h
+                ? `
+              <div class="panels-grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">
+                <div class="panel-card">
+                  <h3>Connection Status (${esc(h.status).toUpperCase()})</h3>
+                  <dl class="diag-dl">
+                    <div class="diag-row"><dt>Connected</dt><dd>${h.sheet.connected ? "Yes" : "No"}</dd></div>
+                    <div class="diag-row"><dt>Spreadsheet ID</dt><dd>${esc(h.sheet.spreadsheet_id)}</dd></div>
+                    <div class="diag-row"><dt>Tab</dt><dd>${esc(h.sheet.tab_name)}</dd></div>
+                    <div class="diag-row"><dt>Latency</dt><dd>${h.sheet.latency_ms !== null ? `${h.sheet.latency_ms} ms` : "—"}</dd></div>
+                    <div class="diag-row"><dt>HLS Proxy</dt><dd>${h.watch_proxy?.configured ? "Configured" : "Not configured"}</dd></div>
+                  </dl>
+                </div>
+                <div class="panel-card">
+                  <h3>Formula &amp; KPI Protection</h3>
+                  <dl class="diag-dl">
+                    <div class="diag-row"><dt>B9 Poster MAP/REGEX</dt><dd>${
+                      h.formulas.b9_valid ? `Valid (${h.formulas.b9_regex_rules_count} rules)` : "Missing/Invalid"
+                    }</dd></div>
+                    <div class="diag-row"><dt>F/G Progress Formulas</dt><dd>${
+                      h.formulas.fg_healthy ? "Healthy" : `Check rows: ${h.formulas.rows_missing_fg.join(", ") || "Row 9"}`
+                    }</dd></div>
+                    <div class="diag-row"><dt>KPI Cells (A5:J5)</dt><dd>${
+                      h.kpis.valid ? "Valid" : `Check: ${h.kpis.missing_or_invalid.join(", ")}`
+                    }</dd></div>
+                  </dl>
+                </div>
+              </div>`
+                : `<div class="empty-box">Running diagnostics...</div>`
+            }
+          `;
+        }
+
+        function renderMoviesSoon() {
+          return `
+            <div class="error-box" style="border-color: rgba(129, 140, 248, 0.4);">
+              <h2>Movies Tracker — Coming Soon</h2>
+              <p class="muted-note">Modular Omniverse domain ready for TMDB + Movies Watchlist tab.</p>
+              <button id="back-to-anime-btn" type="button" class="btn-primary">Return to Anime Tracker</button>
+            </div>
+          `;
+        }
+
+        function renderSearchSectionsOnly() {
+          if (state.domain !== "anime") return;
+          if (state.tab === "dashboard" && state.bootstrap) {
+            const container = document.getElementById("universal-search-container");
+            if (!container) return;
+            const q = state.dashboardQuery;
+            container.classList.toggle("hidden", !q.trim());
+            if (q.trim()) {
+              const matches = filterRecords(state.bootstrap.records, q);
+              container.innerHTML = renderDashboardSearchSections(matches, q);
+            } else {
+              container.innerHTML = "";
+            }
+            bindDynamicContentEvents();
+          } else if (state.tab === "watchlist" && state.bootstrap) {
+            const container = document.getElementById("watchlist-search-container");
+            if (!container) return;
+            const filtered = filterRecords(state.bootstrap.records, state.watchlistQuery, state.watchlistFilter);
+            container.innerHTML = renderWatchlistResults(filtered, state.watchlistQuery);
+            bindDynamicContentEvents();
+          } else if (state.tab === "discover") {
+            render();
+          }
+        }
+
+        function updateHeaderAndNavChrome() {
+          document.querySelectorAll("[data-domain-btn]").forEach((btn) => {
+            btn.classList.toggle("active", btn.getAttribute("data-domain-btn") === state.domain);
+          });
+          document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
+            btn.classList.toggle("active", btn.getAttribute("data-tab-btn") === state.tab);
+          });
+          const backBtn = document.getElementById("mobile-back-btn");
+          if (backBtn) backBtn.classList.toggle("hidden", !canGoBack());
+          const proxyBtn = document.getElementById("proxy-settings-btn");
+          if (proxyBtn) proxyBtn.classList.toggle("proxy-active", isProxyConfigured());
+        }
+
+        function render() {
+          updateHeaderAndNavChrome();
+          const main = document.getElementById("main-content");
+          if (!main) return;
+
+          const activeElId = document.activeElement?.id || "";
+          const selectionStart =
+            document.activeElement && "selectionStart" in document.activeElement
+              ? document.activeElement.selectionStart
+              : null;
+
+          if (state.domain === "movies") {
+            main.innerHTML = renderMoviesSoon();
+          } else if (state.tab === "health") {
+            main.innerHTML = renderHealth();
+          } else if (state.tab === "discover") {
+            main.innerHTML = renderDiscover();
+          } else if (state.loading && !state.bootstrap) {
+            main.innerHTML = `<div class="empty-box">Loading ${esc(ANIME_TAB)} via Google Apps Script...</div>`;
+          } else if (state.loadError && !state.bootstrap) {
+            main.innerHTML = `
+              <div class="error-box">
+                <h2>Unable to Connect to Spreadsheet Brain</h2>
+                <p class="muted-note">${esc(state.loadError)}</p>
+                <div class="btn-group" style="justify-content:center;">
+                  <button id="retry-boot-btn" type="button" class="btn-primary">Retry</button>
+                  <button id="open-diag-btn" type="button" class="btn-ghost">Open Diagnostics</button>
+                </div>
+              </div>
+            `;
+          } else if (state.bootstrap) {
+            main.innerHTML = state.tab === "dashboard" ? renderDashboard(state.bootstrap) : renderWatchlist(state.bootstrap);
+          }
+
+          bindDynamicContentEvents();
+
+          if (activeElId) {
+            const restored = document.getElementById(activeElId);
+            if (restored && typeof restored.focus === "function") {
+              restored.focus();
+              if (selectionStart !== null && typeof restored.setSelectionRange === "function") {
+                restored.setSelectionRange(selectionStart, selectionStart);
+              }
+            }
+          }
+        }
+
+        function bindDynamicContentEvents() {
+          const dashInput = document.getElementById("dashboard-search-input");
+          if (dashInput) {
+            dashInput.oninput = (e) => {
+              state.dashboardQuery = e.target.value;
+              updateHeaderAndNavChrome();
+              triggerUniversalCatalogSearch(state.dashboardQuery);
+            };
+          }
+          document.getElementById("dashboard-search-clear")?.addEventListener("click", () => {
+            state.dashboardQuery = "";
+            triggerUniversalCatalogSearch("");
+            render();
+          });
+          document.getElementById("clear-dash-search-link")?.addEventListener("click", () => {
+            state.dashboardQuery = "";
+            triggerUniversalCatalogSearch("");
+            render();
+          });
+
+          const wlInput = document.getElementById("watchlist-search-input");
+          if (wlInput) {
+            wlInput.oninput = (e) => {
+              state.watchlistQuery = e.target.value;
+              updateHeaderAndNavChrome();
+              triggerUniversalCatalogSearch(state.watchlistQuery);
+            };
+          }
+          document.getElementById("watchlist-search-clear")?.addEventListener("click", () => {
+            state.watchlistQuery = "";
+            triggerUniversalCatalogSearch("");
+            render();
+          });
+          document.getElementById("clear-wl-search-link")?.addEventListener("click", () => {
+            state.watchlistQuery = "";
+            triggerUniversalCatalogSearch("");
+            render();
+          });
+
+          document.getElementById("view-all-ongoing-btn")?.addEventListener("click", () => {
+            navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "Ongoing" });
+          });
+          document.getElementById("dash-open-proxy-btn")?.addEventListener("click", () => void openProxyModal());
+
+          document.querySelectorAll("[data-status-pill]").forEach((btn) => {
+            btn.onclick = () => {
+              state.watchlistFilter = btn.getAttribute("data-status-pill") || "All";
+              render();
+            };
+          });
+
+          document.getElementById("group-franchise-btn")?.addEventListener("click", () => {
+            state.groupByFranchise = !state.groupByFranchise;
+            render();
+          });
+          const sortSel = document.getElementById("sort-select");
+          if (sortSel) {
+            sortSel.onchange = (e) => {
+              state.sortBy = e.target.value;
+              render();
+            };
+          }
+
+          document.querySelectorAll("[data-watch-row]").forEach((btn) => {
+            btn.onclick = () => {
+              const row = Number(btn.getAttribute("data-watch-row"));
+              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
+              if (!rec) return;
+              const nextEp =
+                rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season
+                  ? rec.episode_watching_now + 1
+                  : Math.max(1, rec.episode_watching_now);
+              void openWatchPlayer({ title: rec.name, episode: nextEp, slug: "", metaItem: null });
+            };
+          });
+
+          document.querySelectorAll("[data-watch-ext-id]").forEach((btn) => {
+            btn.onclick = () => {
+              const extId = btn.getAttribute("data-watch-ext-id");
+              const pool = state.tab === "discover" ? state.discoverResults : state.catalogResults;
+              const item = (pool || []).find((i) => String(i.external_id) === String(extId));
+              if (!item) return;
+              void openWatchPlayer({ title: item.title, episode: 1, slug: item.slug || "", metaItem: item });
+            };
+          });
+
+          document.querySelectorAll("[data-inc-row]").forEach((btn) => {
+            btn.onclick = () => void incrementEpisode(Number(btn.getAttribute("data-inc-row")));
+          });
+          document.querySelectorAll("[data-edit-row]").forEach((btn) => {
+            btn.onclick = () => {
+              const row = Number(btn.getAttribute("data-edit-row"));
+              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
+              if (rec) openAnimeModal(rec);
+            };
+          });
+          document.querySelectorAll("[data-enrich-row]").forEach((btn) => {
+            btn.onclick = () => {
+              const row = Number(btn.getAttribute("data-enrich-row"));
+              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
+              if (rec) void enrichRow(row, rec.name);
+            };
+          });
+          document.querySelectorAll("[data-qadd-id]").forEach((btn) => {
+            btn.onclick = () => {
+              const extId = btn.getAttribute("data-qadd-id");
+              const status = btn.getAttribute("data-qadd-status");
+              const pool = state.tab === "discover" ? state.discoverResults : state.catalogResults;
+              const item = (pool || []).find((i) => String(i.external_id) === String(extId));
+              if (item && status) void quickAddFromCatalog(item, status);
+            };
+          });
+
+          document.getElementById("retry-boot-btn")?.addEventListener("click", () => void loadBootstrap(true));
+          document.getElementById("open-diag-btn")?.addEventListener("click", () =>
+            navigateTo({ domain: state.domain, tab: "health", watchlistFilter: state.watchlistFilter })
+          );
+          document.getElementById("run-health-btn")?.addEventListener("click", () => void loadHealth());
+          document.getElementById("back-to-anime-btn")?.addEventListener("click", () =>
+            navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" })
+          );
+
+          const discoverForm = document.getElementById("discover-form");
+          if (discoverForm) {
+            discoverForm.onsubmit = async (e) => {
+              e.preventDefault();
+              const input = document.getElementById("discover-query-input");
+              const q = (input?.value || "").trim();
+              state.discoverQuery = input?.value || "";
+              if (!q) return;
+              state.discoverLoading = true;
+              state.discoverError = null;
+              render();
+              try {
+                const res = await gasCall("watchSearchAnime", [q, 10], "Searching Anikoto + Kitsu catalogue...");
+                state.discoverResults = res.results || [];
+              } catch (err) {
+                state.discoverError = err instanceof Error ? err.message : "Catalog search failed.";
+                state.discoverResults = [];
+              } finally {
+                state.discoverLoading = false;
+                render();
+              }
+            };
+          }
+        }
+
+        /* ---------------- Static Chrome Wiring ---------------- */
+        function init() {
+          document.querySelectorAll("[data-domain-btn]").forEach((btn) => {
+            btn.onclick = () =>
+              navigateTo({
+                domain: btn.getAttribute("data-domain-btn") || "anime",
+                tab: state.tab,
+                watchlistFilter: state.watchlistFilter,
+              });
+          });
+
+          document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
+            btn.onclick = () => {
+              const nextTab = btn.getAttribute("data-tab-btn") || "dashboard";
+              navigateTo({
+                domain: "anime",
+                tab: nextTab,
+                watchlistFilter: nextTab === "watchlist" ? "All" : state.watchlistFilter,
+              });
+            };
+          });
+
+          document.getElementById("mobile-back-btn").onclick = () => applyBack(false);
+          document.getElementById("refresh-btn").onclick = () => {
+            if (state.tab === "health") void loadHealth();
+            else void loadBootstrap(true);
+          };
+          document.getElementById("fab-add-btn").onclick = () => openAnimeModal(null, null);
+          document.getElementById("proxy-settings-btn").onclick = () => void openProxyModal();
+
+          document.getElementById("anime-modal-close").onclick = closeAnimeModal;
+          document.getElementById("form-cancel-btn").onclick = closeAnimeModal;
+          document.getElementById("proxy-modal-close").onclick = closeProxyModal;
+          document.getElementById("proxy-test-btn").onclick = () => void testProxyConnection();
+
+          document.getElementById("proxy-clear-btn").onclick = async () => {
+            try {
+              const res = await gasCall("saveWatchProxyConfig", ["", ""], "Clearing Watch Proxy Settings...");
+              state.proxyConfig = { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };
+              document.getElementById("proxy-url-input").value = "";
+              document.getElementById("proxy-token-input").value = "";
+              pushToast("success", res.message || "Proxy settings cleared.");
+              closeProxyModal();
+              if (state.player.open) {
+                renderWatchPlayer();
+                mountWatchMedia();
+              }
+            } catch (err) {
+              pushToast("error", err instanceof Error ? err.message : "Failed to clear proxy settings.");
+            }
+          };
+
+          document.getElementById("proxy-form").onsubmit = async (e) => {
+            e.preventDefault();
+            const feedback = document.getElementById("proxy-test-feedback");
+            const proxyUrl = document.getElementById("proxy-url-input").value.trim();
+            const proxyToken = document.getElementById("proxy-token-input").value.trim();
+            try {
+              const res = await gasCall("saveWatchProxyConfig", [proxyUrl, proxyToken], "Saving Watch Proxy Settings...");
+              state.proxyConfig = {
+                configured: Boolean(res.configured),
+                proxyUrl: res.proxyUrl || "",
+                proxyToken: proxyToken,
+                hasToken: Boolean(res.hasToken),
+              };
+              pushToast("success", res.message || "Proxy settings saved.");
+              closeProxyModal();
+              render();
+              if (state.player.open) {
+                state.player.forceEmbedFallback = false;
+                renderWatchPlayer();
+                mountWatchMedia();
+              }
+            } catch (err) {
+              feedback.className = "alert-error";
+              feedback.textContent = err instanceof Error ? err.message : "Failed to save proxy settings.";
+            }
+          };
+
+          document.getElementById("modal-kitsu-btn").onclick = async () => {
+            const q = (
+              document.getElementById("modal-kitsu-query").value ||
+              document.getElementById("form-name").value
+            ).trim();
+            if (!q) return;
+            const box = document.getElementById("modal-kitsu-results");
+            box.innerHTML = `<span class="hero-sub">Searching Kitsu...</span>`;
+            try {
+              const res = await gasCall("omniverseSearchKitsu", [q, 4], "Searching Kitsu...");
+              const items = res.results || [];
+              box.innerHTML = items
+                .map(
+                  (item, idx) => `
+                  <button type="button" class="kitsu-mini-item" data-mini-idx="${idx}">
+                    ${item.poster_url ? `<img src="${esc(item.poster_url)}" alt="${esc(item.title)}" />` : ""}
+                    <div>
+                      <div style="font-size:12px;font-weight:700;">${esc(item.title)}</div>
+                      <div style="font-size:10px;color:#94a3b8;">${item.release_year || "N/A"} • ${item.episode_count ?? "?"} eps</div>
+                    </div>
+                  </button>`
+                )
+                .join("");
+              box.querySelectorAll("[data-mini-idx]").forEach((el) => {
+                el.onclick = () => {
+                  const item = items[Number(el.getAttribute("data-mini-idx"))];
+                  if (!item) return;
+                  document.getElementById("form-name").value = item.title;
+                  if (item.episode_count !== null) document.getElementById("form-ep-total").value = String(item.episode_count);
+                  if (item.genres?.length) document.getElementById("form-genre").value = item.genres.slice(0, 3).join(", ");
+                  if (item.poster_url) document.getElementById("form-cat-poster").value = item.poster_url;
+                  if (item.synopsis) document.getElementById("form-cat-synopsis").value = item.synopsis;
+                  if (item.release_year) document.getElementById("form-cat-year").value = String(item.release_year);
+                  if (item.source_url) document.getElementById("form-cat-source").value = item.source_url;
+                  box.innerHTML = "";
+                };
+              });
+            } catch {
+              box.innerHTML = `<span class="hero-sub">Kitsu lookup failed; fill manually.</span>`;
+            }
+          };
+
+          document.getElementById("anime-form").onsubmit = async (e) => {
+            e.preventDefault();
+            const errEl = document.getElementById("anime-modal-error");
+            errEl.classList.add("hidden");
+            const rowNum = document.getElementById("form-row-number").value;
+            const expectedName = document.getElementById("form-expected-name").value;
+            const ratingRaw = document.getElementById("form-rating").value.trim();
+            const yearRaw = document.getElementById("form-cat-year").value.trim();
+
+            const body = {
+              name: document.getElementById("form-name").value.trim(),
+              status: document.getElementById("form-status").value,
+              episode_watching_now: Number.parseInt(document.getElementById("form-ep-now").value || "0", 10),
+              episodes_in_season: Number.parseInt(document.getElementById("form-ep-total").value || "0", 10),
+              genre: document.getElementById("form-genre").value.trim(),
+              platform: document.getElementById("form-platform").value.trim(),
+              rating: ratingRaw ? Number.parseFloat(ratingRaw) : null,
+              notes: document.getElementById("form-notes").value.trim(),
+              franchise: document.getElementById("form-franchise").value.trim(),
+              catalogue_poster_url: document.getElementById("form-cat-poster").value.trim() || null,
+              catalogue_synopsis: document.getElementById("form-cat-synopsis").value.trim(),
+              catalogue_release_year: yearRaw ? Number.parseInt(yearRaw, 10) : null,
+              catalogue_source_url: document.getElementById("form-cat-source").value.trim() || null,
+            };
+
+            const submitBtn = document.getElementById("form-submit-btn");
+            submitBtn.disabled = true;
+            try {
+              if (rowNum) {
+                body.rowNumber = Number(rowNum);
+                body.expectedName = expectedName;
+                const res = await gasCall("omniverseUpdateAnime", [body], `Saving Row ${rowNum}...`);
+                const updated = res.record || res;
+                pushToast("success", `Updated '${updated.name}' (Row ${updated.row_number})`);
+              } else {
+                const res = await gasCall("omniverseAddAnime", [body], "Adding anime to Google Sheet...");
+                const created = res.record || res;
+                pushToast("success", `Added '${created.name}' to Row ${created.row_number}`);
+              }
+              closeAnimeModal();
+              await loadBootstrap(true);
+            } catch (err) {
+              errEl.textContent = err instanceof Error ? err.message : "Failed to save anime.";
+              errEl.classList.remove("hidden");
+            } finally {
+              submitBtn.disabled = false;
+            }
+          };
+
+          document.getElementById("form-delete-btn").onclick = async () => {
+            const rowNum = document.getElementById("form-row-number").value;
+            const expectedName = document.getElementById("form-expected-name").value;
+            if (!rowNum || !expectedName) return;
+            if (!window.confirm(`Clear writable cells for "${expectedName}" on Row ${rowNum}? (B, F, G formulas stay intact)`)) {
+              return;
+            }
+            const errEl = document.getElementById("anime-modal-error");
+            try {
+              await gasCall(
+                "omniverseDeleteAnime",
+                [{ rowNumber: Number(rowNum), expectedName }],
+                `Clearing Row ${rowNum}...`
+              );
+              pushToast("success", `Cleared writable cells on Row ${rowNum}`);
+              closeAnimeModal();
+              await loadBootstrap(true);
+            } catch (err) {
+              errEl.textContent = err instanceof Error ? err.message : "Delete failed.";
+              errEl.classList.remove("hidden");
+            }
+          };
+
+          setupEdgeSwipeBack();
+          setupWatchKeyboardShortcuts();
+          void loadBootstrap(false);
+        }
+
+        /* ---------------- Hybrid In-App Watch Player ---------------- */
+        function formatTime(sec) {
+          if (!Number.isFinite(sec) || sec < 0) return "00:00";
+          const total = Math.floor(sec);
+          const hrs = Math.floor(total / 3600);
+          const mins = Math.floor((total % 3600) / 60);
+          const secs = total % 60;
+          const mm = String(mins).padStart(2, "0");
+          const ss = String(secs).padStart(2, "0");
+          return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
+        }
+
+        function findSheetRecordForPlayer() {
+          const records = state.bootstrap?.records || [];
+          const targetTitle = state.player.data?.title || state.player.title;
+          const tKey = normalizeTitle(targetTitle);
+          const origKey = normalizeTitle(state.player.title);
+          const srcUrl = state.player.metaItem?.source_url || "";
+          return records.find((r) => {
+            const n = normalizeTitle(r.name);
+            return n === tKey || n === origKey || (srcUrl && r.catalogue_source_url === srcUrl);
+          });
+        }
+
+        function cleanupWatchMedia() {
+          if (state.player.hlsInstance) {
+            try {
+              state.player.hlsInstance.destroy();
+            } catch {}
+            state.player.hlsInstance = null;
+          }
+          if (state.player.iframeTimer) {
+            clearTimeout(state.player.iframeTimer);
+            state.player.iframeTimer = null;
+          }
+          const video = document.getElementById("watch-video");
+          if (video) {
+            try {
+              video.pause();
+              video.removeAttribute("src");
+              video.load();
+            } catch {}
+          }
+        }
+
+        async function openWatchPlayer({ slug = "", title = "", episode = 1, metaItem = null }) {
+          cleanupWatchMedia();
+          try {
+            if (!state.player.open && window.history?.pushState) {
+              internalBrowserDepth += 1;
+              window.history.pushState({ omniverseInternal: true, watchPlayer: true }, "");
+            }
+          } catch {}
+          state.player = {
+            ...state.player,
+            open: true,
+            loading: true,
+            error: null,
+            slug: slug || "",
+            title: title || slug,
+            episode: Math.max(1, Number(episode) || 1),
+            audioType: "sub",
+            serverIdx: 0,
+            data: null,
+            failedServers: {},
+            fallbackPrompt: null,
+            metaItem: metaItem || null,
+            pendingSeekTime: null,
+            playing: false,
+            currentTime: 0,
+            duration: 0,
+            bufferedPct: 0,
+            forceEmbedFallback: false,
+          };
+          const drawer = document.getElementById("watch-player-drawer");
+          if (drawer) drawer.classList.remove("hidden");
+          updateHeaderAndNavChrome();
+          await loadWatchEpisode(state.player.episode, state.player.audioType, false);
+        }
+
+        function closeWatchPlayer(fromPopState = false) {
+          cleanupWatchMedia();
+          state.player.open = false;
+          state.player.data = null;
+          const drawer = document.getElementById("watch-player-drawer");
+          if (drawer) drawer.classList.add("hidden");
+          const content = document.getElementById("watch-player-content");
+          if (content) content.innerHTML = "";
+          updateHeaderAndNavChrome();
+          try {
+            if (!fromPopState && internalBrowserDepth > 0 && window.history.state?.watchPlayer) {
+              internalBrowserDepth -= 1;
+              window.history.back();
+            }
+          } catch {}
+        }
+
+        async function loadWatchEpisode(episode, audioType = "sub", preserveTime = false) {
+          const videoEl = document.getElementById("watch-video");
+          const savedTime = preserveTime && videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : null;
+          cleanupWatchMedia();
+          state.player.loading = true;
+          state.player.error = null;
+          state.player.episode = Math.max(1, Number(episode) || 1);
+          state.player.audioType = audioType;
+          state.player.serverIdx = 0;
+          state.player.failedServers = {};
+          state.player.fallbackPrompt = null;
+          state.player.pendingSeekTime = savedTime;
+          state.player.forceEmbedFallback = false;
+          renderWatchPlayer();
+
+          try {
+            const resolved = await gasCall(
+              "watchResolveEpisode",
+              [state.player.slug, state.player.episode, state.player.audioType, state.player.title],
+              `Resolving Episode ${state.player.episode} servers via Anikoto...`
+            );
+            if (!state.player.open) return;
+            state.player.data = resolved;
+            state.player.slug = resolved.slug;
+            state.player.title = resolved.title || state.player.title;
+            state.player.audioType = resolved.audio_type;
+            const servers = resolved.servers || [];
+            const firstHealthy = servers.findIndex((s) => s.healthy !== false);
+            state.player.serverIdx = firstHealthy >= 0 ? firstHealthy : 0;
+            servers.forEach((s, i) => {
+              if (s.healthy === false) state.player.failedServers[i] = true;
+            });
+            state.player.loading = false;
+            renderWatchPlayer();
+            mountWatchMedia();
+          } catch (err) {
+            if (!state.player.open) return;
+            state.player.loading = false;
+            state.player.error = err instanceof Error ? err.message : "Failed to load episode streams.";
+            renderWatchPlayer();
+          }
+        }
+
+        function getActiveWatchServer() {
+          const servers = state.player.data?.servers || [];
+          return servers[state.player.serverIdx] || servers[0] || null;
+        }
+
+        function shouldUseModeA(srv) {
+          if (!srv || state.player.forceEmbedFallback) return false;
+          if (srv.playback_mode !== "hls" && srv.playback_mode !== "mp4") return false;
+          if (!srv.stream_url) return false;
+          if (srv.requires_proxy && !isProxyConfigured() && srv.embed_url) return false;
+          return true;
+        }
+
+        function switchWatchServer(idx, autoFailedReason = null) {
+          const servers = state.player.data?.servers || [];
+          if (idx < 0 || idx >= servers.length) return;
+          const videoEl = document.getElementById("watch-video");
+          const savedTime = videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0 ? videoEl.currentTime : null;
+          cleanupWatchMedia();
+          state.player.serverIdx = idx;
+          state.player.pendingSeekTime = savedTime;
+          state.player.forceEmbedFallback = false;
+          state.player.fallbackPrompt = autoFailedReason
+            ? `${autoFailedReason} Switched to ${servers[idx].server_label} (${servers[idx].provider_server_name}).`
+            : null;
+          renderWatchPlayer();
+          mountWatchMedia();
+        }
+
+        function handleServerFailure(reason) {
+          const servers = state.player.data?.servers || [];
+          const curIdx = state.player.serverIdx;
+          state.player.failedServers[curIdx] = true;
+          const nextIdx = servers.findIndex((_, idx) => idx > curIdx && !state.player.failedServers[idx]);
+          if (nextIdx !== -1) {
+            switchWatchServer(nextIdx, reason);
+            return;
+          }
+          state.player.fallbackPrompt = `${reason} Try another server above or tap Open Source.`;
+          renderWatchPlayer();
+        }
+
+        function renderWatchSyncSlotHtml() {
+          const p = state.player;
+          const curEp = p.episode;
+          const rec = findSheetRecordForPlayer();
+          if (rec) {
+            return `<button id="watch-mark-ep-btn" type="button" class="btn-chip btn-chip-emerald" ${p.savingToSheet ? "disabled" : ""}>
+              ${
+                p.savingToSheet
+                  ? "Syncing Sheet..."
+                  : `✓ Mark Ep ${curEp} Watched (+1 Ep) • Sheet: ${rec.episode_watching_now}/${rec.episodes_in_season || "?"}`
+              }
+            </button>`;
+          }
+          return `<button id="watch-add-sheet-btn" type="button" class="btn-chip btn-chip-cyan" ${p.savingToSheet ? "disabled" : ""}>
+            ${p.savingToSheet ? "Saving..." : `+ Add to Google Sheet (Ongoing · Ep ${curEp})`}
+          </button>`;
+        }
+
+        function refreshWatchSyncSlot() {
+          const slot = document.getElementById("watch-sheet-sync-slot");
+          if (!slot) return;
+          slot.innerHTML = renderWatchSyncSlotHtml();
+          document.getElementById("watch-mark-ep-btn")?.addEventListener("click", () => void syncWatchEpisodeToSheet());
+          document.getElementById("watch-add-sheet-btn")?.addEventListener("click", () => void addPlayerAnimeToSheet());
+          const rec = findSheetRecordForPlayer();
+          if (rec) {
+            document.querySelectorAll("[data-watch-ep]").forEach((btn) => {
+              const epNum = Number(btn.getAttribute("data-watch-ep"));
+              btn.classList.toggle("watched", epNum <= rec.episode_watching_now);
+            });
+          }
+        }
+
+        async function syncWatchEpisodeToSheet() {
+          const rec = findSheetRecordForPlayer();
+          const ep = state.player.episode;
+          if (!rec) {
+            await addPlayerAnimeToSheet();
+            return;
+          }
+          if (state.player.savingToSheet) return;
+          state.player.savingToSheet = true;
+          refreshWatchSyncSlot();
+          try {
+            const patchBody = { rowNumber: rec.row_number, expectedName: rec.name };
+            if (rec.episodes_in_season > 0 && ep <= rec.episodes_in_season && ep > rec.episode_watching_now) {
+              patchBody.episode_watching_now = ep;
+            } else if (rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season) {
+              patchBody.episode_delta = 1;
+            } else if (rec.episodes_in_season === 0) {
+              patchBody.status = "Ongoing";
+              patchBody.episodes_in_season = state.player.data?.total_episodes || ep;
+              patchBody.episode_watching_now = ep;
+            } else {
+              pushToast("success", `${rec.name} is already at Ep ${rec.episode_watching_now} / ${rec.episodes_in_season}`);
+              state.player.savingToSheet = false;
+              refreshWatchSyncSlot();
+              return;
+            }
+
+            if (rec.episodes_in_season > 0 && (patchBody.episode_watching_now || rec.episode_watching_now + 1) >= rec.episodes_in_season) {
+              patchBody.status = "Completed";
+            } else if (rec.status === "Plan to Watch") {
+              patchBody.status = "Ongoing";
+            }
+
+            const res = await gasCall("omniverseUpdateAnime", [patchBody], `Syncing ${rec.name} Ep ${ep} to Sheet...`);
+            const updated = res.record || res;
+            pushToast("success", `Synced '${updated.name}': Ep ${updated.episode_watching_now} / ${updated.episodes_in_season}`);
+            await loadBootstrap(true);
+          } catch (err) {
+            pushToast("error", err instanceof Error ? err.message : "Failed to sync episode to Sheet.");
+          } finally {
+            state.player.savingToSheet = false;
+            if (state.player.open) refreshWatchSyncSlot();
+          }
+        }
+
+        async function addPlayerAnimeToSheet() {
+          if (state.player.savingToSheet) return;
+          state.player.savingToSheet = true;
+          refreshWatchSyncSlot();
+          try {
+            const meta = state.player.metaItem || {};
+            const resolved = state.player.data || {};
+            const totalEps = resolved.total_episodes || meta.episode_count || state.player.episode || 1;
+            const epNow = Math.min(state.player.episode, totalEps);
+            const payload = {
+              name: String(resolved.title || meta.title || state.player.title).trim(),
+              status: epNow >= totalEps && totalEps > 0 ? "Completed" : "Ongoing",
+              episode_watching_now: epNow,
+              episodes_in_season: totalEps,
+              genre: (meta.genres || []).slice(0, 3).join(", "),
+              platform: "Anikoto",
+              rating: meta.rating ?? null,
+              notes: "",
+              franchise: "",
+              catalogue_poster_url: resolved.poster_url || meta.poster_url || null,
+              catalogue_synopsis: String(meta.synopsis || "").trim(),
+              catalogue_release_year: meta.release_year || null,
+              catalogue_source_url: meta.source_url || resolved.source_page_url || null,
+            };
+            const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' to Google Sheet...`);
+            const created = res.record || res;
+            pushToast("success", `Added '${created.name}' (Row ${created.row_number}, Ep ${created.episode_watching_now})`);
+            await loadBootstrap(true);
+          } catch (err) {
+            pushToast("error", err instanceof Error ? err.message : "Failed to add anime to Sheet.");
+          } finally {
+            state.player.savingToSheet = false;
+            if (state.player.open) refreshWatchSyncSlot();
+          }
+        }
+
+        function renderWatchPlayer() {
+          const container = document.getElementById("watch-player-content");
+          if (!container || !state.player.open) return;
+
+          const p = state.player;
+          const data = p.data;
+          const servers = data?.servers || [];
+          const activeSrv = getActiveWatchServer();
+          const rec = findSheetRecordForPlayer();
+          const useModeA = shouldUseModeA(activeSrv);
+          const openExternalUrl = activeSrv?.embed_url || activeSrv?.stream_url || data?.source_page_url || "";
+          const episodes = data?.episodes || [];
+          const curEp = p.episode;
+          const totalEp = data?.total_episodes || episodes.length || curEp;
+          const showProxyHint = activeSrv && activeSrv.requires_proxy && !isProxyConfigured() && !p.loading && !p.error;
+
+          container.innerHTML = `
+            <div class="watch-topbar">
+              <div class="watch-title-group">
+                <button id="watch-close-btn" type="button" class="icon-btn" aria-label="Exit Player">←</button>
+                <div style="min-width:0;">
+                  <h2>${esc(p.title || "Watch Player")}</h2>
+                  <p>Episode ${curEp}${totalEp ? ` of ${totalEp}` : ""} • ${esc((p.audioType || "sub").toUpperCase())}${
+                    activeSrv ? ` • ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})` : ""
+                  } • ${useModeA ? (isProxyConfigured() ? "Ad-Free HLS" : "Direct Video") : "Sandboxed Embed"}</p>
+                </div>
+              </div>
+              <div class="watch-topbar-actions">
+                <button id="watch-proxy-btn" type="button" class="ctrl-btn ${isProxyConfigured() ? "active" : ""}" title="Configure Cloudflare Worker HLS Proxy">
+                  ⚙ Proxy ${isProxyConfigured() ? "ON" : "OFF"}
+                </button>
+                <button
+                  id="watch-popup-block-btn"
+                  type="button"
+                  class="ctrl-btn ${p.popupBlockEnabled ? "active" : ""}"
+                  title="Blocks all new-tab popups and top-navigation redirects inside embedded players"
+                >
+                  ${p.popupBlockEnabled ? "Popup Block: ON" : "Popup Block: OFF"}
+                </button>
+                ${
+                  openExternalUrl
+                    ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Source ↗</a>`
+                    : ""
+                }
+                <button id="watch-close-x" type="button" class="icon-btn" aria-label="Close">✕</button>
+              </div>
+            </div>
+
+            ${
+              showProxyHint
+                ? `<div class="fallback-banner">
+                    <span>HLS stream requires your Cloudflare Worker proxy for ad-free Mode A; using Sandboxed Iframe Mode B right now.</span>
+                    <button id="watch-hint-proxy-btn" type="button" class="btn-chip btn-chip-cyan">Set Worker Proxy ⚙</button>
+                  </div>`
+                : ""
+            }
+
+            ${
+              p.fallbackPrompt
+                ? `<div class="fallback-banner">
+                    <span>${esc(p.fallbackPrompt)}</span>
+                    ${
+                      openExternalUrl
+                        ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Source ↗</a>`
+                        : ""
+                    }
+                  </div>`
+                : ""
+            }
+
+            <div id="player-stage" class="player-stage">
+              ${
+                p.loading
+                  ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
+                  : p.error
+                  ? `<div class="player-loading-overlay">
+                      <div class="alert-error" style="margin:0;">${esc(p.error)}</div>
+                      <div class="btn-group">
+                        <button id="watch-retry-btn" type="button" class="btn-primary">Retry</button>
+                        <button id="watch-err-back-btn" type="button" class="btn-ghost">Back</button>
+                      </div>
+                    </div>`
+                  : useModeA
+                  ? `
+                    <video id="watch-video" playsinline crossorigin="anonymous">
+                      ${(activeSrv.subtitles || [])
+                        .map((tr, idx) => {
+                          const vttUrl = isProxyConfigured()
+                            ? buildProxiedUrl(tr.url, activeSrv.referer, activeSrv.origin)
+                            : tr.url;
+                          return `<track kind="subtitles" label="${esc(tr.label)}" srclang="${esc(tr.lang)}" src="${esc(vttUrl)}" ${
+                            idx === p.selectedTrackIdx && p.ccEnabled ? "default" : ""
+                          } />`;
+                        })
+                        .join("")}
+                    </video>
+                    <div id="tap-zone-left" class="player-tap-zone left" title="Double-tap -10s"></div>
+                    <div id="tap-zone-right" class="player-tap-zone right" title="Double-tap +10s"></div>
+                    <button id="player-center-play" type="button" class="player-center-play ${p.playing ? "paused-hidden" : ""}" aria-label="Play/Pause">
+                      ${p.playing ? "❚❚" : "▶"}
+                    </button>
+                    <div id="player-controls-bar" class="player-controls-bar">
+                      <div class="seek-track-wrap">
+                        <div class="seek-rail">
+                          <div id="seek-buffered" class="seek-buffered" style="width:${p.bufferedPct}%"></div>
+                          <div id="seek-played" class="seek-played" style="width:${p.duration > 0 ? (p.currentTime / p.duration) * 100 : 0}%"></div>
+                        </div>
+                        <input id="seek-slider" class="seek-slider" type="range" min="0" max="1000" value="${
+                          p.duration > 0 ? Math.round((p.currentTime / p.duration) * 1000) : 0
+                        }" aria-label="Seek timeline" />
+                      </div>
+                      <div class="controls-row">
+                        <div class="controls-left">
+                          <button id="ctrl-play-btn" type="button" class="ctrl-btn">${p.playing ? "Pause" : "Play"}</button>
+                          <button id="ctrl-back10-btn" type="button" class="ctrl-btn">-10s</button>
+                          <button id="ctrl-fwd10-btn" type="button" class="ctrl-btn">+10s</button>
+                          <span id="time-readout" class="time-readout">${formatTime(p.currentTime)} / ${formatTime(p.duration)}</span>
+                        </div>
+                        <div class="controls-right">
+                          <button id="ctrl-vol-down" type="button" class="ctrl-btn" title="Volume Down">Vol-</button>
+                          <button id="ctrl-mute-btn" type="button" class="ctrl-btn">${p.muted || p.volume === 0 ? "Muted" : "Mute"}</button>
+                          <input id="volume-slider" class="volume-slider" type="range" min="0" max="1" step="0.05" value="${p.muted ? 0 : p.volume}" aria-label="Volume" />
+                          <button id="ctrl-vol-up" type="button" class="ctrl-btn" title="Volume Up">Vol+</button>
+                          <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>
+                          ${
+                            (activeSrv.subtitles || []).length > 1
+                              ? `<select id="ctrl-cc-track" class="select-input" style="padding:3px 6px;font-size:11px;">
+                                  ${(activeSrv.subtitles || [])
+                                    .map((tr, i) => `<option value="${i}" ${i === p.selectedTrackIdx ? "selected" : ""}>${esc(tr.label)}</option>`)
+                                    .join("")}
+                                </select>`
+                              : ""
+                          }
+                          <button id="ctrl-fs-btn" type="button" class="ctrl-btn">⛶</button>
+                        </div>
+                      </div>
+                    </div>
+                  `
+                  : activeSrv?.embed_url
+                  ? `<div id="iframe-loading-cue" class="player-loading-overlay">
+                      <span class="sync-spinner"></span>
+                      <span>Loading ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})...</span>
+                    </div>
+                    <iframe
+                      id="watch-iframe"
+                      src="${esc(activeSrv.embed_url)}"
+                      ${p.popupBlockEnabled ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' : ""}
+                      allow="fullscreen; autoplay; encrypted-media; picture-in-picture"
+                      allowfullscreen
+                    ></iframe>`
+                  : `<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>`
+              }
+            </div>
+
+            <div class="server-bar-card">
+              <div class="server-row">
+                <div class="server-pills" role="group" aria-label="Stream Servers">
+                  ${
+                    servers.length
+                      ? servers
+                          .map(
+                            (srv, idx) => `
+                        <button
+                          type="button"
+                          class="server-pill ${idx === p.serverIdx ? "active" : ""} ${p.failedServers[idx] || srv.healthy === false ? "failed" : ""}"
+                          data-server-idx="${idx}"
+                          title="${esc(srv.health_note || srv.provider_server_name)}"
+                        >
+                          <span>${p.failedServers[idx] || srv.healthy === false ? "⚠ " : ""}${esc(srv.server_label)}</span>
+                          <span class="server-sublabel">${esc(srv.provider_server_name)} • ${esc((srv.playback_mode || "embed").toUpperCase())}</span>
+                        </button>`
+                          )
+                          .join("")
+                      : `<span class="hero-sub">No servers loaded yet</span>`
+                  }
+                </div>
+
+                <div class="audio-pills" role="group" aria-label="Audio Language">
+                  ${(data?.available_audio_types || ["sub"])
+                    .map(
+                      (lang) => `
+                    <button type="button" class="pill-btn ${p.audioType === lang ? "active" : ""}" data-audio-lang="${lang}">
+                      ${lang.toUpperCase()}
+                    </button>`
+                    )
+                    .join("")}
+                </div>
+              </div>
+
+              <div class="watch-utils-row">
+                <div class="btn-group">
+                  <button id="watch-prev-ep" type="button" class="btn-ghost" ${curEp <= 1 ? "disabled" : ""}>← Prev Ep</button>
+                  <button id="watch-next-ep" type="button" class="btn-ghost" ${curEp >= totalEp ? "disabled" : ""}>Next Ep →</button>
+                  <button id="watch-fs-fallback" type="button" class="btn-ghost">Fullscreen</button>
+                </div>
+
+                <div id="watch-sheet-sync-slot" class="btn-group">
+                  ${renderWatchSyncSlotHtml()}
+                </div>
+              </div>
+
+              ${
+                episodes.length
+                  ? `<div class="episode-strip" aria-label="Episodes">
+                      ${episodes
+                        .map((ep) => {
+                          const watched = rec && ep.episode_number <= rec.episode_watching_now;
+                          return `<button type="button" class="ep-pill ${ep.episode_number === curEp ? "active" : ""} ${
+                            watched ? "watched" : ""
+                          }" data-watch-ep="${ep.episode_number}">Ep ${ep.episode_number}</button>`;
+                        })
+                        .join("")}
+                    </div>`
+                  : ""
+              }
+            </div>
+          `;
+
+          bindWatchPlayerEvents();
+        }
+
+        function mountWatchMedia() {
+          const activeSrv = getActiveWatchServer();
+          if (!activeSrv) return;
+
+          if (!shouldUseModeA(activeSrv)) {
+            if (!activeSrv.embed_url) return;
+            const iframe = document.getElementById("watch-iframe");
+            const cue = document.getElementById("iframe-loading-cue");
+            if (iframe) {
+              state.player.iframeTimer = setTimeout(() => {
+                if (!state.player.open) return;
+                if (cue) cue.classList.add("hidden");
+                const servers = state.player.data?.servers || [];
+                const nextIdx = servers.findIndex((_, idx) => idx > state.player.serverIdx && !state.player.failedServers[idx]);
+                if (nextIdx !== -1) {
+                  handleServerFailure(`${activeSrv.server_label} timed out loading.`);
+                }
+              }, 8000);
+              iframe.onload = () => {
+                if (state.player.iframeTimer) {
+                  clearTimeout(state.player.iframeTimer);
+                  state.player.iframeTimer = null;
+                }
+                if (cue) cue.classList.add("hidden");
+              };
+              iframe.onerror = () => handleServerFailure(`${activeSrv.server_label} failed to embed.`);
+            }
+            return;
+          }
+
+          const video = document.getElementById("watch-video");
+          if (!video || !activeSrv.stream_url) return;
+
+          const rawUrl = activeSrv.stream_url;
+          const mediaUrl = isProxyConfigured()
+            ? buildProxiedUrl(rawUrl, activeSrv.referer, activeSrv.origin)
+            : rawUrl;
+
+          video.volume = state.player.volume;
+          video.muted = state.player.muted;
+
+          const applySeekAndPlay = () => {
+            if (state.player.pendingSeekTime !== null && Number.isFinite(state.player.pendingSeekTime)) {
+              video.currentTime = state.player.pendingSeekTime;
+              state.player.pendingSeekTime = null;
+            }
+            applyTrackSelection(video);
+            void video.play().catch(() => {});
+          };
+
+          const fallbackToEmbedOrNext = (reason) => {
+            if (!isProxyConfigured() && activeSrv.embed_url && !state.player.forceEmbedFallback) {
+              state.player.forceEmbedFallback = true;
+              state.player.fallbackPrompt = "Direct stream blocked by CDN CORS. Switched to Sandboxed Iframe Mode B (configure Worker proxy for ad-free HLS).";
+              renderWatchPlayer();
+              mountWatchMedia();
+              return;
+            }
+            handleServerFailure(reason);
+          };
+
+          if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {
+            const hls = new window.Hls({ enableWorker: true });
+            state.player.hlsInstance = hls;
+            hls.loadSource(mediaUrl);
+            hls.attachMedia(video);
+            hls.on(window.Hls.Events.MANIFEST_PARSED, applySeekAndPlay);
+            hls.on(window.Hls.Events.ERROR, (_, errData) => {
+              if (!errData?.fatal) return;
+              fallbackToEmbedOrNext(`${activeSrv.server_label} stream error.`);
+            });
+          } else if (activeSrv.playback_mode === "mp4" || video.canPlayType("application/vnd.apple.mpegurl")) {
+            video.src = mediaUrl;
+            video.addEventListener("loadedmetadata", applySeekAndPlay, { once: true });
+            video.addEventListener("error", () => fallbackToEmbedOrNext(`${activeSrv.server_label} playback failed.`), { once: true });
+          } else {
+            fallbackToEmbedOrNext("Browser lacks HLS support for this stream.");
+          }
+        }
+
+        function applyTrackSelection(video) {
+          if (!video || !video.textTracks) return;
+          for (let i = 0; i < video.textTracks.length; i++) {
+            video.textTracks[i].mode =
+              state.player.ccEnabled && i === state.player.selectedTrackIdx ? "showing" : "disabled";
+          }
+        }
+
+        function seekRelative(deltaSeconds) {
+          const video = document.getElementById("watch-video");
+          if (!video || !Number.isFinite(video.duration)) return;
+          video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSeconds));
+          showSeekRipple(deltaSeconds < 0 ? "left" : "right", deltaSeconds < 0 ? "-10s" : "+10s");
+        }
+
+        function showSeekRipple(side, label) {
+          const stage = document.getElementById("player-stage");
+          if (!stage) return;
+          stage.querySelectorAll(".seek-ripple").forEach((el) => el.remove());
+          const el = document.createElement("div");
+          el.className = `seek-ripple ${side}`;
+          el.textContent = label;
+          stage.appendChild(el);
+          setTimeout(() => el.remove(), 550);
+        }
+
+        function togglePlayerFullscreen() {
+          const stage = document.getElementById("player-stage");
+          const video = document.getElementById("watch-video");
+          if (document.fullscreenElement) {
+            void document.exitFullscreen?.();
+          } else if (stage?.requestFullscreen) {
+            void stage.requestFullscreen().catch(() => {
+              video?.webkitEnterFullscreen?.();
+            });
+          } else if (stage?.webkitRequestFullscreen) {
+            stage.webkitRequestFullscreen();
+          } else if (video?.webkitEnterFullscreen) {
+            video.webkitEnterFullscreen();
+          }
+        }
+
+        function bindWatchPlayerEvents() {
+          document.getElementById("watch-close-btn")?.addEventListener("click", () => closeWatchPlayer(false));
+          document.getElementById("watch-close-x")?.addEventListener("click", () => closeWatchPlayer(false));
+          document.getElementById("watch-proxy-btn")?.addEventListener("click", () => void openProxyModal());
+          document.getElementById("watch-hint-proxy-btn")?.addEventListener("click", () => void openProxyModal());
+          document.getElementById("watch-popup-block-btn")?.addEventListener("click", () => {
+            state.player.popupBlockEnabled = !state.player.popupBlockEnabled;
+            const srv = getActiveWatchServer();
+            renderWatchPlayer();
+            if (!shouldUseModeA(srv)) mountWatchMedia();
+            pushToast(
+              "success",
+              state.player.popupBlockEnabled
+                ? "Popup Block ON: Embedded iframes are sandboxed against popups."
+                : "Popup Block OFF: Sandbox removed for this session."
+            );
+          });
+          document.getElementById("watch-err-back-btn")?.addEventListener("click", () => closeWatchPlayer(false));
+          document.getElementById("watch-retry-btn")?.addEventListener("click", () => {
+            void loadWatchEpisode(state.player.episode, state.player.audioType, false);
+          });
+          document.getElementById("watch-fs-fallback")?.addEventListener("click", togglePlayerFullscreen);
+
+          document.querySelectorAll("[data-server-idx]").forEach((btn) => {
+            btn.addEventListener("click", () => switchWatchServer(Number(btn.getAttribute("data-server-idx"))));
+          });
+          document.querySelectorAll("[data-audio-lang]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const lang = btn.getAttribute("data-audio-lang");
+              if (lang && lang !== state.player.audioType) {
+                void loadWatchEpisode(state.player.episode, lang, true);
+              }
+            });
+          });
+          document.querySelectorAll("[data-watch-ep]").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const ep = Number(btn.getAttribute("data-watch-ep"));
+              if (ep && ep !== state.player.episode) {
+                void loadWatchEpisode(ep, state.player.audioType, false);
+              }
+            });
+          });
+
+          document.getElementById("watch-prev-ep")?.addEventListener("click", () => {
+            if (state.player.episode > 1) void loadWatchEpisode(state.player.episode - 1, state.player.audioType, false);
+          });
+          document.getElementById("watch-next-ep")?.addEventListener("click", () => {
+            const maxEp = state.player.data?.total_episodes || state.player.episode;
+            if (state.player.episode < maxEp) void loadWatchEpisode(state.player.episode + 1, state.player.audioType, false);
+          });
+          document.getElementById("watch-mark-ep-btn")?.addEventListener("click", () => void syncWatchEpisodeToSheet());
+          document.getElementById("watch-add-sheet-btn")?.addEventListener("click", () => void addPlayerAnimeToSheet());
+
+          const video = document.getElementById("watch-video");
+          if (!video) return;
+
+          const togglePlay = () => {
+            if (video.paused) void video.play().catch(() => {});
+            else video.pause();
+          };
+          document.getElementById("player-center-play")?.addEventListener("click", togglePlay);
+          document.getElementById("ctrl-play-btn")?.addEventListener("click", togglePlay);
+          document.getElementById("ctrl-back10-btn")?.addEventListener("click", () => seekRelative(-10));
+          document.getElementById("ctrl-fwd10-btn")?.addEventListener("click", () => seekRelative(10));
+          document.getElementById("ctrl-fs-btn")?.addEventListener("click", togglePlayerFullscreen);
+
+          let lastLeftTap = 0;
+          let lastRightTap = 0;
+          document.getElementById("tap-zone-left")?.addEventListener("click", () => {
+            const now = Date.now();
+            if (now - lastLeftTap < 320) {
+              seekRelative(-10);
+              lastLeftTap = 0;
+            } else {
+              lastLeftTap = now;
+            }
+          });
+          document.getElementById("tap-zone-right")?.addEventListener("click", () => {
+            const now = Date.now();
+            if (now - lastRightTap < 320) {
+              seekRelative(10);
+              lastRightTap = 0;
+            } else {
+              lastRightTap = now;
+            }
+          });
+
+          const syncControls = () => {
+            state.player.playing = !video.paused;
+            state.player.currentTime = video.currentTime || 0;
+            state.player.duration = Number.isFinite(video.duration) ? video.duration : 0;
+            if (video.buffered?.length && state.player.duration > 0) {
+              const end = video.buffered.end(video.buffered.length - 1);
+              state.player.bufferedPct = Math.min(100, (end / state.player.duration) * 100);
+            }
+            const playBtn = document.getElementById("ctrl-play-btn");
+            const centerBtn = document.getElementById("player-center-play");
+            const readout = document.getElementById("time-readout");
+            const slider = document.getElementById("seek-slider");
+            const played = document.getElementById("seek-played");
+            const buffered = document.getElementById("seek-buffered");
+            if (playBtn) playBtn.textContent = video.paused ? "Play" : "Pause";
+            if (centerBtn) {
+              centerBtn.textContent = video.paused ? "▶" : "❚❚";
+              centerBtn.classList.toggle("paused-hidden", !video.paused);
+            }
+            if (readout) readout.textContent = `${formatTime(state.player.currentTime)} / ${formatTime(state.player.duration)}`;
+            const pct = state.player.duration > 0 ? (state.player.currentTime / state.player.duration) * 100 : 0;
+            if (played) played.style.width = `${pct}%`;
+            if (buffered) buffered.style.width = `${state.player.bufferedPct}%`;
+            if (slider && document.activeElement !== slider && state.player.duration > 0) {
+              slider.value = String(Math.round((state.player.currentTime / state.player.duration) * 1000));
+            }
+          };
+
+          video.addEventListener("play", syncControls);
+          video.addEventListener("pause", syncControls);
+          video.addEventListener("timeupdate", syncControls);
+          video.addEventListener("progress", syncControls);
+          video.addEventListener("loadedmetadata", syncControls);
+
+          document.getElementById("seek-slider")?.addEventListener("input", (e) => {
+            if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+            const frac = Number(e.target.value) / 1000;
+            video.currentTime = frac * video.duration;
+            syncControls();
+          });
+
+          const updateVolume = (nextVol, nextMuted) => {
+            state.player.volume = Math.max(0, Math.min(1, nextVol));
+            state.player.muted = nextMuted;
+            video.volume = state.player.volume;
+            video.muted = state.player.muted;
+            const volSlider = document.getElementById("volume-slider");
+            const muteBtn = document.getElementById("ctrl-mute-btn");
+            if (volSlider) volSlider.value = String(state.player.muted ? 0 : state.player.volume);
+            if (muteBtn) muteBtn.textContent = state.player.muted || state.player.volume === 0 ? "Muted" : "Mute";
+          };
+
+          document.getElementById("volume-slider")?.addEventListener("input", (e) => {
+            const val = Number(e.target.value);
+            updateVolume(val, val === 0);
+          });
+          document.getElementById("ctrl-mute-btn")?.addEventListener("click", () => {
+            updateVolume(state.player.volume || 0.8, !state.player.muted);
+          });
+          document.getElementById("ctrl-vol-down")?.addEventListener("click", () => {
+            updateVolume((state.player.muted ? 0 : state.player.volume) - 0.1, false);
+          });
+          document.getElementById("ctrl-vol-up")?.addEventListener("click", () => {
+            updateVolume((state.player.muted ? 0 : state.player.volume) + 0.1, false);
+          });
+
+          document.getElementById("ctrl-cc-btn")?.addEventListener("click", (e) => {
+            state.player.ccEnabled = !state.player.ccEnabled;
+            e.currentTarget.classList.toggle("active", state.player.ccEnabled);
+            applyTrackSelection(video);
+          });
+          document.getElementById("ctrl-cc-track")?.addEventListener("change", (e) => {
+            state.player.selectedTrackIdx = Number(e.target.value) || 0;
+            state.player.ccEnabled = true;
+            document.getElementById("ctrl-cc-btn")?.classList.add("active");
+            applyTrackSelection(video);
+          });
+        }
+
+        function setupWatchKeyboardShortcuts() {
+          window.addEventListener("keydown", (e) => {
+            if (!state.player.open) return;
+            const tag = document.activeElement?.tagName?.toLowerCase();
+            if (tag === "input" || tag === "textarea" || tag === "select") return;
+            if (e.key === "Escape") {
+              e.preventDefault();
+              closeWatchPlayer(false);
+              return;
+            }
+            const video = document.getElementById("watch-video");
+            if (!video) return;
+            if (e.code === "Space") {
+              e.preventDefault();
+              if (video.paused) void video.play().catch(() => {});
+              else video.pause();
+            } else if (e.key === "ArrowLeft") {
+              e.preventDefault();
+              seekRelative(-10);
+            } else if (e.key === "ArrowRight") {
+              e.preventDefault();
+              seekRelative(10);
+            } else if (e.key === "m" || e.key === "M") {
+              video.muted = !video.muted;
+              state.player.muted = video.muted;
+            } else if (e.key === "f" || e.key === "F") {
+              togglePlayerFullscreen();
+            }
+          });
+        }
+
+        document.addEventListener("DOMContentLoaded", init);
+      })();
+    </script>
+  </body>
+</html>

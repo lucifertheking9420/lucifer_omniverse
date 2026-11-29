@@ -1,0 +1,11 @@
+name = "omniverse-hls-proxy"
+main = "proxy.js"
+compatibility_date = "2026-01-01"
+
+# Stateless $0 Cloudflare Worker HLS / WebVTT proxy.
+# No KV, R2, or D1 bindings required.
+#
+# Set your secret token before deploying:
+#   npx wrangler secret put PROXY_TOKEN
+# Or in Cloudflare Dashboard -> Workers & Pages -> Settings -> Variables and Secrets:
+#   Add Secret: PROXY_TOKEN = <your-random-secret>

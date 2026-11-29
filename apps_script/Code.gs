@@ -1647,7 +1647,8 @@ function doPost(e) {
 function renderHtmlTracker_(e) {
   try {
     return HtmlService.createHtmlOutputFromFile('Index')
-      .setTitle('Anime Tracker')
+      .setTitle('Anime Tracker — Lucifer Omniverse')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
       .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
   } catch (_missingHtml) {
     var html =
@@ -1655,7 +1656,9 @@ function renderHtmlTracker_(e) {
       '<h2>lucifer_omniverse Apps Script Bridge Active</h2>' +
       '<p>Use <code>?mode=json&amp;action=diagnostics</code> for JSON diagnostics or connect your Python UI via <code>APPS_SCRIPT_WEB_APP_URL</code>.</p>' +
       '</body></html>';
-    return HtmlService.createHtmlOutput(html).setTitle('lucifer_omniverse Bridge');
+    return HtmlService.createHtmlOutput(html)
+      .setTitle('lucifer_omniverse Bridge')
+      .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
   }
 }
 
@@ -1698,6 +1701,17 @@ function dispatchAction_(action, payload) {
       return handleDiagnostics_();
     case 'searchKitsu':
       return handleSearchKitsu_(payload);
+    case 'watchSearch':
+      return watchSearchAnime(payload.q || payload.query || '', payload.limit || 10);
+    case 'watchEpisodes':
+      return watchGetEpisodes(payload.slug || '', payload.title || '');
+    case 'watchResolve':
+      return watchResolveEpisode(
+        payload.slug || '',
+        payload.episode || 1,
+        payload.audio || payload.audio_type || 'sub',
+        payload.title || ''
+      );
     case 'add':
       return withScriptLock_(function () {
         return handleAdd_(payload);
@@ -2565,4 +2579,1445 @@ function jsonErrorOutput_(err) {
     status_code: (err && err.statusCode) || 400,
     context: (err && err.context) || {},
   });
+}
+
+
+// ============================================================================
+// 8. WATCH PROXY CONFIG (SCRIPT PROPERTIES) & WEB APP RPC WRAPPERS
+// ============================================================================
+
+var WATCH_PROXY_PROPS = {
+  URL_KEY: 'WATCH_PROXY_URL',
+  TOKEN_KEY: 'WATCH_PROXY_TOKEN',
+};
+
+/**
+ * Returns Cloudflare Worker HLS proxy settings from Script Properties.
+ * Never logs or exposes the token in error messages.
+ */
+function getWatchProxyConfig() {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var proxyUrl = String(props.getProperty(WATCH_PROXY_PROPS.URL_KEY) || '').trim();
+    var proxyToken = String(props.getProperty(WATCH_PROXY_PROPS.TOKEN_KEY) || '').trim();
+    return {
+      success: true,
+      ok: true,
+      configured: Boolean(proxyUrl && proxyToken),
+      proxyUrl: proxyUrl,
+      proxyToken: proxyToken,
+      hasToken: Boolean(proxyToken),
+    };
+  } catch (err) {
+    return {
+      success: false,
+      ok: false,
+      configured: false,
+      proxyUrl: '',
+      proxyToken: '',
+      hasToken: false,
+      error: 'Failed to read watch proxy settings: ' + err.message,
+    };
+  }
+}
+
+/**
+ * Saves or clears WATCH_PROXY_URL and WATCH_PROXY_TOKEN in Script Properties.
+ * Never logs or echoes the secret token in error messages.
+ */
+function saveWatchProxyConfig(proxyUrl, proxyToken) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var cleanUrl = String(proxyUrl || '').trim().replace(/[?#].*$/, '');
+    if (cleanUrl.charAt(cleanUrl.length - 1) === '/') {
+      cleanUrl = cleanUrl.slice(0, -1);
+    }
+    var rawToken = proxyToken === null || proxyToken === undefined ? '' : String(proxyToken).trim();
+
+    if (!cleanUrl && !rawToken) {
+      props.deleteProperty(WATCH_PROXY_PROPS.URL_KEY);
+      props.deleteProperty(WATCH_PROXY_PROPS.TOKEN_KEY);
+      return {
+        success: true,
+        ok: true,
+        configured: false,
+        proxyUrl: '',
+        hasToken: false,
+        message: 'Watch proxy settings cleared.',
+      };
+    }
+
+    if (!cleanUrl || cleanUrl.length > 500) {
+      throw new Error('Enter a valid public HTTPS Cloudflare Worker URL.');
+    }
+    validatePublicHttpsUrl_(cleanUrl);
+
+    var cleanToken = rawToken;
+    if (cleanToken === '__KEEP_EXISTING__') {
+      cleanToken = String(props.getProperty(WATCH_PROXY_PROPS.TOKEN_KEY) || '').trim();
+    }
+    if (!cleanToken || cleanToken.length > 512 || /\s/.test(cleanToken)) {
+      throw new Error('Enter a valid non-empty proxy token without spaces.');
+    }
+
+    var nextProps = {};
+    nextProps[WATCH_PROXY_PROPS.URL_KEY] = cleanUrl;
+    nextProps[WATCH_PROXY_PROPS.TOKEN_KEY] = cleanToken;
+    props.setProperties(nextProps, false);
+
+    return {
+      success: true,
+      ok: true,
+      configured: true,
+      proxyUrl: cleanUrl,
+      hasToken: true,
+      message: 'Watch proxy configuration saved in Script Properties.',
+    };
+  } catch (err) {
+    return {
+      success: false,
+      ok: false,
+      error: 'Failed to save proxy config: ' + err.message,
+    };
+  }
+}
+
+/**
+ * Combined bootstrap payload for standalone Index.html via google.script.run.
+ */
+function getOmniverseWebAppBootstrap() {
+  try {
+    var boot = handleBootstrap_();
+    var proxyCfg = getWatchProxyConfig();
+    boot.proxyConfig = proxyCfg;
+    return boot;
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+function omniverseAddAnime(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleAdd_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseUpdateAnime(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleUpdate_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseDeleteAnime(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleDelete_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseEnrichAnime(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleEnrich_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseDiagnostics() {
+  try {
+    var diag = handleDiagnostics_();
+    var proxyCfg = getWatchProxyConfig();
+    diag.watch_proxy = {
+      configured: Boolean(proxyCfg && proxyCfg.configured),
+      proxy_url: (proxyCfg && proxyCfg.proxyUrl) || null,
+    };
+    return diag;
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseSearchKitsu(query, limit) {
+  try {
+    return handleSearchKitsu_({ q: String(query || ''), limit: limit || 8 });
+  } catch (err) {
+    return { ok: false, success: false, results: [], error: err && err.message ? err.message : String(err) };
+  }
+}
+
+// ============================================================================
+// 9. ANIKOTO STREAM PROVIDER & AES-256-CBC DECRYPTION (UrlFetchApp + Cache)
+// ============================================================================
+
+var ANIKOTO_CONFIG = {
+  BASE_URL: 'https://anikoto.cz',
+  CACHE_TTL_SECONDS: 300,
+  USER_AGENT: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  MEGAPLAY_KEY_STR: 'i?LMTAx0Q6,:}50U',
+  MEGAPLAY_IV_STR: "W0;27ToaUpl_P%'c",
+};
+
+/**
+ * Pure-JS AES-256-CBC + PKCS7 decryption for MegaPlay/VidTube `enc` payloads.
+ * Byte-for-byte equivalent to Python cryptography AES-256-CBC with:
+ *   key = b"i?LMTAx0Q6,:}50U".ljust(32, b"\x00")[:32]
+ *   iv  = b"W0;27ToaUpl_P%'c".ljust(16, b"\x00")[:16]
+ */
+var AES_SBOX_ = [
+  0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
+  0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
+  0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
+  0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
+  0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
+  0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
+  0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
+  0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
+  0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
+  0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
+  0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5c,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
+  0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
+  0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
+  0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
+  0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
+  0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16
+];
+
+var AES_INV_SBOX_ = (function () {
+  var inv = new Array(256);
+  for (var i = 0; i < 256; i++) inv[AES_SBOX_[i]] = i;
+  return inv;
+})();
+
+var AES_RCON_ = [0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80,0x1b,0x36];
+
+function gfMul_(a, b) {
+  var p = 0;
+  for (var i = 0; i < 8; i++) {
+    if (b & 1) p ^= a;
+    var hi = a & 0x80;
+    a = (a << 1) & 0xff;
+    if (hi) a ^= 0x1b;
+    b >>= 1;
+  }
+  return p;
+}
+
+function aes256ExpandKey_(keyBytes) {
+  var w = new Array(240);
+  var i;
+  for (i = 0; i < 32; i++) w[i] = keyBytes[i] & 0xff;
+  var bytesGenerated = 32;
+  var rconIter = 0;
+  var temp = [0, 0, 0, 0];
+  while (bytesGenerated < 240) {
+    for (i = 0; i < 4; i++) temp[i] = w[bytesGenerated - 4 + i];
+    if (bytesGenerated % 32 === 0) {
+      var t = temp[0];
+      temp[0] = AES_SBOX_[temp[1]] ^ AES_RCON_[rconIter++];
+      temp[1] = AES_SBOX_[temp[2]];
+      temp[2] = AES_SBOX_[temp[3]];
+      temp[3] = AES_SBOX_[t];
+    } else if (bytesGenerated % 32 === 16) {
+      for (i = 0; i < 4; i++) temp[i] = AES_SBOX_[temp[i]];
+    }
+    for (i = 0; i < 4; i++) {
+      w[bytesGenerated] = w[bytesGenerated - 32] ^ temp[i];
+      bytesGenerated++;
+    }
+  }
+  return w;
+}
+
+function aes256DecryptBlock_(block, roundKeys) {
+  var s = block.slice(0, 16);
+  var i, c, r;
+
+  function addRoundKey(round) {
+    var off = round * 16;
+    for (var k = 0; k < 16; k++) s[k] ^= roundKeys[off + k];
+  }
+
+  addRoundKey(14);
+  for (var round = 13; round >= 0; round--) {
+    // InvShiftRows (column-major state s[col*4 + row])
+    var t1 = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t1;
+    var t2a = s[2], t2b = s[6]; s[2] = s[10]; s[6] = s[14]; s[10] = t2a; s[14] = t2b;
+    var t3 = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t3;
+
+    // InvSubBytes
+    for (i = 0; i < 16; i++) s[i] = AES_INV_SBOX_[s[i]];
+
+    addRoundKey(round);
+
+    if (round > 0) {
+      // InvMixColumns
+      for (c = 0; c < 4; c++) {
+        var o = c * 4;
+        var s0 = s[o], s1 = s[o + 1], s2 = s[o + 2], s3 = s[o + 3];
+        s[o]     = gfMul_(s0, 0x0e) ^ gfMul_(s1, 0x0b) ^ gfMul_(s2, 0x0d) ^ gfMul_(s3, 0x09);
+        s[o + 1] = gfMul_(s0, 0x09) ^ gfMul_(s1, 0x0e) ^ gfMul_(s2, 0x0b) ^ gfMul_(s3, 0x0d);
+        s[o + 2] = gfMul_(s0, 0x0d) ^ gfMul_(s1, 0x09) ^ gfMul_(s2, 0x0e) ^ gfMul_(s3, 0x0b);
+        s[o + 3] = gfMul_(s0, 0x0b) ^ gfMul_(s1, 0x0d) ^ gfMul_(s2, 0x09) ^ gfMul_(s3, 0x0e);
+      }
+    }
+  }
+  return s;
+}
+
+function base64UrlToBytes_(b64u) {
+  var b64 = String(b64u || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (b64.length % 4 !== 0) b64 += '=';
+  if (typeof Utilities !== 'undefined' && Utilities.base64Decode) {
+    var signed = Utilities.base64Decode(b64);
+    return signed.map(function (b) { return b & 0xff; });
+  }
+  if (typeof Buffer !== 'undefined') {
+    return Array.from(Buffer.from(b64, 'base64'));
+  }
+  var chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  var out = [];
+  for (var i = 0; i < b64.length; i += 4) {
+    var n = (chars.indexOf(b64[i]) << 18) | (chars.indexOf(b64[i + 1]) << 12) |
+            ((b64[i + 2] === '=' ? 0 : chars.indexOf(b64[i + 2])) << 6) |
+            (b64[i + 3] === '=' ? 0 : chars.indexOf(b64[i + 3]));
+    out.push((n >> 16) & 0xff);
+    if (b64[i + 2] !== '=') out.push((n >> 8) & 0xff);
+    if (b64[i + 3] !== '=') out.push(n & 0xff);
+  }
+  return out;
+}
+
+function bytesToUtf8String_(bytes) {
+  if (typeof Utilities !== 'undefined' && Utilities.newBlob) {
+    var signed = bytes.map(function (b) { return b > 127 ? b - 256 : b; });
+    return Utilities.newBlob(signed).getDataAsString('UTF-8');
+  }
+  if (typeof TextDecoder !== 'undefined') {
+    return new TextDecoder('utf-8').decode(new Uint8Array(bytes));
+  }
+  return String.fromCharCode.apply(null, bytes);
+}
+
+function asciiPaddedBytes_(str, length) {
+  var out = new Array(length);
+  for (var i = 0; i < length; i++) {
+    out[i] = i < str.length ? (str.charCodeAt(i) & 0xff) : 0;
+  }
+  return out;
+}
+
+function decryptMegaplayEnc_(encB64u) {
+  if (!encB64u || typeof encB64u !== 'string') return null;
+  try {
+    var raw = base64UrlToBytes_(encB64u);
+    if (!raw.length || raw.length % 16 !== 0) return null;
+    var keyBytes = asciiPaddedBytes_(ANIKOTO_CONFIG.MEGAPLAY_KEY_STR, 32);
+    var ivBytes = asciiPaddedBytes_(ANIKOTO_CONFIG.MEGAPLAY_IV_STR, 16);
+    var roundKeys = aes256ExpandKey_(keyBytes);
+
+    var plainPadded = [];
+    var prevBlock = ivBytes;
+    for (var offset = 0; offset < raw.length; offset += 16) {
+      var block = raw.slice(offset, offset + 16);
+      var dec = aes256DecryptBlock_(block, roundKeys);
+      for (var j = 0; j < 16; j++) {
+        plainPadded.push(dec[j] ^ prevBlock[j]);
+      }
+      prevBlock = block;
+    }
+
+    var padLen = plainPadded[plainPadded.length - 1];
+    if (!padLen || padLen < 1 || padLen > 16 || padLen > plainPadded.length) return null;
+    for (var p = plainPadded.length - padLen; p < plainPadded.length; p++) {
+      if (plainPadded[p] !== padLen) return null;
+    }
+
+    var unpadded = plainPadded.slice(0, plainPadded.length - padLen);
+    var text = bytesToUtf8String_(unpadded);
+    var parsed = JSON.parse(text);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function cleanHtmlText_(raw) {
+  return decodeHtmlEntities_(String(raw || '')).replace(/\s+/g, ' ').trim();
+}
+
+function parseHtmlAttrs_(attrText) {
+  var map = {};
+  var re = /([a-zA-Z0-9_:-]+)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/g;
+  var m;
+  while ((m = re.exec(attrText || '')) !== null) {
+    var key = m[1].toLowerCase();
+    var val = m[2] !== undefined ? m[2] : (m[3] !== undefined ? m[3] : (m[4] !== undefined ? m[4] : ''));
+    map[key] = decodeHtmlEntities_(val);
+  }
+  return map;
+}
+
+function extractAnikotoSlug_(href) {
+  var m = String(href || '').match(/\/watch\/([^/?#]+)/i);
+  if (!m) return null;
+  var slug = m[1].replace(/^\/+|\/+$/g, '').trim();
+  return slug || null;
+}
+
+function resolveWatchUrl_(baseUrl, relOrAbs) {
+  var val = String(relOrAbs || '').trim();
+  if (!val) return '';
+  if (/^https?:\/\//i.test(val)) return val;
+  var cleanBase = String(baseUrl || ANIKOTO_CONFIG.BASE_URL).replace(/\/+$/, '');
+  if (val.charAt(0) === '/') return cleanBase + val;
+  return cleanBase + '/' + val;
+}
+
+/**
+ * Stateful HTML parser matching _AnikotoFilterParser in backend/app/providers/anikoto.py.
+ */
+function parseAnikotoFilterHtml_(htmlText, baseUrl) {
+  var items = [];
+  var inList = false;
+  var listDepth = 0;
+  var current = null;
+  var itemDepth = 0;
+  var captureMode = null;
+  var captureBuf = [];
+
+  var tokenRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g;
+  var tok;
+  while ((tok = tokenRe.exec(String(htmlText || ''))) !== null) {
+    if (tok[4] !== undefined) {
+      if (current && captureMode && captureMode !== 'rated_div') {
+        captureBuf.push(tok[4]);
+      }
+      continue;
+    }
+
+    var isClosing = tok[1] === '/';
+    var tag = tok[2].toLowerCase();
+    var rawAttrs = tok[3] || '';
+    var isSelfClosing = rawAttrs.trim().slice(-1) === '/' || tag === 'img' || tag === 'br' || tag === 'hr' || tag === 'input' || tag === 'meta' || tag === 'link';
+
+    if (!isClosing) {
+      var attrs = parseHtmlAttrs_(rawAttrs);
+      var classes = String(attrs['class'] || '').split(/\s+/).filter(Boolean);
+      var hasClass = function (c) { return classes.indexOf(c) !== -1; };
+
+      if (tag === 'div' && attrs.id === 'list-items') {
+        inList = true;
+        listDepth = 1;
+        continue;
+      }
+      if (!inList) continue;
+
+      if (tag === 'div' && !isSelfClosing) {
+        listDepth += 1;
+      }
+
+      if (tag === 'div' && hasClass('item') && current === null) {
+        current = {
+          anime_id: null,
+          slug: null,
+          watch_url: null,
+          poster_url: null,
+          title: '',
+          subtitle: null,
+          sub_count: null,
+          dub_count: null,
+          total_count: null,
+          genres: [],
+          rating: null,
+        };
+        itemDepth = 1;
+        continue;
+      }
+      if (current === null) continue;
+
+      if (tag === 'div' && !isSelfClosing) {
+        itemDepth += 1;
+      }
+
+      if (hasClass('poster') && attrs['data-tip'] && !current.anime_id) {
+        current.anime_id = String(attrs['data-tip']).trim();
+      }
+
+      if (tag === 'a') {
+        var href = attrs.href || '';
+        if (href.indexOf('/watch/') !== -1 && !current.slug) {
+          var slug = extractAnikotoSlug_(href);
+          if (slug) {
+            current.slug = slug;
+            current.watch_url = String(baseUrl || ANIKOTO_CONFIG.BASE_URL).replace(/\/+$/, '') + '/watch/' + slug;
+          }
+        }
+        if (hasClass('name') || hasClass('d-title')) {
+          if (attrs['data-jp']) current.subtitle = cleanHtmlText_(attrs['data-jp']);
+          captureMode = 'title';
+          captureBuf = [];
+        } else if (href.indexOf('/genre/') !== -1) {
+          captureMode = 'genre';
+          captureBuf = [];
+        }
+      } else if (tag === 'img' && !current.poster_url) {
+        var src = attrs.src || attrs['data-src'] || '';
+        if (src) current.poster_url = resolveWatchUrl_(baseUrl, src);
+        if (!current.title && attrs.alt) current.title = cleanHtmlText_(attrs.alt);
+      } else if (tag === 'span') {
+        if (hasClass('ep-status')) {
+          if (hasClass('sub')) { captureMode = 'sub_count'; captureBuf = []; }
+          else if (hasClass('dub')) { captureMode = 'dub_count'; captureBuf = []; }
+          else if (hasClass('total')) { captureMode = 'total_count'; captureBuf = []; }
+        } else if (captureMode === 'rated_div') {
+          captureMode = 'rating';
+          captureBuf = [];
+        }
+      } else if (tag === 'div' && hasClass('rated')) {
+        captureMode = 'rated_div';
+      }
+    } else {
+      if (!inList) continue;
+      if (current !== null && captureMode) {
+        var text = cleanHtmlText_(captureBuf.join(''));
+        if (tag === 'a' && captureMode === 'title') {
+          if (text) current.title = text;
+          captureMode = null;
+        } else if (tag === 'a' && captureMode === 'genre') {
+          if (text) current.genres.push(text);
+          captureMode = null;
+        } else if (tag === 'span' && captureMode === 'sub_count') {
+          var sc = parseInt(text.replace(/[^0-9]/g, ''), 10);
+          current.sub_count = isNaN(sc) ? null : sc;
+          captureMode = null;
+        } else if (tag === 'span' && captureMode === 'dub_count') {
+          var dc = parseInt(text.replace(/[^0-9]/g, ''), 10);
+          current.dub_count = isNaN(dc) ? null : dc;
+          captureMode = null;
+        } else if (tag === 'span' && captureMode === 'total_count') {
+          var tc = parseInt(text.replace(/[^0-9]/g, ''), 10);
+          current.total_count = isNaN(tc) ? null : tc;
+          captureMode = null;
+        } else if (tag === 'span' && captureMode === 'rating') {
+          var rt = parseFloat(text);
+          current.rating = isNaN(rt) ? null : Math.round(rt * 100) / 100;
+          captureMode = null;
+        }
+      }
+
+      if (tag === 'div') {
+        if (current !== null) {
+          itemDepth -= 1;
+          if (itemDepth <= 0) {
+            if (current.slug && current.title) items.push(current);
+            current = null;
+            captureMode = null;
+          }
+        }
+        listDepth -= 1;
+        if (listDepth <= 0) inList = false;
+      }
+    }
+  }
+  return items;
+}
+
+/**
+ * Parses episode anchors from /ajax/episode/list/{id}.
+ */
+function parseAnikotoEpisodesHtml_(epHtml) {
+  var episodes = [];
+  var anchorRe = /<a\b([^>]*)>([\s\S]*?)<\/a>/gi;
+  var m;
+  while ((m = anchorRe.exec(String(epHtml || ''))) !== null) {
+    var attrs = parseHtmlAttrs_(m[1]);
+    var numRaw = attrs['data-num'] || attrs['data-slug'] || '';
+    var epNum = parseInt(String(numRaw).replace(/[^0-9]/g, ''), 10);
+    var epId = String(attrs['data-id'] || '').trim();
+    var ids = String(attrs['data-ids'] || '').trim();
+    if (isNaN(epNum) || epNum < 1 || !ids) continue;
+
+    var rawTitle = cleanHtmlText_(String(m[2] || '').replace(/<[^>]+>/g, ' '));
+    var cleanedTitle = rawTitle && rawTitle !== String(epNum) ? rawTitle : null;
+    episodes.push({
+      episode_number: epNum,
+      title: cleanedTitle,
+      episode_id: epId,
+      sub_available: String(attrs['data-sub'] || '1') === '1',
+      dub_available: String(attrs['data-dub'] || '0') === '1',
+      servers_token: ids,
+    });
+  }
+  episodes.sort(function (a, b) { return a.episode_number - b.episode_number; });
+  return episodes;
+}
+
+/**
+ * Parses Sub/Dub server items from /ajax/server/list?servers=...
+ */
+function parseAnikotoServersHtml_(srvHtml) {
+  var serversByType = { sub: [], dub: [] };
+  var currentType = null;
+  var typeDepth = 0;
+  var curLi = null;
+  var liBuf = [];
+
+  var tokenRe = /<(\/?)([a-zA-Z0-9-]+)([^>]*)>|([^<]+)/g;
+  var tok;
+  while ((tok = tokenRe.exec(String(srvHtml || ''))) !== null) {
+    if (tok[4] !== undefined) {
+      if (curLi !== null) liBuf.push(tok[4]);
+      continue;
+    }
+    var isClosing = tok[1] === '/';
+    var tag = tok[2].toLowerCase();
+    var rawAttrs = tok[3] || '';
+
+    if (!isClosing) {
+      var attrs = parseHtmlAttrs_(rawAttrs);
+      var classes = String(attrs['class'] || '').split(/\s+/).filter(Boolean);
+      if (tag === 'div' && classes.indexOf('type') !== -1 && (attrs['data-type'] === 'sub' || attrs['data-type'] === 'dub')) {
+        currentType = attrs['data-type'];
+        typeDepth = 1;
+        continue;
+      }
+      if (currentType !== null && tag === 'div') {
+        typeDepth += 1;
+      }
+      if (tag === 'li' && currentType !== null) {
+        var linkId = String(attrs['data-link-id'] || '').trim();
+        if (linkId) {
+          curLi = {
+            link_id: linkId,
+            sv_id: String(attrs['data-sv-id'] || '').trim(),
+            ep_id: String(attrs['data-ep-id'] || '').trim(),
+          };
+          liBuf = [];
+        }
+      }
+    } else {
+      if (tag === 'li' && curLi !== null && currentType !== null) {
+        var fallback = 'Server ' + (serversByType[currentType].length + 1);
+        curLi.name = cleanHtmlText_(liBuf.join('')) || fallback;
+        serversByType[currentType].push(curLi);
+        curLi = null;
+      }
+      if (tag === 'div' && currentType !== null) {
+        typeDepth -= 1;
+        if (typeDepth <= 0) currentType = null;
+      }
+    }
+  }
+  return serversByType;
+}
+
+function watchCacheKey_(prefix, raw) {
+  var digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(raw || ''));
+  var hex = digest.map(function (b) {
+    var v = (b < 0 ? b + 256 : b).toString(16);
+    return v.length === 1 ? '0' + v : v;
+  }).join('');
+  return prefix + hex.slice(0, 40);
+}
+
+function watchCacheGet_(key) {
+  try {
+    var raw = CacheService.getScriptCache().get(key);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function watchCachePut_(key, obj, ttlSeconds) {
+  try {
+    var serialized = JSON.stringify(obj);
+    if (serialized.length < 95000) {
+      CacheService.getScriptCache().put(key, serialized, ttlSeconds || ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
+    }
+  } catch (_e) {
+    // Ignore cache overflow/transient failures
+  }
+}
+
+function watchHeaders_(ajax, referer) {
+  var hdrs = {
+    'User-Agent': ANIKOTO_CONFIG.USER_AGENT,
+    'Accept-Language': 'en-US,en;q=0.9',
+    Accept: ajax
+      ? 'application/json, text/javascript, */*; q=0.01'
+      : 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+  };
+  if (ajax) hdrs['X-Requested-With'] = 'XMLHttpRequest';
+  if (referer) hdrs.Referer = referer;
+  return hdrs;
+}
+
+function watchFetchAllSafe_(requests) {
+  if (!requests || !requests.length) return [];
+  try {
+    return UrlFetchApp.fetchAll(requests);
+  } catch (_batchErr) {
+    return requests.map(function (req) {
+      try {
+        return UrlFetchApp.fetch(req.url, req);
+      } catch (singleErr) {
+        return { _error: singleErr && singleErr.message ? singleErr.message : String(singleErr) };
+      }
+    });
+  }
+}
+
+function watchTitleScore_(query, candidate) {
+  var norm = function (s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+  var q = norm(query);
+  var c = norm(candidate);
+  if (!q || !c) return 0;
+  if (q === c) return 100;
+  if (c.indexOf(q) === 0 || c.indexOf(q) !== -1) return 75;
+  var qWords = q.split(/\s+/);
+  var cSet = {};
+  c.split(/\s+/).forEach(function (w) { cSet[w] = true; });
+  var hits = 0;
+  qWords.forEach(function (w) { if (cSet[w]) hits++; });
+  return Math.floor((50 * hits) / qWords.length);
+}
+
+/**
+ * Searches Anikoto.cz merged with Kitsu metadata (graceful Kitsu fallback).
+ * Cached 5 minutes in CacheService.getScriptCache().
+ */
+function watchSearchAnime(query, limit) {
+  var cleaned = String(query || '').trim();
+  var maxItems = Math.max(1, Math.min(20, parseInt(limit || 10, 10) || 10));
+  if (!cleaned) {
+    return { success: true, ok: true, query: '', provider: 'anikoto', watch_provider_error: null, results: [] };
+  }
+
+  var cacheKey = watchCacheKey_('ws:', cleaned.toLowerCase() + ':' + maxItems);
+  var cached = watchCacheGet_(cacheKey);
+  if (cached) return cached;
+
+  var anikotoUrl = ANIKOTO_CONFIG.BASE_URL + '/filter?keyword=' + encodeURIComponent(cleaned);
+  var kitsuUrl = 'https://kitsu.io/api/edge/anime?filter[text]=' + encodeURIComponent(cleaned) + '&page[limit]=' + maxItems + '&include=genres';
+
+  var reqs = [
+    {
+      url: anikotoUrl,
+      method: 'get',
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: watchHeaders_(false, null),
+    },
+  ];
+  if (cleaned.length >= 2) {
+    reqs.push({
+      url: kitsuUrl,
+      method: 'get',
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: { Accept: 'application/vnd.api+json', 'User-Agent': 'AnimeTrackerPersonalApp/1.0' },
+    });
+  }
+
+  var responses = watchFetchAllSafe_(reqs);
+  var anikotoResp = responses[0];
+  var kitsuResp = responses.length > 1 ? responses[1] : null;
+
+  var watchErr = null;
+  var watchItems = [];
+  if (!anikotoResp || anikotoResp._error) {
+    watchErr = 'Failed to reach Anikoto: ' + (anikotoResp && anikotoResp._error ? anikotoResp._error : 'network error');
+  } else {
+    var aCode = anikotoResp.getResponseCode();
+    if (aCode < 200 || aCode >= 300) {
+      watchErr = 'Anikoto returned HTTP ' + aCode + '.';
+    } else {
+      var parsedItems = parseAnikotoFilterHtml_(anikotoResp.getContentText(), ANIKOTO_CONFIG.BASE_URL);
+      watchItems = parsedItems.slice(0, maxItems).map(function (raw) {
+        var epTotal = raw.total_count || raw.sub_count || raw.dub_count || null;
+        return {
+          external_id: 'anikoto:' + raw.slug,
+          provider: 'anikoto',
+          domain: 'anime',
+          title: raw.title,
+          subtitle: raw.subtitle && raw.subtitle !== raw.title ? raw.subtitle : null,
+          slug: raw.slug,
+          watch_url: raw.watch_url,
+          anime_id: raw.anime_id,
+          poster_url: safeCatalogImageUrl_(raw.poster_url) || raw.poster_url || null,
+          synopsis: '',
+          release_year: null,
+          episode_count: epTotal,
+          rating: raw.rating,
+          genres: (raw.genres || []).slice(0, 5),
+          source_url: raw.watch_url,
+          sub_available: (raw.sub_count || 0) > 0 || raw.dub_count === null,
+          dub_available: (raw.dub_count || 0) > 0,
+          watch_available: true,
+        };
+      });
+    }
+  }
+
+  var metaItems = [];
+  if (kitsuResp && !kitsuResp._error && kitsuResp.getResponseCode() >= 200 && kitsuResp.getResponseCode() < 300) {
+    try {
+      var kBody = JSON.parse(kitsuResp.getContentText());
+      var genreMap = {};
+      (kBody.included || []).forEach(function (g) {
+        if (g.type === 'genres' && g.attributes && g.attributes.name) {
+          genreMap[String(g.id)] = String(g.attributes.name).trim();
+        }
+      });
+      metaItems = (kBody.data || []).map(function (item) {
+        var attrs = item.attributes || {};
+        var titles = attrs.titles || {};
+        var title = attrs.canonicalTitle || titles.en || titles.en_jp || titles.ja_jp || '';
+        var posters = attrs.posterImage || {};
+        var poster = safeCatalogImageUrl_(posters.large || posters.medium || posters.original || '');
+        var genres = (((item.relationships || {}).genres || {}).data || []).map(function (r) { return genreMap[String(r.id)]; }).filter(Boolean);
+        var startDate = String(attrs.startDate || '');
+        var yr = startDate.length >= 4 ? parseInt(startDate.slice(0, 4), 10) : null;
+        var avg = attrs.averageRating ? Math.round((parseFloat(attrs.averageRating) / 10) * 100) / 100 : null;
+        return {
+          external_id: String(item.id),
+          provider: 'kitsu',
+          domain: 'anime',
+          title: String(title).trim(),
+          subtitle: titles.en_jp && titles.en_jp !== title ? String(titles.en_jp).trim() : null,
+          slug: null,
+          watch_url: null,
+          anime_id: null,
+          poster_url: poster || null,
+          synopsis: String(attrs.synopsis || '').trim(),
+          release_year: isNaN(yr) ? null : yr,
+          episode_count: typeof attrs.episodeCount === 'number' ? attrs.episodeCount : null,
+          rating: avg,
+          genres: genres,
+          source_url: attrs.slug ? 'https://kitsu.io/anime/' + attrs.slug : 'https://kitsu.io/anime/' + item.id,
+          sub_available: true,
+          dub_available: false,
+          watch_available: false,
+        };
+      }).filter(function (m) { return Boolean(m.title); });
+    } catch (_parseErr) {
+      metaItems = [];
+    }
+  }
+
+  var normKey = function (t) { return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+  var metaByNorm = {};
+  metaItems.forEach(function (m) {
+    var k = normKey(m.title);
+    if (k && !metaByNorm[k]) metaByNorm[k] = m;
+  });
+
+  var merged = [];
+  var seenNorms = {};
+  watchItems.forEach(function (w) {
+    var k = normKey(w.title);
+    seenNorms[k] = true;
+    var meta = metaByNorm[k] || (w.subtitle ? metaByNorm[normKey(w.subtitle)] : null);
+    if (meta) {
+      merged.push({
+        external_id: w.external_id,
+        provider: w.provider,
+        domain: w.domain,
+        title: w.title,
+        subtitle: w.subtitle,
+        slug: w.slug,
+        watch_url: w.watch_url,
+        anime_id: w.anime_id,
+        poster_url: w.poster_url || meta.poster_url,
+        synopsis: w.synopsis || meta.synopsis,
+        release_year: w.release_year || meta.release_year,
+        episode_count: w.episode_count || meta.episode_count,
+        rating: w.rating !== null && w.rating !== undefined ? w.rating : meta.rating,
+        genres: w.genres && w.genres.length ? w.genres : meta.genres,
+        source_url: meta.source_url || w.source_url,
+        sub_available: w.sub_available,
+        dub_available: w.dub_available,
+        watch_available: true,
+      });
+    } else {
+      merged.push(w);
+    }
+  });
+
+  if (merged.length < maxItems) {
+    for (var i = 0; i < metaItems.length; i++) {
+      var mItem = metaItems[i];
+      var mk = normKey(mItem.title);
+      if (seenNorms[mk]) continue;
+      seenNorms[mk] = true;
+      merged.push(mItem);
+      if (merged.length >= maxItems) break;
+    }
+  }
+
+  var response = {
+    success: true,
+    ok: true,
+    query: cleaned,
+    provider: watchItems.length ? 'anikoto' : 'kitsu',
+    watch_provider_error: watchErr,
+    results: merged.slice(0, maxItems),
+  };
+  if (!watchErr) {
+    watchCachePut_(cacheKey, response, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
+  }
+  return response;
+}
+
+function resolveAnikotoSlugForTitle_(title) {
+  var cleaned = String(title || '').trim();
+  if (!cleaned) throw new Error('Anime title or slug is required.');
+  var searchRes = watchSearchAnime(cleaned, 8);
+  var watchable = (searchRes.results || []).filter(function (item) { return Boolean(item.slug); });
+  if (!watchable.length) {
+    throw new Error("No playable stream found on Anikoto for '" + cleaned + "'.");
+  }
+  watchable.sort(function (a, b) {
+    return watchTitleScore_(cleaned, b.title) - watchTitleScore_(cleaned, a.title);
+  });
+  return watchable[0].slug;
+}
+
+/**
+ * Resolves the full episode list from anikoto.cz for a slug (or fallback title).
+ * Cached 5 minutes in CacheService.getScriptCache().
+ */
+function watchGetEpisodes(slug, title) {
+  try {
+    var resolvedSlug = String(slug || '').replace(/^\/+|\/+$/g, '').trim();
+    if (!resolvedSlug) {
+      resolvedSlug = resolveAnikotoSlugForTitle_(title);
+    }
+
+    var cacheKey = watchCacheKey_('we:', resolvedSlug.toLowerCase());
+    var cached = watchCacheGet_(cacheKey);
+    if (cached) {
+      return Object.assign({}, cached, { cached: true });
+    }
+
+    var watchUrl = ANIKOTO_CONFIG.BASE_URL + '/watch/' + resolvedSlug;
+    var pageResp = UrlFetchApp.fetch(watchUrl, {
+      method: 'get',
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: watchHeaders_(false, null),
+    });
+    if (pageResp.getResponseCode() < 200 || pageResp.getResponseCode() >= 300) {
+      throw new Error('Anikoto returned HTTP ' + pageResp.getResponseCode() + ' for watch page.');
+    }
+    var pageHtml = pageResp.getContentText();
+
+    var idMatch = pageHtml.match(/id=["']watch-main["'][^>]*data-id=["']([^"']+)["']/i) ||
+                  pageHtml.match(/data-id=["'](\d+)["']/i);
+    if (!idMatch) {
+      throw new Error("Could not resolve anime ID on Anikoto for slug '" + resolvedSlug + "'.");
+    }
+    var animeId = String(idMatch[1]).trim();
+
+    var titleMatch = pageHtml.match(/<h1[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i) ||
+                     pageHtml.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
+    var parsedTitle = titleMatch ? cleanHtmlText_(titleMatch[1].replace(/<[^>]+>/g, ' ')) : resolvedSlug;
+    parsedTitle = parsedTitle.replace(/^Watch Free!\s*/i, '').replace(/\s*Online in HD - Anikoto$/i, '').trim() || resolvedSlug;
+
+    var posterMatch = pageHtml.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
+    var posterUrl = posterMatch ? String(posterMatch[1]).trim() : null;
+
+    var epResp = UrlFetchApp.fetch(ANIKOTO_CONFIG.BASE_URL + '/ajax/episode/list/' + animeId, {
+      method: 'get',
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: watchHeaders_(true, watchUrl),
+    });
+    if (epResp.getResponseCode() < 200 || epResp.getResponseCode() >= 300) {
+      throw new Error('Anikoto AJAX episode list returned HTTP ' + epResp.getResponseCode() + '.');
+    }
+    var epJson = JSON.parse(epResp.getContentText());
+    var episodes = parseAnikotoEpisodesHtml_(epJson && epJson.result ? String(epJson.result) : '');
+    if (!episodes.length) {
+      throw new Error("No episodes returned by Anikoto for '" + parsedTitle + "'.");
+    }
+
+    var bundle = {
+      success: true,
+      ok: true,
+      slug: resolvedSlug,
+      title: parsedTitle,
+      anime_id: animeId,
+      poster_url: posterUrl,
+      total_episodes: episodes.length,
+      episodes: episodes,
+      cached: false,
+    };
+    watchCachePut_(cacheKey, bundle, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
+    return bundle;
+  } catch (err) {
+    return {
+      success: false,
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+function parseWatchTracks_(rawTracks) {
+  var subtitles = [];
+  if (!Array.isArray(rawTracks)) return subtitles;
+  for (var i = 0; i < rawTracks.length; i++) {
+    var tr = rawTracks[i];
+    if (tr && typeof tr === 'object' && tr.file) {
+      var label = String(tr.label || ('Track ' + (i + 1)));
+      subtitles.push({
+        url: String(tr.file),
+        label: label,
+        lang: label.toLowerCase().indexOf('eng') !== -1 ? 'en' : label.slice(0, 2).toLowerCase(),
+        default: Boolean(tr.default) || label.toLowerCase().indexOf('english') !== -1,
+      });
+    }
+  }
+  return subtitles;
+}
+
+function parseUrlParts_(rawUrl) {
+  var m = String(rawUrl || '').trim().match(/^(https?):\/\/([^/?#]+)(\/[^?#]*)?(\?[^#]*)?/i);
+  if (!m) return null;
+  var scheme = m[1].toLowerCase();
+  var host = m[2];
+  var path = m[3] || '/';
+  var query = m[4] || '';
+  return {
+    scheme: scheme,
+    host: host,
+    origin: scheme + '://' + host,
+    referer: scheme + '://' + host + '/',
+    path: path,
+    query: query,
+  };
+}
+
+function parseQueryParam_(queryStr, paramName) {
+  var q = String(queryStr || '').replace(/^\?/, '');
+  if (!q) return '';
+  var parts = q.split('&');
+  for (var i = 0; i < parts.length; i++) {
+    var kv = parts[i].split('=');
+    if (decodeURIComponent(kv[0] || '') === paramName) {
+      return decodeURIComponent((kv[1] || '').replace(/\+/g, ' '));
+    }
+  }
+  return '';
+}
+
+function isDirectMediaUrl_(urlStr) {
+  return /\.(?:m3u8|mp4)(?:[?#].*)?$/i.test(String(urlStr || '').trim());
+}
+
+/**
+ * Resolves Server 1 (HD-1), Server 2 (Vidstream-2), and Server 3 (Vidstream-1)
+ * streams/embeds for an episode, decrypting MegaPlay/VidTube AES-256-CBC `enc`
+ * payloads and probing extracted .m3u8 URLs with required Referer/Origin.
+ */
+function watchResolveEpisode(slug, episode, audio, title) {
+  try {
+    var resolvedSlug = String(slug || '').replace(/^\/+|\/+$/g, '').trim();
+    if (!resolvedSlug) {
+      resolvedSlug = resolveAnikotoSlugForTitle_(title);
+    }
+    var epNum = Math.max(1, parseInt(episode || 1, 10) || 1);
+    var reqAudio = String(audio || 'sub').toLowerCase() === 'dub' ? 'dub' : 'sub';
+
+    var cacheKey = watchCacheKey_('wr:', resolvedSlug.toLowerCase() + ':' + epNum + ':' + reqAudio);
+    var cached = watchCacheGet_(cacheKey);
+    if (cached) {
+      return Object.assign({}, cached, { cached: true });
+    }
+
+    var epBundle = watchGetEpisodes(resolvedSlug, title);
+    if (!epBundle || !epBundle.ok) {
+      throw new Error((epBundle && epBundle.error) || 'Failed to load episode list.');
+    }
+
+    var targetEp = null;
+    for (var i = 0; i < epBundle.episodes.length; i++) {
+      if (epBundle.episodes[i].episode_number === epNum) {
+        targetEp = epBundle.episodes[i];
+        break;
+      }
+    }
+    if (!targetEp) {
+      throw new Error('Episode ' + epNum + " was not found for '" + epBundle.title + "'.");
+    }
+
+    var watchEpUrl = ANIKOTO_CONFIG.BASE_URL + '/watch/' + epBundle.slug + '/ep-' + epNum;
+    var srvResp = UrlFetchApp.fetch(
+      ANIKOTO_CONFIG.BASE_URL + '/ajax/server/list?servers=' + encodeURIComponent(targetEp.servers_token),
+      {
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: true,
+        headers: watchHeaders_(true, watchEpUrl),
+      }
+    );
+    if (srvResp.getResponseCode() < 200 || srvResp.getResponseCode() >= 300) {
+      throw new Error('Anikoto server list returned HTTP ' + srvResp.getResponseCode() + '.');
+    }
+    var srvJson = JSON.parse(srvResp.getContentText());
+    var parsedServers = parseAnikotoServersHtml_(srvJson && srvJson.result ? String(srvJson.result) : '');
+
+    var availableAudio = [];
+    if (parsedServers.sub.length) availableAudio.push('sub');
+    if (parsedServers.dub.length) availableAudio.push('dub');
+    if (!availableAudio.length) availableAudio = ['sub'];
+
+    var selectedAudio = availableAudio.indexOf(reqAudio) !== -1 ? reqAudio : availableAudio[0];
+    var candidates = (parsedServers[selectedAudio] || []).slice(0, 4);
+    if (!candidates.length) {
+      throw new Error("No server candidates returned for '" + epBundle.title + "' Ep " + epNum + '.');
+    }
+
+    // Step 1: Parallel fetch /ajax/server?get={link_id} for up to 4 candidates
+    var ajaxRequests = candidates.map(function (srv) {
+      return {
+        url: ANIKOTO_CONFIG.BASE_URL + '/ajax/server?get=' + encodeURIComponent(srv.link_id),
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: true,
+        headers: watchHeaders_(true, watchEpUrl),
+      };
+    });
+    var ajaxResponses = watchFetchAllSafe_(ajaxRequests);
+
+    var intro = null;
+    var outro = null;
+    var directCollected = [];
+    var embedQueue = [];
+
+    for (var cIdx = 0; cIdx < candidates.length; cIdx++) {
+      var rawSrv = candidates[cIdx];
+      var aResp = ajaxResponses[cIdx];
+      if (!aResp || aResp._error || aResp.getResponseCode() < 200 || aResp.getResponseCode() >= 300) continue;
+
+      var embJson;
+      try {
+        embJson = JSON.parse(aResp.getContentText());
+      } catch (_e) {
+        continue;
+      }
+      var resultObj = embJson && embJson.result;
+      if (!resultObj || typeof resultObj !== 'object') continue;
+
+      var rawUrl = String(resultObj.url || '').trim();
+      if (!rawUrl) continue;
+
+      if (resultObj.skip_data && typeof resultObj.skip_data === 'object') {
+        if (intro === null && Array.isArray(resultObj.skip_data.intro)) {
+          intro = resultObj.skip_data.intro.slice(0, 2).map(Number);
+        }
+        if (outro === null && Array.isArray(resultObj.skip_data.outro)) {
+          outro = resultObj.skip_data.outro.slice(0, 2).map(Number);
+        }
+      }
+
+      var subtitles = parseWatchTracks_(resultObj.tracks);
+      var sourcesObj = resultObj.sources;
+      var directStream = null;
+      if (sourcesObj && !Array.isArray(sourcesObj) && typeof sourcesObj === 'object' && sourcesObj.file) {
+        directStream = String(sourcesObj.file).trim();
+      } else if (Array.isArray(sourcesObj) && sourcesObj.length && sourcesObj[0] && sourcesObj[0].file) {
+        directStream = String(sourcesObj[0].file).trim() || null;
+      } else if (isDirectMediaUrl_(rawUrl)) {
+        directStream = rawUrl;
+      }
+
+      var rank = cIdx + 1;
+      if (directStream) {
+        var directMode = /\.mp4(?:[?#].*)?$/i.test(directStream) ? 'mp4' : 'hls';
+        directCollected.push({
+          server_rank: rank,
+          server_label: 'Server ' + rank + (rank === 1 ? ' (Primary)' : ''),
+          provider_server_name: rawSrv.name,
+          audio_type: selectedAudio,
+          link_id: rawSrv.link_id,
+          playback_mode: directMode,
+          stream_url: directStream,
+          embed_url: rawUrl !== directStream ? rawUrl : null,
+          referer: watchEpUrl,
+          origin: ANIKOTO_CONFIG.BASE_URL,
+          requires_proxy: false,
+          healthy: true,
+          health_note: null,
+          subtitles: subtitles,
+        });
+      } else {
+        embedQueue.push({
+          rank: rank,
+          rawSrv: rawSrv,
+          rawUrl: rawUrl,
+          subtitles: subtitles,
+          parts: parseUrlParts_(rawUrl),
+        });
+      }
+    }
+
+    // Step 2: Parallel fetch embed pages for non-direct candidates
+    var validEmbedQueue = embedQueue.filter(function (item) { return Boolean(item.parts); });
+    embedQueue.forEach(function (item) {
+      if (!item.parts) {
+        directCollected.push({
+          server_rank: item.rank,
+          server_label: 'Server ' + item.rank,
+          provider_server_name: item.rawSrv.name,
+          audio_type: selectedAudio,
+          link_id: item.rawSrv.link_id,
+          playback_mode: 'embed',
+          stream_url: null,
+          embed_url: item.rawUrl,
+          referer: watchEpUrl,
+          origin: ANIKOTO_CONFIG.BASE_URL,
+          requires_proxy: false,
+          healthy: false,
+          health_note: 'Invalid embed URL',
+          subtitles: item.subtitles,
+        });
+      }
+    });
+
+    var embedPageResps = watchFetchAllSafe_(validEmbedQueue.map(function (item) {
+      return {
+        url: item.rawUrl,
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: true,
+        headers: watchHeaders_(false, watchEpUrl),
+      };
+    }));
+
+    // Step 3: Parallel fetch /stream/getSources or /videojs/stream/getSources
+    var gsQueue = [];
+    for (var eIdx = 0; eIdx < validEmbedQueue.length; eIdx++) {
+      var qItem = validEmbedQueue[eIdx];
+      var eResp = embedPageResps[eIdx];
+      qItem.embedStatus = eResp && !eResp._error ? eResp.getResponseCode() : 0;
+      qItem.embedError = eResp && eResp._error ? eResp._error : null;
+      qItem.embedHtml = eResp && !eResp._error ? (eResp.getContentText() || '') : '';
+      qItem.extractedTracks = [];
+      qItem.candidateStream = null;
+
+      if (!qItem.embedError && qItem.embedStatus !== 404 && qItem.embedStatus !== 410 && qItem.embedStatus < 500) {
+        var dataIdMatch = qItem.embedHtml.match(/data-id=["']([^"']+)["']/i);
+        if (dataIdMatch) {
+          var fileId = String(dataIdMatch[1]).trim();
+          var gsPath = qItem.parts.path.indexOf('/videojs/') !== -1 ? '/videojs/stream/getSources' : '/stream/getSources';
+          var sParam = parseQueryParam_(qItem.parts.query, 's');
+          var gsUrl = qItem.parts.origin + gsPath + '?id=' + encodeURIComponent(fileId) + (sParam ? '&s=' + encodeURIComponent(sParam) : '');
+          qItem.gsIdx = gsQueue.length;
+          gsQueue.push({
+            url: gsUrl,
+            method: 'get',
+            muteHttpExceptions: true,
+            followRedirects: true,
+            headers: watchHeaders_(true, qItem.rawUrl),
+          });
+        }
+      }
+    }
+
+    var gsResps = watchFetchAllSafe_(gsQueue);
+
+    // Step 4: Decrypt enc / extract .m3u8 and prepare CDN probe requests
+    var probeQueue = [];
+    for (var gIdx = 0; gIdx < validEmbedQueue.length; gIdx++) {
+      var item = validEmbedQueue[gIdx];
+      if (item.gsIdx !== undefined) {
+        var gsResp = gsResps[item.gsIdx];
+        if (gsResp && !gsResp._error && gsResp.getResponseCode() >= 200 && gsResp.getResponseCode() < 300) {
+          try {
+            var gsData = JSON.parse(gsResp.getContentText());
+            if (gsData && typeof gsData === 'object') {
+              item.extractedTracks = parseWatchTracks_(gsData.tracks);
+              var srcObj = gsData.sources;
+              if (srcObj && !Array.isArray(srcObj) && typeof srcObj === 'object' && srcObj.file) {
+                item.candidateStream = String(srcObj.file).trim();
+              } else if (Array.isArray(srcObj) && srcObj.length && srcObj[0] && srcObj[0].file) {
+                item.candidateStream = String(srcObj[0].file).trim() || null;
+              } else if (typeof gsData.enc === 'string' && gsData.enc) {
+                var decrypted = decryptMegaplayEnc_(gsData.enc);
+                if (decrypted && typeof decrypted.file === 'string') {
+                  item.candidateStream = decrypted.file.trim();
+                }
+              }
+            }
+          } catch (_gsParseErr) {
+            item.candidateStream = null;
+          }
+        }
+      }
+
+      if (!item.candidateStream && item.embedHtml && item.embedStatus < 400) {
+        var directM3u8 = item.embedHtml.match(/(https?:\/\/[^"'\s<>]+\.m3u8(?:\?[^"'\s<>]*)?)/i);
+        if (directM3u8) item.candidateStream = directM3u8[1];
+      }
+
+      if (item.candidateStream) {
+        item.probeIdx = probeQueue.length;
+        probeQueue.push({
+          url: item.candidateStream,
+          method: 'get',
+          muteHttpExceptions: true,
+          followRedirects: true,
+          headers: Object.assign({}, watchHeaders_(false, item.parts.referer), {
+            Origin: item.parts.origin,
+            Accept: 'application/vnd.apple.mpegurl,application/x-mpegURL,*/*',
+          }),
+        });
+      }
+    }
+
+    var probeResps = watchFetchAllSafe_(probeQueue);
+
+    // Step 5: Build final WatchServerSource entries for embed queue
+    for (var fIdx = 0; fIdx < validEmbedQueue.length; fIdx++) {
+      var vItem = validEmbedQueue[fIdx];
+      var mergedTracks = vItem.subtitles && vItem.subtitles.length ? vItem.subtitles : vItem.extractedTracks;
+      var extractedStream = null;
+      var healthy = false;
+      var healthNote = null;
+
+      if (vItem.embedError) {
+        healthy = false;
+        healthNote = 'Embed unreachable: ' + vItem.embedError;
+      } else if (vItem.embedStatus === 404 || vItem.embedStatus === 410 || vItem.embedStatus >= 500) {
+        healthy = false;
+        healthNote = 'Embed returned HTTP ' + vItem.embedStatus;
+      } else if (vItem.candidateStream && vItem.probeIdx !== undefined) {
+        var pResp = probeResps[vItem.probeIdx];
+        if (pResp && !pResp._error) {
+          var pCode = pResp.getResponseCode();
+          var pText = pResp.getContentText() || '';
+          if (pCode >= 200 && pCode < 300 && (pText.indexOf('#EXTM3U') !== -1 || /\.mp4(?:[?#].*)?$/i.test(vItem.candidateStream))) {
+            extractedStream = vItem.candidateStream;
+            healthy = true;
+          } else {
+            healthy = true;
+            healthNote = 'Stream CDN returned HTTP ' + pCode;
+          }
+        } else {
+          healthy = true;
+          healthNote = 'Stream probe failed: ' + (pResp && pResp._error ? pResp._error : 'network error');
+        }
+      } else {
+        healthy = vItem.embedStatus >= 200 && vItem.embedStatus < 400;
+        healthNote = vItem.embedStatus < 400 ? null : 'HTTP ' + vItem.embedStatus;
+      }
+
+      if (extractedStream) {
+        var extMode = /\.mp4(?:[?#].*)?$/i.test(extractedStream) ? 'mp4' : 'hls';
+        directCollected.push({
+          server_rank: vItem.rank,
+          server_label: 'Server ' + vItem.rank + (vItem.rank === 1 ? ' (Primary)' : ''),
+          provider_server_name: vItem.rawSrv.name,
+          audio_type: selectedAudio,
+          link_id: vItem.rawSrv.link_id,
+          playback_mode: extMode,
+          stream_url: extractedStream,
+          embed_url: vItem.rawUrl,
+          referer: vItem.parts.referer,
+          origin: vItem.parts.origin,
+          requires_proxy: true,
+          healthy: true,
+          health_note: null,
+          subtitles: mergedTracks,
+        });
+      } else {
+        directCollected.push({
+          server_rank: vItem.rank,
+          server_label: 'Server ' + vItem.rank + (vItem.rank === 1 ? ' (Primary)' : ''),
+          provider_server_name: vItem.rawSrv.name,
+          audio_type: selectedAudio,
+          link_id: vItem.rawSrv.link_id,
+          playback_mode: 'embed',
+          stream_url: null,
+          embed_url: vItem.rawUrl,
+          referer: vItem.parts.referer,
+          origin: vItem.parts.origin,
+          requires_proxy: false,
+          healthy: healthy,
+          health_note: healthNote,
+          subtitles: mergedTracks,
+        });
+      }
+    }
+
+    // Prefer healthy direct HLS/MP4 servers first, then healthy embeds, then unhealthy fallbacks
+    directCollected.sort(function (a, b) {
+      var ha = a.healthy ? 0 : 1;
+      var hb = b.healthy ? 0 : 1;
+      if (ha !== hb) return ha - hb;
+      var ma = (a.playback_mode === 'hls' || a.playback_mode === 'mp4') ? 0 : 1;
+      var mb = (b.playback_mode === 'hls' || b.playback_mode === 'mp4') ? 0 : 1;
+      if (ma !== mb) return ma - mb;
+      return a.server_rank - b.server_rank;
+    });
+
+    var finalServers = directCollected.slice(0, 3).map(function (srv, idx) {
+      var rank = idx + 1;
+      return Object.assign({}, srv, {
+        server_rank: rank,
+        server_label: 'Server ' + rank + (rank === 1 ? ' (Primary)' : ''),
+      });
+    });
+
+    if (!finalServers.length) {
+      throw new Error("No playable servers returned for '" + epBundle.title + "' Episode " + epNum + ' (' + selectedAudio.toUpperCase() + ').');
+    }
+
+    var resolved = {
+      success: true,
+      ok: true,
+      slug: epBundle.slug,
+      title: epBundle.title,
+      anime_id: epBundle.anime_id,
+      poster_url: epBundle.poster_url,
+      episode: epNum,
+      audio_type: selectedAudio,
+      available_audio_types: availableAudio,
+      total_episodes: epBundle.total_episodes,
+      episodes: epBundle.episodes,
+      servers: finalServers,
+      intro: intro,
+      outro: outro,
+      source_page_url: watchEpUrl,
+      cached: false,
+    };
+    watchCachePut_(cacheKey, resolved, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
+    return resolved;
+  } catch (err) {
+    return {
+      success: false,
+      ok: false,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
 }
