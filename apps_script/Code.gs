@@ -1,43 +1,1625 @@
 /**
- * lucifer_omniverse — Google Apps Script JSON + HTML Bridge
+ * @OnlyCurrentDoc
+ */
+/**
+ * ============================================================================
+ * ANIME TRACKER — HYBRID APPS SCRIPT BACKEND + PYTHON JSON BRIDGE
+ * ============================================================================
+ * Target Spreadsheet Tab: 'Anime Watchlist' (Header: Row 8, Records: Rows 9-77)
+ * User-editable Columns: A, C, D, E, H, I, J, K, L
+ * Protected Formula Columns: B (Cover MAP/IMAGE), F (Progress %), G (Sparkline)
+ * Franchise metadata: L (Writable, optional)
+ * Catalogue metadata: M:P (poster URL, synopsis, release year, source URL)
+ * F/G may be initialized by addAnime() / handleAdd_() only when provisioning a
+ * blank reserved row (59-77) or missing F/G from Row 9 templates.
  *
- * Preserves all Anime Watchlist spreadsheet rules:
- *   - Tab: "Anime Watchlist" (Header row 8, KPI row 5: A5, B5, D5, F5, H5, J5)
- *   - Record rows: 9-77 (9-58 primary, 59-77 reserved)
- *   - Writable columns: A, C, D, E, H, I, J, K, L and M:P
- *   - Protected formula columns (NEVER overwritten on writes/clears): B, F, G
- *   - New additions prioritize reserved rows 59-77, initialize blank F/G from F9/G9 first
- *   - Optimistic expectedName verification on update / delete / enrich
+ * Supports BOTH:
+ *   1. Direct browser HTML tracker via `doGet(e)` + `google.script.run.*`
+ *   2. Python FastAPI UI/UX via `doPost(e)` and `doGet(e)` (`?mode=json&action=...`)
+ * ============================================================================
  */
 
+// Global configuration constants
+const CONFIG = {
+  SHEET_NAME: 'Anime Watchlist',
+  HEADER_ROW: 8,
+  MIN_RECORD_ROW: 9,
+  MAX_RECORD_ROW: 77,
+  ACTIVE_END_ROW: 58,
+  RESERVED_START_ROW: 59,
+  INITIAL_BASELINE_COUNT: 50,
+  LOCK_TIMEOUT_MS: 15000,
+  VALID_STATUSES: ['Completed', 'Ongoing', 'Plan to Watch', 'On Hold', 'Dropped'],
+  COLUMNS: {
+    NAME: 1,         // Col A (Writable)
+    COVER: 2,        // Col B (PROTECTED - Array Formula spill)
+    STATUS: 3,       // Col C (Writable)
+    CURRENT_EP: 4,   // Col D (Writable)
+    TOTAL_EP: 5,     // Col E (Writable)
+    PROGRESS_PCT: 6, // Col F (PROTECTED - Progress Formula)
+    SPARKLINE: 7,    // Col G (PROTECTED - Sparkline Formula)
+    GENRE: 8,        // Col H (Writable)
+    PLATFORM: 9,     // Col I (Writable)
+    RATING: 10,      // Col J (Writable)
+    NOTES: 11,       // Col K (Writable)
+    FRANCHISE: 12,   // Col L (Writable, optional)
+    POSTER_URL: 13,  // Col M (Catalogue poster URL; never writes to protected B)
+    SYNOPSIS: 14,    // Col N (Catalogue synopsis)
+    RELEASE_YEAR: 15,// Col O (Catalogue release year)
+    SOURCE_URL: 16   // Col P (Catalogue source URL)
+  },
+  KPIS: {
+    TOTAL_SEASONS: 'A5',
+    COMPLETED_ANIME: 'B5',
+    EPISODES_WATCHED: 'D5',
+    HOURS_WATCHED: 'F5',
+    ACTIVE_SERIES: 'H5',
+    AVERAGE_RATING: 'J5'
+  }
+};
+
+// ============================================================================
+// 1. CONNECTION & SETUP
+// ============================================================================
+
+/**
+ * One-time setup check verifying the bound spreadsheet and 'Anime Watchlist' tab.
+ * Uses @OnlyCurrentDoc so no spreadsheet ID needs to be stored.
+ */
+function initializeTracker() {
+  try {
+    const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+    if (!activeSpreadsheet) {
+      throw new Error('No active spreadsheet context. Run this setup from the copied Anime Tracker spreadsheet.');
+    }
+
+    const sheet = activeSpreadsheet.getSheetByName(CONFIG.SHEET_NAME);
+    if (!sheet) {
+      throw new Error(`Target sheet '${CONFIG.SHEET_NAME}' was not found in this workbook.`);
+    }
+
+    return {
+      success: true,
+      message: `Tracker connected to the bound workbook and '${CONFIG.SHEET_NAME}' was found. No spreadsheet ID was stored.`
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: 'Initialization failed: ' + err.message
+    };
+  }
+}
+
+/**
+ * Resolves only the spreadsheet this bound script is attached to.
+ */
+function getSpreadsheet_() {
+  const activeSpreadsheet = SpreadsheetApp.getActiveSpreadsheet();
+  if (!activeSpreadsheet) {
+    throw new Error('No active spreadsheet context. This restricted backend must run from its bound spreadsheet.');
+  }
+  return activeSpreadsheet;
+}
+
+/**
+ * Internal resolver to fetch the target 'Anime Watchlist' sheet.
+ */
+function getTargetSheet_() {
+  const ss = getSpreadsheet_();
+  const sheet = ss.getSheetByName(CONFIG.SHEET_NAME);
+  if (!sheet) {
+    throw new Error(`Critical Error: Sheet '${CONFIG.SHEET_NAME}' not found.`);
+  }
+  return sheet;
+}
+
+// ============================================================================
+// 2. READ OPERATIONS (ORIGINAL HTML TRACKER COMPATIBLE)
+// ============================================================================
+
+/**
+ * Reads all populated anime entries from 'Anime Watchlist' across rows 9–77.
+ */
+function getTrackerData() {
+  try {
+    const sheet = getTargetSheet_();
+    const numRows = CONFIG.MAX_RECORD_ROW - CONFIG.MIN_RECORD_ROW + 1;
+
+    const dataRange = sheet.getRange(CONFIG.MIN_RECORD_ROW, 1, numRows, 16);
+    const values = dataRange.getValues();
+    const displayValues = dataRange.getDisplayValues();
+
+    const posterMap = extractPosterCatalog_(sheet);
+    const hasCatalogueMetadata = hasCatalogueMetadataColumns_(sheet);
+
+    const records = [];
+
+    for (let i = 0; i < values.length; i++) {
+      const rowNum = CONFIG.MIN_RECORD_ROW + i;
+      const rawName = values[i][CONFIG.COLUMNS.NAME - 1];
+
+      if (rawName !== null && rawName !== undefined && typeof rawName === 'string' && rawName.trim() !== '') {
+        const name = rawName.trim();
+        const currentEp = Number(values[i][CONFIG.COLUMNS.CURRENT_EP - 1]) || 0;
+        const totalEp = Number(values[i][CONFIG.COLUMNS.TOTAL_EP - 1]) || 0;
+        const remainingEp = Math.max(0, totalEp - currentEp);
+
+        const formulaPosterUrl = resolvePosterUrl_(name, posterMap);
+        const storedPosterUrl = hasCatalogueMetadata ? safeCatalogImageUrl_(values[i][CONFIG.COLUMNS.POSTER_URL - 1]) : '';
+        const posterUrl = storedPosterUrl || formulaPosterUrl;
+        const posterResolved = posterUrl !== null && posterUrl !== '';
+
+        records.push({
+          rowNumber: rowNum,
+          name: name,
+          coverUrl: posterUrl,
+          posterResolved: posterResolved,
+          status: values[i][CONFIG.COLUMNS.STATUS - 1] || 'Ongoing',
+          currentEpisode: currentEp,
+          totalEpisodes: totalEp,
+          remainingEpisodes: remainingEp,
+          progressPercent: displayValues[i][CONFIG.COLUMNS.PROGRESS_PCT - 1] || '0.0%',
+          genre: values[i][CONFIG.COLUMNS.GENRE - 1] || '',
+          platform: values[i][CONFIG.COLUMNS.PLATFORM - 1] || '',
+          rating: typeof values[i][CONFIG.COLUMNS.RATING - 1] === 'number' ? values[i][CONFIG.COLUMNS.RATING - 1] : 0,
+          notes: values[i][CONFIG.COLUMNS.NOTES - 1] || '',
+          franchise: values[i][CONFIG.COLUMNS.FRANCHISE - 1] || '',
+          synopsis: hasCatalogueMetadata ? String(values[i][CONFIG.COLUMNS.SYNOPSIS - 1] || '') : '',
+          releaseYear: hasCatalogueMetadata ? String(values[i][CONFIG.COLUMNS.RELEASE_YEAR - 1] || '') : '',
+          sourceUrl: hasCatalogueMetadata ? String(values[i][CONFIG.COLUMNS.SOURCE_URL - 1] || '') : ''
+        });
+      }
+    }
+
+    return {
+      success: true,
+      count: records.length,
+      data: records
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: 'Failed to retrieve tracker records: ' + err.message
+    };
+  }
+}
+
+/**
+ * Reads calculated KPI statistics directly from the formula summary block (Rows 4-6).
+ */
+function getDashboardStatistics() {
+  try {
+    const sheet = getTargetSheet_();
+
+    const rawStats = {
+      totalSeasons: sheet.getRange(CONFIG.KPIS.TOTAL_SEASONS).getValue(),
+      completedAnime: sheet.getRange(CONFIG.KPIS.COMPLETED_ANIME).getValue(),
+      episodesWatched: sheet.getRange(CONFIG.KPIS.EPISODES_WATCHED).getValue(),
+      hoursWatched: sheet.getRange(CONFIG.KPIS.HOURS_WATCHED).getValue(),
+      activeSeries: sheet.getRange(CONFIG.KPIS.ACTIVE_SERIES).getValue(),
+      averageRating: sheet.getRange(CONFIG.KPIS.AVERAGE_RATING).getValue()
+    };
+
+    const isStrictFiniteNumber = (val) => typeof val === 'number' && Number.isFinite(val) && !isNaN(val) && val >= 0;
+
+    const invalidKpis = [];
+    for (const [key, val] of Object.entries(rawStats)) {
+      if (!isStrictFiniteNumber(val)) {
+        invalidKpis.push(`${key} (received: ${JSON.stringify(val)})`);
+      }
+    }
+
+    if (invalidKpis.length > 0) {
+      throw new Error(`KPI validation failed: The following KPI cells did not return valid finite non-negative numbers: ${invalidKpis.join(', ')}`);
+    }
+
+    return {
+      success: true,
+      stats: {
+        totalSeasons: rawStats.totalSeasons,
+        completedAnime: rawStats.completedAnime,
+        episodesWatched: rawStats.episodesWatched,
+        hoursWatched: rawStats.hoursWatched,
+        activeSeries: rawStats.activeSeries,
+        averageRating: Number(rawStats.averageRating.toFixed(2))
+      }
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: 'Failed to read dashboard statistics: ' + err.message
+    };
+  }
+}
+
+/**
+ * Returns dashboard and library data in one google.script.run request.
+ */
+function getAppBootstrapData() {
+  const tracker = getTrackerData();
+  if (!tracker || !tracker.success) {
+    return { success: false, error: tracker && tracker.error ? tracker.error : 'Could not load tracker data.' };
+  }
+  const statsResult = getDashboardStatistics();
+  return {
+    success: true,
+    data: tracker.data || [],
+    count: Number(tracker.count || 0),
+    stats: statsResult && statsResult.success ? statsResult.stats : null,
+    statsError: statsResult && !statsResult.success ? statsResult.error : null
+  };
+}
+
+/**
+ * Retrieves a single anime season record by its row number.
+ */
+function getAnimeById(rowNumber, expectedName) {
+  try {
+    if (!expectedName || typeof expectedName !== 'string' || expectedName.trim() === '') {
+      throw new Error('Mandatory Verification Failed: expectedName must be provided to query an anime record.');
+    }
+
+    const row = validateRowRange_(rowNumber);
+    const sheet = getTargetSheet_();
+
+    const rowValues = sheet.getRange(row, 1, 1, 16).getValues()[0];
+    const displayValues = sheet.getRange(row, 1, 1, 16).getDisplayValues()[0];
+    const hasCatalogueMetadata = hasCatalogueMetadataColumns_(sheet);
+    const currentName = String(rowValues[CONFIG.COLUMNS.NAME - 1]).trim();
+
+    if (!currentName) {
+      throw new Error(`Row ${row} does not contain an anime record.`);
+    }
+
+    if (currentName.toLowerCase() !== String(expectedName).trim().toLowerCase()) {
+      throw new Error(`Concurrency mismatch: Row ${row} contains '${currentName}', expected '${expectedName}'.`);
+    }
+
+    const currentEp = Number(rowValues[CONFIG.COLUMNS.CURRENT_EP - 1]) || 0;
+    const totalEp = Number(rowValues[CONFIG.COLUMNS.TOTAL_EP - 1]) || 0;
+
+    const posterMap = extractPosterCatalog_(sheet);
+    const formulaPosterUrl = resolvePosterUrl_(currentName, posterMap);
+    const storedPosterUrl = hasCatalogueMetadata ? safeCatalogImageUrl_(rowValues[CONFIG.COLUMNS.POSTER_URL - 1]) : '';
+    const posterUrl = storedPosterUrl || formulaPosterUrl;
+    const posterResolved = posterUrl !== null && posterUrl !== '';
+
+    return {
+      success: true,
+      data: {
+        rowNumber: row,
+        name: currentName,
+        coverUrl: posterUrl,
+        posterResolved: posterResolved,
+        status: rowValues[CONFIG.COLUMNS.STATUS - 1] || 'Ongoing',
+        currentEpisode: currentEp,
+        totalEpisodes: totalEp,
+        remainingEpisodes: Math.max(0, totalEp - currentEp),
+        progressPercent: displayValues[CONFIG.COLUMNS.PROGRESS_PCT - 1] || '0.0%',
+        genre: rowValues[CONFIG.COLUMNS.GENRE - 1] || '',
+        platform: rowValues[CONFIG.COLUMNS.PLATFORM - 1] || '',
+        rating: typeof rowValues[CONFIG.COLUMNS.RATING - 1] === 'number' ? rowValues[CONFIG.COLUMNS.RATING - 1] : 0,
+        notes: rowValues[CONFIG.COLUMNS.NOTES - 1] || '',
+        franchise: rowValues[CONFIG.COLUMNS.FRANCHISE - 1] || '',
+        synopsis: hasCatalogueMetadata ? String(rowValues[CONFIG.COLUMNS.SYNOPSIS - 1] || '') : '',
+        releaseYear: hasCatalogueMetadata ? String(rowValues[CONFIG.COLUMNS.RELEASE_YEAR - 1] || '') : '',
+        sourceUrl: hasCatalogueMetadata ? String(rowValues[CONFIG.COLUMNS.SOURCE_URL - 1] || '') : ''
+      }
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err.message
+    };
+  }
+}
+
+// ============================================================================
+// 3. WRITE OPERATIONS (ORIGINAL HTML TRACKER COMPATIBLE)
+// ============================================================================
+
+/**
+ * Updates an existing anime record with concurrency protection.
+ * Writes ONLY individual changed cells in columns A, C, D, E, H, I, J, K, L, M:P.
+ */
+function updateAnime(payload) {
+  const lock = LockService.getScriptLock();
+  let lockAcquired = false;
+
+  try {
+    lockAcquired = lock.tryLock(CONFIG.LOCK_TIMEOUT_MS);
+    if (!lockAcquired) {
+      throw new Error('Server is currently busy with another operation. Please retry in a few seconds.');
+    }
+
+    if (!payload || typeof payload !== 'object') {
+      throw new Error('Invalid payload received.');
+    }
+
+    const row = validateRowRange_(payload.rowNumber);
+    const expectedName = String(payload.expectedName || '').trim();
+    if (!expectedName) {
+      throw new Error('Mandatory Verification Failed: expectedName is required.');
+    }
+
+    const sheet = getTargetSheet_();
+    const currentRowValues = sheet.getRange(row, 1, 1, 16).getValues()[0];
+    const actualName = String(currentRowValues[CONFIG.COLUMNS.NAME - 1]).trim();
+
+    if (actualName.toLowerCase() !== expectedName.toLowerCase()) {
+      throw new Error(`Verification failed. Row ${row} currently holds '${actualName}', but requested update was for '${expectedName}'.`);
+    }
+
+    if (payload.name !== undefined) {
+      const candidateName = String(payload.name).trim();
+      if (!candidateName) {
+        throw new Error('Anime Name cannot be empty.');
+      }
+      if (candidateName.toLowerCase() !== actualName.toLowerCase()) {
+        const existingNames = getPopulatedAnimeNames_(sheet);
+        const isDuplicate = existingNames.some(item => item.row !== row && item.name.toLowerCase() === candidateName.toLowerCase());
+        if (isDuplicate) {
+          throw new Error(`Duplicate Title Rejected: An anime titled '${candidateName}' already exists.`);
+        }
+      }
+    }
+
+    const existingCurrentEp = Number(currentRowValues[CONFIG.COLUMNS.CURRENT_EP - 1]) || 0;
+    const existingTotalEp = Number(currentRowValues[CONFIG.COLUMNS.TOTAL_EP - 1]) || 0;
+    const existingStatus = String(currentRowValues[CONFIG.COLUMNS.STATUS - 1] || 'Ongoing').trim();
+
+    const validatedData = validateInputFields_(payload, false, existingCurrentEp, existingTotalEp, existingStatus);
+    const catalogueFields = validateCatalogueMetadata_(payload, false);
+    if (Object.keys(catalogueFields).length) ensureCatalogueMetadataColumns_(sheet);
+
+    const changesMade = [];
+
+    if (validatedData.name !== undefined && validatedData.name !== actualName) {
+      sheet.getRange(row, CONFIG.COLUMNS.NAME).setValue(validatedData.name);
+      changesMade.push('name');
+    }
+
+    if (validatedData.status !== undefined && validatedData.status !== currentRowValues[CONFIG.COLUMNS.STATUS - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.STATUS).setValue(validatedData.status);
+      changesMade.push('status');
+    }
+
+    if (validatedData.currentEpisode !== undefined && validatedData.currentEpisode !== currentRowValues[CONFIG.COLUMNS.CURRENT_EP - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.CURRENT_EP).setValue(validatedData.currentEpisode);
+      changesMade.push('currentEpisode');
+    }
+
+    if (validatedData.totalEpisodes !== undefined && validatedData.totalEpisodes !== currentRowValues[CONFIG.COLUMNS.TOTAL_EP - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.TOTAL_EP).setValue(validatedData.totalEpisodes);
+      changesMade.push('totalEpisodes');
+    }
+
+    if (validatedData.genre !== undefined && validatedData.genre !== currentRowValues[CONFIG.COLUMNS.GENRE - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.GENRE).setValue(validatedData.genre);
+      changesMade.push('genre');
+    }
+
+    if (validatedData.platform !== undefined && validatedData.platform !== currentRowValues[CONFIG.COLUMNS.PLATFORM - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.PLATFORM).setValue(validatedData.platform);
+      changesMade.push('platform');
+    }
+
+    if (validatedData.rating !== undefined && validatedData.rating !== currentRowValues[CONFIG.COLUMNS.RATING - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.RATING).setValue(validatedData.rating);
+      changesMade.push('rating');
+    }
+
+    if (validatedData.notes !== undefined && validatedData.notes !== currentRowValues[CONFIG.COLUMNS.NOTES - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.NOTES).setValue(validatedData.notes);
+      changesMade.push('notes');
+    }
+
+    if (validatedData.franchise !== undefined && validatedData.franchise !== currentRowValues[CONFIG.COLUMNS.FRANCHISE - 1]) {
+      sheet.getRange(row, CONFIG.COLUMNS.FRANCHISE).setValue(validatedData.franchise);
+      changesMade.push('franchise');
+    }
+
+    const metadataColumnByKey = {
+      posterUrl: CONFIG.COLUMNS.POSTER_URL,
+      synopsis: CONFIG.COLUMNS.SYNOPSIS,
+      releaseYear: CONFIG.COLUMNS.RELEASE_YEAR,
+      sourceUrl: CONFIG.COLUMNS.SOURCE_URL
+    };
+    Object.keys(catalogueFields).forEach(key => {
+      const col = metadataColumnByKey[key];
+      const value = catalogueFields[key];
+      if (String(value) !== String(currentRowValues[col - 1] ?? '')) {
+        sheet.getRange(row, col).setValue(value);
+        changesMade.push(key);
+      }
+    });
+
+    SpreadsheetApp.flush();
+
+    return {
+      success: true,
+      message: `Record on row ${row} updated successfully.`,
+      updatedFields: changesMade
+    };
+
+  } catch (err) {
+    return {
+      success: false,
+      error: 'Update failed: ' + err.message
+    };
+  } finally {
+    if (lockAcquired) {
+      lock.releaseLock();
+    }
+  }
+}
+
+/**
+ * Adds a new anime entry to the sheet, prioritizing reserved rows 59–77.
+ */
+function addAnime(payload) {
+  const lock = LockService.getScriptLock();
+  let lockAcquired = false;
+
+  try {
+    lockAcquired = lock.tryLock(CONFIG.LOCK_TIMEOUT_MS);
+    if (!lockAcquired) {
+      throw new Error('Server is currently busy with another operation. Please retry in a few seconds.');
+    }
+
+    const validatedData = validateInputFields_(payload, true, null, null, null);
+    const sheet = getTargetSheet_();
+    ensureCatalogueMetadataColumns_(sheet);
+    const catalogueFields = validateCatalogueMetadata_(payload, true);
+
+    const existingRecords = getPopulatedAnimeNames_(sheet);
+    const candidateLower = validatedData.name.toLowerCase();
+    const isDuplicate = existingRecords.some(r => r.name.toLowerCase() === candidateLower);
+    if (isDuplicate) {
+      throw new Error(`Duplicate Title Rejected: An anime titled '${validatedData.name}' already exists in row ${existingRecords.find(r => r.name.toLowerCase() === candidateLower).row}.`);
+    }
+
+    const colARange = sheet.getRange(CONFIG.MIN_RECORD_ROW, CONFIG.COLUMNS.NAME, CONFIG.MAX_RECORD_ROW - CONFIG.MIN_RECORD_ROW + 1, 1);
+    const colAValues = colARange.getValues();
+
+    let targetRow = null;
+
+    for (let r = CONFIG.RESERVED_START_ROW; r <= CONFIG.MAX_RECORD_ROW; r++) {
+      const idx = r - CONFIG.MIN_RECORD_ROW;
+      const cellVal = String(colAValues[idx][0]).trim();
+      if (!cellVal) {
+        targetRow = r;
+        break;
+      }
+    }
+
+    if (!targetRow) {
+      for (let r = CONFIG.MIN_RECORD_ROW; r < CONFIG.RESERVED_START_ROW; r++) {
+        const idx = r - CONFIG.MIN_RECORD_ROW;
+        const cellVal = String(colAValues[idx][0]).trim();
+        if (!cellVal) {
+          targetRow = r;
+          break;
+        }
+      }
+    }
+
+    if (!targetRow) {
+      return {
+        success: false,
+        error: 'Capacity Reached: All rows 9–77 are populated. In Stage 1, automatic row expansion beyond row 77 is disabled to preserve spreadsheet structure.'
+      };
+    }
+
+    const targetFCell = sheet.getRange(targetRow, CONFIG.COLUMNS.PROGRESS_PCT);
+    const targetGCell = sheet.getRange(targetRow, CONFIG.COLUMNS.SPARKLINE);
+    let targetFFormula = targetFCell.getFormula();
+    let targetGFormula = targetGCell.getFormula();
+
+    const targetHasValidFormulas =
+      isProgressFormula_(targetFFormula, targetRow) && isSparklineFormula_(targetGFormula);
+
+    let initializeReservedFormulas = false;
+    if (!targetHasValidFormulas) {
+      const fIsTrulyBlank = !targetFFormula && (targetFCell.getValue() === '' || targetFCell.getValue() === null);
+      const gIsTrulyBlank = !targetGFormula && (targetGCell.getValue() === '' || targetGCell.getValue() === null);
+
+      if (targetRow >= CONFIG.RESERVED_START_ROW && fIsTrulyBlank && gIsTrulyBlank) {
+        const templateFCell = sheet.getRange(CONFIG.MIN_RECORD_ROW, CONFIG.COLUMNS.PROGRESS_PCT);
+        const templateGCell = sheet.getRange(CONFIG.MIN_RECORD_ROW, CONFIG.COLUMNS.SPARKLINE);
+        const templateFFormula = templateFCell.getFormula();
+        const templateGFormula = templateGCell.getFormula();
+
+        if (!isProgressFormula_(templateFFormula, CONFIG.MIN_RECORD_ROW) || !isSparklineFormula_(templateGFormula)) {
+          throw new Error('Formula Protection Error: The existing row-9 F/G formula templates are not valid. Reserved-row provisioning was aborted.');
+        }
+
+        const templateFFormulaR1C1 = templateFCell.getFormulaR1C1();
+        const templateGFormulaR1C1 = templateGCell.getFormulaR1C1();
+        if (!templateFFormulaR1C1 || !templateGFormulaR1C1) {
+          throw new Error('Formula Protection Error: Could not safely read the row-9 F/G formula templates.');
+        }
+
+        sheet.getRange(targetRow, CONFIG.COLUMNS.PROGRESS_PCT, 1, 2)
+          .setFormulasR1C1([[templateFFormulaR1C1, templateGFormulaR1C1]]);
+
+        targetFFormula = targetFCell.getFormula();
+        targetGFormula = targetGCell.getFormula();
+        initializeReservedFormulas =
+          isProgressFormula_(targetFFormula, targetRow) && isSparklineFormula_(targetGFormula);
+
+        if (!initializeReservedFormulas) {
+          throw new Error(`Formula Protection Error: Could not initialize valid F/G formulas in reserved row ${targetRow}. No anime data was written.`);
+        }
+      } else {
+        throw new Error(`Formula Protection Error: Target row ${targetRow} has missing, partial, or unexpected content in protected F/G cells. Operation aborted without overwriting them.`);
+      }
+    }
+
+    sheet.getRange(targetRow, CONFIG.COLUMNS.NAME).setValue(validatedData.name);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.STATUS).setValue(validatedData.status);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.CURRENT_EP).setValue(validatedData.currentEpisode);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.TOTAL_EP).setValue(validatedData.totalEpisodes);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.GENRE).setValue(validatedData.genre);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.PLATFORM).setValue(validatedData.platform);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.RATING).setValue(validatedData.rating);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.NOTES).setValue(validatedData.notes);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.FRANCHISE).setValue(validatedData.franchise);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.POSTER_URL).setValue(catalogueFields.posterUrl || '');
+    sheet.getRange(targetRow, CONFIG.COLUMNS.SYNOPSIS).setValue(catalogueFields.synopsis || '');
+    sheet.getRange(targetRow, CONFIG.COLUMNS.RELEASE_YEAR).setValue(catalogueFields.releaseYear || '');
+    sheet.getRange(targetRow, CONFIG.COLUMNS.SOURCE_URL).setValue(catalogueFields.sourceUrl || '');
+
+    SpreadsheetApp.flush();
+
+    return {
+      success: true,
+      message: `Anime '${validatedData.name}' created at row ${targetRow}.`,
+      rowNumber: targetRow
+    };
+
+  } catch (err) {
+    return {
+      success: false,
+      error: 'Add failed: ' + err.message
+    };
+  } finally {
+    if (lockAcquired) {
+      lock.releaseLock();
+    }
+  }
+}
+
+/**
+ * Deletes an anime record without deleting the sheet row or formula columns.
+ * Clears ONLY columns A, C, D, E, H, I, J, K, L, M:P. Leaves B, F, and G intact.
+ */
+function deleteAnime(payload) {
+  const lock = LockService.getScriptLock();
+  let lockAcquired = false;
+
+  try {
+    lockAcquired = lock.tryLock(CONFIG.LOCK_TIMEOUT_MS);
+    if (!lockAcquired) {
+      throw new Error('Server is currently busy with another operation. Please retry in a few seconds.');
+    }
+
+    if (!payload || !payload.confirmed) {
+      throw new Error('Explicit confirmation (confirmed: true) is required to delete a record.');
+    }
+
+    const row = validateRowRange_(payload.rowNumber);
+    const expectedName = String(payload.expectedName || '').trim();
+    if (!expectedName) {
+      throw new Error('Mandatory Verification Failed: expectedName is required to confirm deletion.');
+    }
+
+    const sheet = getTargetSheet_();
+    const actualName = String(sheet.getRange(row, CONFIG.COLUMNS.NAME).getValue()).trim();
+
+    if (actualName.toLowerCase() !== expectedName.toLowerCase()) {
+      throw new Error(`Verification mismatch: Row ${row} contains '${actualName}', but deletion was requested for '${expectedName}'.`);
+    }
+
+    sheet.getRange(row, CONFIG.COLUMNS.NAME).clearContent();
+    sheet.getRange(row, CONFIG.COLUMNS.STATUS, 1, 3).clearContent();
+    sheet.getRange(row, CONFIG.COLUMNS.GENRE, 1, 4).clearContent();
+    sheet.getRange(row, CONFIG.COLUMNS.FRANCHISE).clearContent();
+    if (hasCatalogueMetadataColumns_(sheet)) {
+      sheet.getRange(row, CONFIG.COLUMNS.POSTER_URL, 1, 4).clearContent();
+    }
+
+    SpreadsheetApp.flush();
+
+    return {
+      success: true,
+      message: `Record '${expectedName}' on row ${row} cleared successfully. Formula columns were preserved.`
+    };
+
+  } catch (err) {
+    return {
+      success: false,
+      error: 'Delete failed: ' + err.message
+    };
+  } finally {
+    if (lockAcquired) {
+      lock.releaseLock();
+    }
+  }
+}
+
+// ============================================================================
+// 4. DIAGNOSTICS & VERIFICATION (LIFECYCLE COMPATIBLE)
+// ============================================================================
+
+function runBackendDiagnostics() {
+  const diagnostic = {
+    timestamp: new Date().toISOString(),
+    checks: {},
+    failures: [],
+    warnings: [],
+    status: 'FAILED'
+  };
+
+  try {
+    diagnostic.checks.boundSpreadsheetContext = true;
+
+    let sheet;
+    try {
+      sheet = getTargetSheet_();
+      diagnostic.checks.sheetAccessible = true;
+    } catch (e) {
+      diagnostic.failures.push('Check 2 Failed: Cannot access target sheet: ' + e.message);
+      diagnostic.checks.sheetAccessible = false;
+      diagnostic.status = 'FAILED';
+      return { success: false, diagnostic: diagnostic };
+    }
+
+    const totalCapacity = CONFIG.MAX_RECORD_ROW - CONFIG.MIN_RECORD_ROW + 1;
+    const colAValues = sheet.getRange(CONFIG.MIN_RECORD_ROW, CONFIG.COLUMNS.NAME, totalCapacity, 1).getValues();
+
+    let totalActiveRecords = 0;
+    let initialBlockRecords = 0;
+    let reservedBlockRecords = 0;
+
+    for (let i = 0; i < totalCapacity; i++) {
+      const rowNum = CONFIG.MIN_RECORD_ROW + i;
+      const val = String(colAValues[i][0] || '').trim();
+
+      if (val !== '') {
+        totalActiveRecords++;
+        if (rowNum <= CONFIG.ACTIVE_END_ROW) {
+          initialBlockRecords++;
+        } else {
+          reservedBlockRecords++;
+        }
+      }
+    }
+
+    const availableSlots = totalCapacity - totalActiveRecords;
+
+    diagnostic.checks.capacity = {
+      totalAllocatedRows: totalCapacity,
+      totalActiveRecords: totalActiveRecords,
+      initialBlockActiveRecords: initialBlockRecords,
+      reservedBlockActiveRecords: reservedBlockRecords,
+      availableSlotsRemaining: availableSlots,
+      initialBaseline: CONFIG.INITIAL_BASELINE_COUNT
+    };
+
+    if (availableSlots === 0) {
+      diagnostic.warnings.push('Capacity Notice: All 69 record slots (rows 9–77) are occupied. Further additions will require row expansion.');
+    }
+
+    const statsResult = getDashboardStatistics();
+    if (!statsResult.success) {
+      diagnostic.failures.push('Check 4 Failed: Could not read dashboard statistics: ' + statsResult.error);
+      diagnostic.checks.kpiCellsValid = false;
+    } else {
+      diagnostic.checks.kpiCellsValid = true;
+      diagnostic.checks.kpiValues = statsResult.stats;
+
+      if (statsResult.stats.totalSeasons !== totalActiveRecords) {
+        diagnostic.warnings.push(`Reconciliation Notice: Total active records (${totalActiveRecords}) does not match Total Seasons KPI (${statsResult.stats.totalSeasons}).`);
+      }
+    }
+
+    const b9FormulaUpper = sheet.getRange('B9').getFormula().toUpperCase();
+    const b9Valid = b9FormulaUpper.includes('MAP') && b9FormulaUpper.includes('IMAGE');
+    diagnostic.checks.b9MasterMapImageFormula = b9Valid;
+    if (!b9Valid) {
+      diagnostic.failures.push("Check 5 Failed: Cell B9 does not contain both 'MAP' and 'IMAGE' formulas.");
+    }
+
+    const allFormulas = sheet.getRange(CONFIG.MIN_RECORD_ROW, CONFIG.COLUMNS.PROGRESS_PCT, totalCapacity, 2).getFormulas();
+    const allFGValues = sheet.getRange(CONFIG.MIN_RECORD_ROW, CONFIG.COLUMNS.PROGRESS_PCT, totalCapacity, 2).getValues();
+
+    let rowsWithValidFProgressFormula = 0;
+    let rowsWithValidGSparklineFormula = 0;
+    let missingOrCorruptFCount = 0;
+    let missingOrCorruptGCount = 0;
+    let intentionallyBlankReservedRows = 0;
+
+    for (let i = 0; i < totalCapacity; i++) {
+      const rowNum = CONFIG.MIN_RECORD_ROW + i;
+      const fFormula = allFormulas[i][0];
+      const gFormula = allFormulas[i][1];
+      const fValue = allFGValues[i][0];
+      const gValue = allFGValues[i][1];
+      const isReserved = rowNum >= CONFIG.RESERVED_START_ROW;
+      const hasRecord = String(colAValues[i][0] || '').trim() !== '';
+
+      const fValid = isProgressFormula_(fFormula, rowNum);
+      const gValid = isSparklineFormula_(gFormula);
+      const bothFormulaCellsBlank = !fFormula && !gFormula &&
+        (fValue === '' || fValue === null) && (gValue === '' || gValue === null);
+
+      if (isReserved && !hasRecord && bothFormulaCellsBlank) {
+        intentionallyBlankReservedRows++;
+        continue;
+      }
+
+      if (fValid) rowsWithValidFProgressFormula++;
+      else missingOrCorruptFCount++;
+
+      if (gValid) rowsWithValidGSparklineFormula++;
+      else missingOrCorruptGCount++;
+    }
+
+    diagnostic.checks.formulaIntegrity = {
+      totalRowsAudited: totalCapacity,
+      baselineRowsRequired: CONFIG.ACTIVE_END_ROW - CONFIG.MIN_RECORD_ROW + 1,
+      rowsWithValidFProgressFormula: rowsWithValidFProgressFormula,
+      rowsWithValidGSparklineFormula: rowsWithValidGSparklineFormula,
+      intentionallyBlankReservedRows: intentionallyBlankReservedRows,
+      corruptFCount: missingOrCorruptFCount,
+      corruptGCount: missingOrCorruptGCount
+    };
+
+    if (missingOrCorruptFCount > 0) {
+      diagnostic.failures.push(`Check 6 Failed: ${missingOrCorruptFCount} row(s) require a valid progress formula in Column F. Rows 9–58 always require it; populated or previously provisioned reserved rows also require it.`);
+    }
+    if (missingOrCorruptGCount > 0) {
+      diagnostic.failures.push(`Check 7 Failed: ${missingOrCorruptGCount} row(s) require a valid SPARKLINE formula in Column G. Rows 9–58 always require it; populated or previously provisioned reserved rows also require it.`);
+    }
+
+    diagnostic.status = diagnostic.failures.length === 0 ? 'HEALTHY_PASS' : 'FAILED';
+    Logger.log(JSON.stringify(diagnostic, null, 2));
+
+    return {
+      success: diagnostic.status === 'HEALTHY_PASS',
+      diagnostic: diagnostic
+    };
+
+  } catch (err) {
+    diagnostic.status = 'FAILED';
+    diagnostic.failures.push('Unexpected Diagnostic Error: ' + err.message);
+    Logger.log('Diagnostic Exception: ' + err.message);
+    return {
+      success: false,
+      diagnostic: diagnostic
+    };
+  }
+}
+
+// ============================================================================
+// 5. INTERNAL HELPER FUNCTIONS
+// ============================================================================
+
+function validateRowRange_(row) {
+  const rowNum = Number(row);
+
+  if (isNaN(rowNum) || !Number.isInteger(rowNum) || rowNum < CONFIG.MIN_RECORD_ROW || rowNum > CONFIG.MAX_RECORD_ROW) {
+    throw new Error(`Row ${row} is out of permitted bounds (${CONFIG.MIN_RECORD_ROW}–${CONFIG.MAX_RECORD_ROW}). Overwriting headers or metadata is strictly forbidden.`);
+  }
+  return rowNum;
+}
+
+function isProgressFormula_(formula, row) {
+  if (!formula || typeof formula !== 'string' || !Number.isInteger(Number(row))) return false;
+  const rowNum = Number(row);
+  const pattern = new RegExp(`(?<![A-Z0-9_])\\$?D\\$?${rowNum}\\s*\\/\\s*\\$?E\\$?${rowNum}(?![A-Z0-9_])`, 'i');
+  return pattern.test(formula);
+}
+
+function isSparklineFormula_(formula) {
+  if (!formula || typeof formula !== 'string') return false;
+  return formula.toUpperCase().includes('SPARKLINE');
+}
+
+function getPopulatedAnimeNames_(sheet) {
+  const numRows = CONFIG.MAX_RECORD_ROW - CONFIG.MIN_RECORD_ROW + 1;
+  const values = sheet.getRange(CONFIG.MIN_RECORD_ROW, CONFIG.COLUMNS.NAME, numRows, 1).getValues();
+  const list = [];
+
+  for (let i = 0; i < values.length; i++) {
+    const val = String(values[i][0]).trim();
+    if (val !== '') {
+      list.push({
+        row: CONFIG.MIN_RECORD_ROW + i,
+        name: val
+      });
+    }
+  }
+  return list;
+}
+
+function validateInputFields_(data, isNewRecord, fallbackCurrentEp, fallbackTotalEp, fallbackStatus) {
+  if (!data || typeof data !== 'object') {
+    throw new Error('Missing request data.');
+  }
+
+  const validated = {};
+
+  if (isNewRecord || data.name !== undefined) {
+    const name = String(data.name || '').trim();
+    if (!name) throw new Error('Anime Name cannot be empty.');
+    validated.name = name;
+  }
+
+  let effectiveStatus = fallbackStatus || 'Ongoing';
+  if (isNewRecord || data.status !== undefined) {
+    const status = String(data.status || 'Ongoing').trim();
+    if (!CONFIG.VALID_STATUSES.includes(status)) {
+      throw new Error(`Invalid status '${status}'. Allowed values: ${CONFIG.VALID_STATUSES.join(', ')}.`);
+    }
+    validated.status = status;
+    effectiveStatus = status;
+  }
+
+  let cur = data.currentEpisode !== undefined ? Number(data.currentEpisode) : fallbackCurrentEp;
+  let tot = data.totalEpisodes !== undefined ? Number(data.totalEpisodes) : fallbackTotalEp;
+
+  if (isNewRecord) {
+    if (data.currentEpisode === undefined) cur = 0;
+    if (data.totalEpisodes === undefined) tot = 1;
+  }
+
+  if (data.currentEpisode !== undefined || isNewRecord) {
+    if (isNaN(cur) || cur < 0 || !Number.isInteger(cur)) {
+      throw new Error(`Invalid Episode Value: Episode Watching Now (${cur}) must be a non-negative integer.`);
+    }
+    validated.currentEpisode = cur;
+  }
+
+  if (data.totalEpisodes !== undefined || data.status !== undefined || isNewRecord) {
+    const allowUnknownTotal = String(effectiveStatus).trim() === 'Plan to Watch';
+    const minimumTotal = allowUnknownTotal ? 0 : 1;
+    if (tot !== null && tot !== undefined && (isNaN(tot) || tot < minimumTotal || !Number.isInteger(tot))) {
+      throw new Error(`Invalid Episode Value: Total Episodes (${tot}) must be an integer >= ${minimumTotal}. Use 0 only for Plan to Watch when the count is unknown.`);
+    }
+    if (data.totalEpisodes !== undefined || isNewRecord) {
+      validated.totalEpisodes = tot;
+    }
+  }
+
+  if (cur !== null && tot !== null && cur !== undefined && tot !== undefined) {
+    if (tot > 0 && cur > tot) {
+      throw new Error(`Episode Validation Failed: Current episode (${cur}) cannot exceed total episodes in season (${tot}). Constraint: 0 <= currentEpisode <= totalEpisodes.`);
+    }
+    if (tot === 0 && cur > 0) {
+      throw new Error(`Episode Validation Failed: Current episode (${cur}) cannot exceed total episodes in season (${tot}). Constraint: 0 <= currentEpisode <= totalEpisodes.`);
+    }
+  }
+
+  if (isNewRecord || data.genre !== undefined) {
+    validated.genre = String(data.genre || 'Action / Shonen').trim();
+  }
+
+  if (isNewRecord || data.platform !== undefined) {
+    validated.platform = String(data.platform || 'Crunchyroll').trim();
+  }
+
+  if (isNewRecord || data.rating !== undefined) {
+    const rate = data.rating === undefined ? 0 : Number(data.rating);
+    if (isNaN(rate) || rate < 0 || rate > 10) {
+      throw new Error('Rating must be a numeric score between 0.0 and 10.0.');
+    }
+    validated.rating = Number(rate.toFixed(1));
+  }
+
+  if (isNewRecord || data.notes !== undefined) {
+    validated.notes = String(data.notes || '').trim();
+  }
+
+  if (isNewRecord || data.franchise !== undefined) {
+    validated.franchise = String(data.franchise || '').trim();
+  }
+
+  return validated;
+}
+
+const CATALOGUE_METADATA_HEADERS = [
+  'Catalogue Poster URL',
+  'Catalogue Synopsis',
+  'Catalogue Release Year',
+  'Catalogue Source URL'
+];
+
+function hasCatalogueMetadataColumns_(sheet) {
+  const headers = sheet.getRange(CONFIG.HEADER_ROW, CONFIG.COLUMNS.POSTER_URL, 1, 4).getDisplayValues()[0]
+    .map(value => String(value || '').trim());
+  return CATALOGUE_METADATA_HEADERS.every((expected, index) => headers[index] === expected);
+}
+
+function ensureCatalogueMetadataColumns_(sheet) {
+  const range = sheet.getRange(CONFIG.HEADER_ROW, CONFIG.COLUMNS.POSTER_URL, 1, 4);
+  const headers = range.getDisplayValues()[0].map(value => String(value || '').trim());
+  const conflicts = headers.map((value, index) => value && value !== CATALOGUE_METADATA_HEADERS[index]
+    ? 'Column ' + String.fromCharCode(77 + index) + ' already has header "' + value + '"'
+    : '').filter(Boolean);
+  if (conflicts.length) {
+    throw new Error('Cannot add catalogue metadata without overwriting existing columns: ' + conflicts.join('; ') +
+      '. Keep your existing columns and place these four app metadata headers in unused columns, or tell me the current headers so I can map them safely.');
+  }
+  CATALOGUE_METADATA_HEADERS.forEach((header, index) => {
+    if (!headers[index]) sheet.getRange(CONFIG.HEADER_ROW, CONFIG.COLUMNS.POSTER_URL + index).setValue(header);
+  });
+}
+
+function validateCatalogueMetadata_(payload, isNewRecord) {
+  const result = {};
+  const has = key => Object.prototype.hasOwnProperty.call(payload, key);
+  if (isNewRecord || has('posterUrl')) {
+    const value = String(payload.posterUrl || '').trim();
+    if (value && !/^https:\/\//i.test(value)) throw new Error('Catalogue poster URL must use HTTPS.');
+    result.posterUrl = value;
+  }
+  if (isNewRecord || has('synopsis')) {
+    const value = String(payload.synopsis || '').trim();
+    if (value.length > 4000) throw new Error('Catalogue synopsis cannot exceed 4,000 characters.');
+    result.synopsis = value;
+  }
+  if (isNewRecord || has('releaseYear')) {
+    const value = String(payload.releaseYear || '').trim();
+    if (value && !/^\d{4}$/.test(value)) throw new Error('Catalogue release year must be a four-digit year.');
+    result.releaseYear = value;
+  }
+  if (isNewRecord || has('sourceUrl')) {
+    const value = String(payload.sourceUrl || '').trim();
+    if (value && !/^https:\/\//i.test(value)) throw new Error('Catalogue source URL must use HTTPS.');
+    if (value.length > 1000) throw new Error('Catalogue source URL is too long.');
+    result.sourceUrl = value;
+  }
+  return result;
+}
+
+function extractPosterCatalog_(sheet) {
+  const map = Object.create(null);
+  try {
+    const formula = sheet.getRange('B9').getFormula();
+    if (!formula) return map;
+
+    const regex = /REGEXMATCH\s*\(\s*a\s*,\s*"([^"]+)"\s*\)\s*,\s*"(https?:\/\/[^"\s]+)"/gi;
+    let match;
+    while ((match = regex.exec(formula)) !== null) {
+      const pattern = match[1].trim();
+      const posterUrl = match[2].trim();
+      if (pattern && /^https?:\/\//i.test(posterUrl)) {
+        map[pattern] = posterUrl;
+      }
+    }
+  } catch (e) {
+    // Fail safe
+  }
+  return map;
+}
+
+function resolvePosterUrl_(animeName, posterMap) {
+  if (typeof animeName !== 'string' || !animeName.trim() || !posterMap) return null;
+
+  for (const pattern of Object.keys(posterMap)) {
+    const posterUrl = posterMap[pattern];
+    if (typeof posterUrl !== 'string' || !/^https?:\/\//i.test(posterUrl)) continue;
+
+    try {
+      const matcher = new RegExp(pattern, 'i');
+      if (matcher.test(animeName)) return posterUrl;
+    } catch (e) {
+      // Ignore malformed pattern
+    }
+  }
+  return null;
+}
+
+function runReadTests() {
+  const tracker = getTrackerData();
+  const dashboard = getDashboardStatistics();
+
+  Logger.log('===== TRACKER READ TEST =====');
+  Logger.log(JSON.stringify({
+    success: tracker.success,
+    count: tracker.count,
+    sampleRecords: tracker.data
+      ? tracker.data.slice(0, 3).map(a => ({
+          name: a.name,
+          row: a.rowNumber,
+          status: a.status,
+          currentEpisode: a.currentEpisode,
+          totalEpisodes: a.totalEpisodes
+        }))
+      : null,
+    error: tracker.error || null
+  }, null, 2));
+
+  Logger.log('===== DASHBOARD READ TEST =====');
+  Logger.log(JSON.stringify(dashboard, null, 2));
+}
+
+function runSafeUpdateRoundTripTest() {
+  const row = 9;
+  const expectedName = 'Dr. Stone Season 1';
+  const before = getAnimeById(row, expectedName);
+
+  if (!before.success) {
+    throw new Error('Could not read test record: ' + before.error);
+  }
+
+  const originalNotes = before.data.notes;
+  const temporaryNotes = originalNotes + ' [TEMP TEST]';
+
+  let updateSucceeded = false;
+
+  try {
+    const update = updateAnime({
+      rowNumber: row,
+      expectedName: expectedName,
+      notes: temporaryNotes
+    });
+
+    if (!update.success) {
+      throw new Error(update.error);
+    }
+
+    updateSucceeded = true;
+
+    const changed = getAnimeById(row, expectedName);
+
+    if (!changed.success || changed.data.notes !== temporaryNotes) {
+      throw new Error('Temporary update could not be verified.');
+    }
+
+    Logger.log('Temporary update verified successfully.');
+
+  } finally {
+    if (updateSucceeded) {
+      const restore = updateAnime({
+        rowNumber: row,
+        expectedName: expectedName,
+        notes: originalNotes
+      });
+
+      if (!restore.success) {
+        throw new Error(
+          'IMPORTANT: Original note restoration failed: ' + restore.error
+        );
+      }
+
+      const finalCheck = getAnimeById(row, expectedName);
+
+      if (!finalCheck.success ||
+          finalCheck.data.notes !== originalNotes) {
+        throw new Error('Original note restoration could not be verified.');
+      }
+
+      Logger.log('Original note restored and verified.');
+    }
+  }
+
+  Logger.log('UPDATE ROUND-TRIP TEST PASSED');
+}
+
+function runSafeAddAnimeTest() {
+  const sheet = getTargetSheet_();
+  const testName = 'TEST ANIME - DELETE ME';
+
+  const existing = sheet.getRange('A59:A77').getValues();
+  if (existing.some(row => String(row[0]).trim() === testName)) {
+    throw new Error('Test anime already exists. Test stopped.');
+  }
+
+  const result = addAnime({
+    name: testName,
+    status: 'Ongoing',
+    currentEpisode: 3,
+    totalEpisodes: 12,
+    genre: 'Action / Test',
+    platform: 'Test Platform',
+    rating: 8.5,
+    notes: 'Temporary backend test record'
+  });
+
+  Logger.log('ADD RESULT: ' + JSON.stringify(result));
+
+  if (!result.success) {
+    throw new Error(result.error);
+  }
+
+  const row = result.rowNumber;
+  const record = getAnimeById(row, testName);
+
+  if (!record.success) {
+    throw new Error('Record verification failed: ' + record.error);
+  }
+
+  const fFormula = sheet.getRange(row, 6).getFormula();
+  const gFormula = sheet.getRange(row, 7).getFormula();
+
+  Logger.log('ADDED ROW: ' + row);
+  Logger.log('RECORD: ' + JSON.stringify(record.data));
+  Logger.log('PROGRESS FORMULA: ' + fFormula);
+  Logger.log('SPARKLINE FORMULA: ' + gFormula);
+
+  if (!fFormula || !gFormula) {
+    throw new Error('Missing progress or Sparkline formula.');
+  }
+
+  if (record.data.currentEpisode !== 3 ||
+      record.data.totalEpisodes !== 12) {
+    throw new Error('Episode values do not match.');
+  }
+
+  Logger.log('ADD ANIME TEST PASSED');
+  Logger.log('TEST RECORD LEFT IN PLACE FOR DELETE TEST');
+}
+
+function runSafeDeleteAnimeTest() {
+  const sheet = getTargetSheet_();
+  const row = 59;
+  const name = 'TEST ANIME - DELETE ME';
+
+  const before = getAnimeById(row, name);
+
+  if (!before.success) {
+    throw new Error('Temporary test record not found.');
+  }
+
+  const result = deleteAnime({
+    rowNumber: row,
+    expectedName: name,
+    confirmed: true
+  });
+
+  Logger.log('DELETE RESULT: ' + JSON.stringify(result));
+
+  if (!result.success) {
+    throw new Error(result.error);
+  }
+
+  const nameAfter = sheet.getRange(row, 1).getValue();
+  const fFormula = sheet.getRange(row, 6).getFormula();
+  const gFormula = sheet.getRange(row, 7).getFormula();
+
+  Logger.log('NAME AFTER DELETE: ' + nameAfter);
+  Logger.log('F59 FORMULA PRESERVED: ' + !!fFormula);
+  Logger.log('G59 FORMULA PRESERVED: ' + !!gFormula);
+
+  if (nameAfter !== '' || !fFormula || !gFormula) {
+    throw new Error('Deletion cleanup or formula preservation failed.');
+  }
+
+  Logger.log('DELETE ANIME TEST PASSED');
+}
+
+// ============================================================================
+// 6. REPLACEABLE ANIME CATALOGUE PROVIDERS (ORIGINAL HTML TRACKER COMPATIBLE)
+// ============================================================================
+
+const CATALOG_CONFIG = {
+  KITSU_BASE: 'https://kitsu.io/api/edge/anime',
+  MAL_BASE: 'https://api.myanimelist.net/v2/anime',
+  CACHE_SECONDS: 21600,
+  RESULT_LIMIT: 12,
+  MAX_QUERY_LENGTH: 80
+};
+
+function getCatalogProviderStatus() {
+  const malClientId = PropertiesService.getScriptProperties().getProperty('MAL_CLIENT_ID');
+  return {
+    success: true,
+    providers: [
+      { name: 'Kitsu', mode: 'Public anime catalogue · no API key required', enabled: true },
+      { name: 'MyAnimeList', mode: malClientId ? 'Official API · Client ID configured' : 'Optional · add your own MAL Client ID in Settings', enabled: Boolean(malClientId) },
+      { name: 'Website importer', mode: 'Import public HTTPS anime information pages', enabled: true }
+    ]
+  };
+}
+
+function searchKitsuCatalog(query) {
+  try {
+    const q = validateCatalogQuery_(query);
+    const cache = CacheService.getScriptCache();
+    const cacheKey = 'kitsu:' + Utilities.base64EncodeWebSafe(q.toLowerCase()).slice(0, 150);
+    const cached = cache.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+
+    const url = CATALOG_CONFIG.KITSU_BASE +
+      '?filter%5Btext%5D=' + encodeURIComponent(q) +
+      '&page%5Blimit%5D=' + CATALOG_CONFIG.RESULT_LIMIT + '&include=genres';
+    const response = UrlFetchApp.fetch(url, {
+      method: 'get', muteHttpExceptions: true, followRedirects: true,
+      headers: { Accept: 'application/vnd.api+json', 'User-Agent': 'AnimeTrackerPersonalApp/1.0' }
+    });
+    const status = response.getResponseCode();
+    if (status < 200 || status >= 300) throw new Error('Kitsu returned HTTP ' + status + '.');
+
+    const body = JSON.parse(response.getContentText());
+    const included = body.included || [];
+    const genreById = Object.create(null);
+    included.forEach(item => {
+      if (item.type === 'genres' && item.id) genreById[String(item.id)] = item.attributes && item.attributes.name;
+    });
+
+    const data = (body.data || []).map(item => {
+      const a = item.attributes || {};
+      const titleMap = a.titles || {};
+      const primaryTitle = a.canonicalTitle || titleMap.en || titleMap.en_jp || titleMap.ja_jp || '';
+      const aliases = Object.keys(titleMap).map(k => titleMap[k]).filter(Boolean).filter(t => t !== primaryTitle);
+      const rel = item.relationships && item.relationships.genres && item.relationships.genres.data || [];
+      const genres = rel.map(g => genreById[String(g.id)]).filter(Boolean);
+      const poster = a.posterImage && (a.posterImage.original || a.posterImage.large || a.posterImage.medium) || '';
+      return {
+        id: 'kitsu:' + item.id, provider: 'Kitsu', providerId: String(item.id),
+        title: primaryTitle, alternativeTitles: aliases,
+        synopsis: a.synopsis || '', posterUrl: safeCatalogImageUrl_(poster),
+        episodes: Number.isInteger(Number(a.episodeCount)) && Number(a.episodeCount) > 0 ? Number(a.episodeCount) : 0,
+        genres: genres, year: a.startDate ? String(a.startDate).slice(0, 4) : '',
+        subtype: a.subtype || '', sourceUrl: 'https://kitsu.io/anime/' + encodeURIComponent(String(item.id))
+      };
+    }).filter(item => item.title);
+
+    const result = { success: true, provider: 'Kitsu', data: data };
+    cache.put(cacheKey, JSON.stringify(result), CATALOG_CONFIG.CACHE_SECONDS);
+    return result;
+  } catch (err) {
+    return { success: false, provider: 'Kitsu', data: [], error: 'Kitsu search failed: ' + err.message };
+  }
+}
+
+function searchMyAnimeListCatalog(query) {
+  try {
+    const clientId = PropertiesService.getScriptProperties().getProperty('MAL_CLIENT_ID');
+    if (!clientId) return { success: true, skipped: true, provider: 'MyAnimeList', data: [] };
+
+    const q = validateCatalogQuery_(query);
+    const cache = CacheService.getScriptCache();
+    const cacheKey = 'mal:' + Utilities.base64EncodeWebSafe(q.toLowerCase()).slice(0, 150);
+    const cached = cache.get(cacheKey);
+    if (cached) return JSON.parse(cached);
+
+    const fields = 'id,title,main_picture,alternative_titles,start_date,num_episodes,genres,synopsis,media_type';
+    const url = CATALOG_CONFIG.MAL_BASE + '?q=' + encodeURIComponent(q) +
+      '&limit=' + CATALOG_CONFIG.RESULT_LIMIT + '&fields=' + encodeURIComponent(fields);
+    const response = UrlFetchApp.fetch(url, {
+      method: 'get', muteHttpExceptions: true, followRedirects: true,
+      headers: { 'X-MAL-CLIENT-ID': clientId, Accept: 'application/json' }
+    });
+    const status = response.getResponseCode();
+    if (status < 200 || status >= 300) throw new Error('MyAnimeList returned HTTP ' + status + '.');
+    const body = JSON.parse(response.getContentText());
+
+    const data = (body.data || []).map(row => {
+      const a = row.node || {};
+      const pic = a.main_picture || {};
+      const alt = a.alternative_titles || {};
+      return {
+        id: 'mal:' + a.id, provider: 'MyAnimeList', providerId: String(a.id),
+        title: a.title || '', alternativeTitles: [].concat(alt.en || [], alt.ja || [], alt.synonyms || []).filter(Boolean),
+        synopsis: a.synopsis || '', posterUrl: safeCatalogImageUrl_(pic.large || pic.medium || ''),
+        episodes: Number.isInteger(Number(a.num_episodes)) && Number(a.num_episodes) > 0 ? Number(a.num_episodes) : 0,
+        genres: (a.genres || []).map(g => g.name).filter(Boolean),
+        year: a.start_date ? String(a.start_date).slice(0, 4) : '',
+        subtype: a.media_type || '', sourceUrl: 'https://myanimelist.net/anime/' + encodeURIComponent(String(a.id))
+      };
+    }).filter(item => item.title);
+
+    const result = { success: true, provider: 'MyAnimeList', data: data };
+    cache.put(cacheKey, JSON.stringify(result), CATALOG_CONFIG.CACHE_SECONDS);
+    return result;
+  } catch (err) {
+    return { success: false, provider: 'MyAnimeList', data: [], error: 'MyAnimeList search failed: ' + err.message };
+  }
+}
+
+function saveMyAnimeListClientId(clientId) {
+  try {
+    const value = String(clientId || '').trim();
+    if (!value || value.length > 200 || /\s/.test(value)) throw new Error('Enter a valid MyAnimeList Client ID.');
+    PropertiesService.getScriptProperties().setProperty('MAL_CLIENT_ID', value);
+    return { success: true, message: 'MyAnimeList Client ID saved in Apps Script properties.' };
+  } catch (err) {
+    return { success: false, error: err.message };
+  }
+}
+
+function validateCatalogQuery_(query) {
+  const q = String(query || '').trim();
+  if (q.length < 2) throw new Error('Enter at least 2 characters.');
+  if (q.length > CATALOG_CONFIG.MAX_QUERY_LENGTH) throw new Error('Search query is too long.');
+  return q;
+}
+
+function safeCatalogImageUrl_(value) {
+  const url = String(value || '').trim();
+  return /^https:\/\//i.test(url) ? url : '';
+}
+
+function importAnimeFromWebsite(inputUrl) {
+  try {
+    let currentUrl = String(inputUrl || '').trim();
+    if (!currentUrl || currentUrl.length > 2048) throw new Error('Enter a valid public HTTPS page URL.');
+
+    let response = null;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      validatePublicHttpsUrl_(currentUrl);
+      response = UrlFetchApp.fetch(currentUrl, {
+        method: 'get', muteHttpExceptions: true, followRedirects: false,
+        headers: { Accept: 'text/html,application/xhtml+xml', 'User-Agent': 'Mozilla/5.0 (compatible; AnimeTrackerImporter/1.0)' }
+      });
+      const status = response.getResponseCode();
+      if ([301, 302, 303, 307, 308].includes(status)) {
+        const headers = response.getAllHeaders();
+        const location = headers.Location || headers.location;
+        if (!location) throw new Error('The website redirected without a destination URL.');
+        currentUrl = resolveRedirectUrl_(currentUrl, String(location));
+        continue;
+      }
+      if (status < 200 || status >= 300) throw new Error('The website returned HTTP ' + status + '.');
+      break;
+    }
+    if (!response || [301, 302, 303, 307, 308].includes(response.getResponseCode())) {
+      throw new Error('Too many website redirects.');
+    }
+
+    const contentType = String(response.getHeaders()['Content-Type'] || response.getHeaders()['content-type'] || '').toLowerCase();
+    if (contentType && contentType.indexOf('html') === -1) throw new Error('This link does not appear to be an HTML information page.');
+    const html = response.getContentText();
+    if (!html || html.length > 1500000) throw new Error('The page is empty or too large to import safely.');
+
+    const jsonLd = extractJsonLd_(html);
+    const title = getMetaContent_(html, 'og:title') || getMetaContent_(html, 'twitter:title') ||
+      (jsonLd.name || '') || stripHtml_(firstMatch_(html, /<title[^>]*>([\s\S]*?)<\/title>/i)) || '';
+    if (!title) throw new Error('Could not find an anime title on this page. Try another anime information page.');
+
+    const synopsis = getMetaContent_(html, 'og:description') || getMetaContent_(html, 'description') || jsonLd.description || '';
+    const poster = getMetaContent_(html, 'og:image') || getMetaContent_(html, 'twitter:image') || jsonLd.image || '';
+    const genreText = getMetaContent_(html, 'keywords');
+    const genres = Array.isArray(jsonLd.genre) ? jsonLd.genre : (jsonLd.genre ? [jsonLd.genre] : genreText.split(',').map(s => s.trim()).filter(Boolean));
+    const rawEpisodes = jsonLd.numberOfEpisodes || jsonLd.episodeCount || '';
+    const episodes = Number.isInteger(Number(rawEpisodes)) && Number(rawEpisodes) > 0 ? Number(rawEpisodes) : 0;
+    const dateText = jsonLd.datePublished || jsonLd.startDate || getMetaContent_(html, 'article:published_time') || '';
+
+    return {
+      success: true,
+      data: {
+        id: 'website:' + currentUrl, provider: 'Website import', title: decodeHtmlEntities_(title),
+        alternativeTitles: [], synopsis: decodeHtmlEntities_(synopsis).slice(0, 3000),
+        posterUrl: safeCatalogImageUrl_(poster), episodes: episodes,
+        genres: genres.slice(0, 12).map(g => String(g).trim()).filter(Boolean),
+        year: dateText ? String(dateText).slice(0, 4) : '',
+        subtype: '', sourceUrl: currentUrl
+      }
+    };
+  } catch (err) {
+    return { success: false, error: 'Website import failed: ' + err.message };
+  }
+}
+
+function validatePublicHttpsUrl_(value) {
+  if (!/^https:\/\//i.test(value)) throw new Error('Only public HTTPS links are supported.');
+  const match = value.match(/^https:\/\/([^\/?#:@]+)(?::\d+)?(?:[\/?#]|$)/i);
+  if (!match) throw new Error('Invalid website URL.');
+  const host = match[1].toLowerCase();
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') ||
+      host.endsWith('.internal') || host === 'metadata.google.internal' ||
+      /^\d{1,3}(?:\.\d{1,3}){3}$/.test(host) || host.indexOf('.') === -1) {
+    throw new Error('Private, local and IP-address hosts are not allowed.');
+  }
+}
+
+function resolveRedirectUrl_(fromUrl, location) {
+  if (/^https:\/\//i.test(location)) return location;
+  if (location.indexOf('//') === 0) return 'https:' + location;
+  const base = fromUrl.match(/^(https:\/\/[^/]+)/i);
+  if (!base) throw new Error('Could not resolve redirect destination.');
+  if (location.charAt(0) === '/') return base[1] + location;
+  const path = fromUrl.replace(/[?#].*$/, '').replace(/\/[^/]*$/, '/');
+  return path + location;
+}
+
+function getMetaContent_(html, key) {
+  const tags = html.match(/<meta\b[^>]*>/gi) || [];
+  const wanted = String(key).toLowerCase();
+  for (let i = 0; i < tags.length; i++) {
+    const tag = tags[i];
+    const nameMatch = tag.match(/\b(?:property|name)\s*=\s*(["'])(.*?)\1/i);
+    const contentMatch = tag.match(/\bcontent\s*=\s*(["'])(.*?)\1/i);
+    if (nameMatch && contentMatch && nameMatch[2].toLowerCase() === wanted) return decodeHtmlEntities_(contentMatch[2]);
+  }
+  return '';
+}
+
+function extractJsonLd_(html) {
+  const scripts = html.match(/<script\b[^>]*type=["']application\/ld\+json["'][^>]*>[\s\S]*?<\/script>/gi) || [];
+  for (let i = 0; i < scripts.length; i++) {
+    const raw = scripts[i].replace(/^<script\b[^>]*>/i, '').replace(/<\/script>\s*$/i, '').trim();
+    try {
+      const parsed = JSON.parse(raw);
+      const candidates = Array.isArray(parsed) ? parsed : (parsed['@graph'] || [parsed]);
+      for (let j = 0; j < candidates.length; j++) {
+        const obj = candidates[j];
+        if (obj && (obj.name || obj.description || obj.numberOfEpisodes || obj.episodeCount)) return obj;
+      }
+    } catch (e) { /* ignore malformed JSON-LD block */ }
+  }
+  return {};
+}
+
+function firstMatch_(text, regex) {
+  const m = String(text || '').match(regex);
+  return m ? m[1] : '';
+}
+
+function stripHtml_(value) {
+  return decodeHtmlEntities_(String(value || '').replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+function decodeHtmlEntities_(value) {
+  return String(value || '').replace(/&amp;/g, '&').replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
+    .replace(/&#(\d+);/g, (m, d) => String.fromCharCode(Number(d)))
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => String.fromCharCode(parseInt(h, 16)));
+}
+
+function testWatchLaterEpisodeValidation() {
+  const watchLater = validateInputFields_({
+    name: 'TEST WATCH LATER', status: 'Plan to Watch', currentEpisode: 0,
+    totalEpisodes: 0, genre: 'Test', platform: 'Not selected', rating: 0,
+    notes: 'Validation only', franchise: ''
+  }, true, null, null, null);
+  if (watchLater.totalEpisodes !== 0) throw new Error('Plan to Watch must preserve unknown episode count as 0.');
+
+  let ongoingRejected = false;
+  try {
+    validateInputFields_({
+      name: 'TEST ONGOING', status: 'Ongoing', currentEpisode: 0,
+      totalEpisodes: 0, genre: 'Test', platform: 'Not selected', rating: 0,
+      notes: '', franchise: ''
+    }, true, null, null, null);
+  } catch (err) { ongoingRejected = true; }
+  if (!ongoingRejected) throw new Error('Ongoing anime with unknown total must be rejected.');
+  Logger.log('WATCH LATER 0-EPISODE VALIDATION PASSED; ONGOING REJECTION PASSED.');
+}
+
+function testKitsuCatalogSearch() {
+  const result = searchKitsuCatalog('naruto');
+  Logger.log(JSON.stringify({
+    success: result.success,
+    provider: result.provider,
+    count: (result.data || []).length,
+    firstTitle: result.data && result.data[0] ? result.data[0].title : null,
+    error: result.error || null
+  }, null, 2));
+  if (!result.success) throw new Error(result.error || 'Kitsu search failed.');
+  Logger.log('KITSU CATALOG SEARCH TEST PASSED.');
+}
+
+function enrichAnimeMetadata(rowNumber, expectedName) {
+  try {
+    const row = validateRowRange_(rowNumber);
+    const name = String(expectedName || '').trim();
+    if (!name) throw new Error('Expected anime title is required.');
+
+    const sheet = getTargetSheet_();
+    const rowValues = sheet.getRange(row, 1, 1, 16).getValues()[0];
+    const actualName = String(rowValues[CONFIG.COLUMNS.NAME - 1] || '').trim();
+    if (!actualName || actualName.toLowerCase() !== name.toLowerCase()) {
+      throw new Error('Anime row changed. Refresh the library and try again.');
+    }
+
+    ensureCatalogueMetadataColumns_(sheet);
+    const existingPoster = String(rowValues[CONFIG.COLUMNS.POSTER_URL - 1] || '').trim();
+    const existingSynopsis = String(rowValues[CONFIG.COLUMNS.SYNOPSIS - 1] || '').trim();
+    const existingYear = String(rowValues[CONFIG.COLUMNS.RELEASE_YEAR - 1] || '').trim();
+    const existingSource = String(rowValues[CONFIG.COLUMNS.SOURCE_URL - 1] || '').trim();
+    if (existingPoster && existingSynopsis) {
+      const current = getAnimeById(row, actualName);
+      return { success: true, found: true, alreadyComplete: true, data: current.data };
+    }
+
+    const result = searchKitsuCatalog(actualName);
+    if (!result || !result.success) throw new Error(result && result.error || 'Kitsu lookup failed.');
+    const key = normalizeAnimeTitle_(actualName);
+    const match = (result.data || []).find(item => {
+      const titles = [item.title].concat(item.alternativeTitles || []);
+      return titles.some(title => normalizeAnimeTitle_(title) === key);
+    });
+    if (!match) {
+      return { success: true, found: false, message: 'No exact Kitsu match was found. The library record was left unchanged.' };
+    }
+
+    const updates = [
+      [CONFIG.COLUMNS.POSTER_URL, existingPoster, safeCatalogImageUrl_(match.posterUrl)],
+      [CONFIG.COLUMNS.SYNOPSIS, existingSynopsis, String(match.synopsis || '').trim()],
+      [CONFIG.COLUMNS.RELEASE_YEAR, existingYear, String(match.year || '').slice(0, 4)],
+      [CONFIG.COLUMNS.SOURCE_URL, existingSource, String(match.sourceUrl || '').trim()]
+    ];
+    updates.forEach(([column, existing, candidate]) => {
+      if (!existing && candidate) sheet.getRange(row, column).setValue(candidate);
+    });
+    SpreadsheetApp.flush();
+
+    const current = getAnimeById(row, actualName);
+    if (!current || !current.success) throw new Error(current && current.error || 'Could not reload the enriched record.');
+    return { success: true, found: true, data: current.data };
+  } catch (err) {
+    return { success: false, error: 'Catalogue enrichment failed: ' + err.message };
+  }
+}
+
+function normalizeAnimeTitle_(value) {
+  return String(value || '').toLowerCase().normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function testCatalogProviderStatus() {
+  const result = getCatalogProviderStatus();
+  Logger.log(JSON.stringify(result, null, 2));
+}
+
+function testTrackerDataOutput() {
+  const result = getTrackerData();
+  Logger.log(JSON.stringify(result, null, 2));
+}
+
+function testMetadataSummary() {
+  const result = getTrackerData();
+  const data = result.data || [];
+  const summary = {
+    success: result.success,
+    totalRecords: data.length,
+    recordsWithFranchise: data.filter(x => x.franchise).length,
+    recordsWithSynopsis: data.filter(x => x.synopsis).length,
+    recordsWithReleaseYear: data.filter(x => x.releaseYear).length,
+    recordsWithSourceUrl: data.filter(x => x.sourceUrl).length,
+    sampleRecord: data.find(x => x.synopsis || x.releaseYear || x.sourceUrl) || null
+  };
+  Logger.log(JSON.stringify(summary, null, 2));
+}
+
+// ============================================================================
+// 7. PYTHON FASTAPI JSON BRIDGE (doGet / doPost ON THE SAME /exec URL)
+// ============================================================================
+
 var OMNIVERSE_CONFIG = {
-  ANIME_SHEET_TAB: "Anime Watchlist",
+  ANIME_SHEET_TAB: 'Anime Watchlist',
   HEADER_ROW: 8,
   FIRST_RECORD_ROW: 9,
   PRIMARY_END_ROW: 58,
   RESERVED_START_ROW: 59,
   LAST_RECORD_ROW: 77,
   KPI_CELLS: {
-    total_seasons: "A5",
-    completed_anime: "B5",
-    episodes_watched: "D5",
-    hours_watched: "F5",
-    active_series: "H5",
-    average_rating: "J5",
+    total_seasons: 'A5',
+    completed_anime: 'B5',
+    episodes_watched: 'D5',
+    hours_watched: 'F5',
+    active_series: 'H5',
+    average_rating: 'J5',
   },
-  ALLOWED_STATUSES: ["Completed", "Ongoing", "Plan to Watch", "On Hold", "Dropped"],
-  PROTECTED_COLS: { 2: "B", 6: "F", 7: "G" },
+  ALLOWED_STATUSES: ['Completed', 'Ongoing', 'Plan to Watch', 'On Hold', 'Dropped'],
+  PROTECTED_COLS: { 2: 'B', 6: 'F', 7: 'G' },
 };
 
 /**
- * Browser visits return your HTML tracker; `?mode=json` or `?action=...` returns JSON for Python.
+ * Serves the existing HTML tracker when visited directly in a browser, OR
+ * returns structured JSON when `?mode=json` or `?action=...` is provided.
  */
 function doGet(e) {
   var params = (e && e.parameter) ? e.parameter : {};
-  var wantsJson = String(params.mode || "").toLowerCase() === "json" || Boolean(params.action);
+  var wantsJson = String(params.mode || '').toLowerCase() === 'json' || Boolean(params.action);
   if (wantsJson) {
     try {
-      var action = String(params.action || "diagnostics").trim();
+      var action = String(params.action || 'diagnostics').trim();
       return jsonOutput_(dispatchAction_(action, params));
     } catch (err) {
       return jsonErrorOutput_(err);
@@ -52,9 +1634,9 @@ function doGet(e) {
 function doPost(e) {
   try {
     var payload = parsePostPayload_(e);
-    var action = String(payload.action || "").trim();
+    var action = String(payload.action || '').trim();
     if (!action) {
-      throw makeError_("Missing required 'action' field in POST payload.", "validation_rule_error", 422);
+      throw makeError_("Missing required 'action' field in POST payload.", 'validation_rule_error', 422);
     }
     return jsonOutput_(dispatchAction_(action, payload));
   } catch (err) {
@@ -62,86 +1644,85 @@ function doPost(e) {
   }
 }
 
-/**
- * Serves your existing Apps Script HTML UI if an Index.html file exists in the project.
- * Keep or replace this body with your existing HTML tracker renderer if customized.
- */
 function renderHtmlTracker_(e) {
   try {
-    return HtmlService.createTemplateFromFile("Index")
-      .evaluate()
-      .setTitle("Anime Tracker — Lucifer Omniverse")
-      .addMetaTag("viewport", "width=device-width, initial-scale=1");
-  } catch (_missingTemplate) {
+    return HtmlService.createHtmlOutputFromFile('Index')
+      .setTitle('Anime Tracker')
+      .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
+  } catch (_missingHtml) {
     var html =
       '<!doctype html><html><body style="font-family:sans-serif;background:#0b0f17;color:#e2e8f0;padding:24px;">' +
-      "<h2>lucifer_omniverse Apps Script Bridge Active</h2>" +
-      "<p>Use <code>?mode=json&amp;action=diagnostics</code> for JSON diagnostics or connect your Python UI via <code>APPS_SCRIPT_WEB_APP_URL</code>.</p>" +
-      "</body></html>";
-    return HtmlService.createHtmlOutput(html).setTitle("lucifer_omniverse Bridge");
+      '<h2>lucifer_omniverse Apps Script Bridge Active</h2>' +
+      '<p>Use <code>?mode=json&amp;action=diagnostics</code> for JSON diagnostics or connect your Python UI via <code>APPS_SCRIPT_WEB_APP_URL</code>.</p>' +
+      '</body></html>';
+    return HtmlService.createHtmlOutput(html).setTitle('lucifer_omniverse Bridge');
   }
 }
 
 function parsePostPayload_(e) {
   var body = {};
-  if (e && e.postData && e.postData.contents) {
-    var raw = String(e.postData.contents || "").trim();
-    if (raw) {
-      if (raw.charAt(0) === "{") {
-        body = JSON.parse(raw);
-      } else if (e.parameter && e.parameter.payload) {
-        body = JSON.parse(String(e.parameter.payload));
+  try {
+    if (e && e.postData && e.postData.contents) {
+      var raw = String(e.postData.contents || '').trim();
+      if (raw) {
+        if (raw.charAt(0) === '{') {
+          body = JSON.parse(raw);
+        } else if (e.parameter && e.parameter.payload) {
+          body = JSON.parse(String(e.parameter.payload));
+        }
       }
     }
-  }
-  if ((!body || Object.keys(body).length === 0) && e && e.parameter) {
-    if (e.parameter.payload) {
-      body = JSON.parse(String(e.parameter.payload));
-    } else {
-      body = Object.assign({}, e.parameter);
+    if ((!body || Object.keys(body).length === 0) && e && e.parameter) {
+      if (e.parameter.payload) {
+        body = JSON.parse(String(e.parameter.payload));
+      } else {
+        body = Object.assign({}, e.parameter);
+      }
     }
+  } catch (parseErr) {
+    throw makeError_('Invalid JSON payload in POST body: ' + parseErr.message, 'validation_rule_error', 422);
   }
   return body || {};
 }
 
 function dispatchAction_(action, payload) {
   switch (action) {
-    case "bootstrap":
-    case "getData":
+    case 'bootstrap':
+    case 'getData':
       return handleBootstrap_();
-    case "getStats":
+    case 'getStats':
       return handleGetStats_();
-    case "getById":
+    case 'getById':
       return handleGetById_(payload);
-    case "diagnostics":
+    case 'diagnostics':
       return handleDiagnostics_();
-    case "searchKitsu":
+    case 'searchKitsu':
       return handleSearchKitsu_(payload);
-    case "add":
+    case 'add':
       return withScriptLock_(function () {
         return handleAdd_(payload);
       });
-    case "update":
+    case 'update':
       return withScriptLock_(function () {
         return handleUpdate_(payload);
       });
-    case "delete":
+    case 'delete':
       return withScriptLock_(function () {
         return handleDelete_(payload);
       });
-    case "enrich":
+    case 'enrich':
       return withScriptLock_(function () {
         return handleEnrich_(payload);
       });
     default:
-      throw makeError_("Unsupported action '" + action + "'.", "validation_rule_error", 422);
+      throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
 }
 
 function withScriptLock_(fn) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(15000)) {
-    throw makeError_("Sheet is busy processing another update; retry in a moment.", "optimistic_lock_conflict", 409);
+    throw makeError_('Sheet is busy processing another update; retry in a moment.', 'optimistic_lock_conflict', 409);
   }
   try {
     return fn();
@@ -153,13 +1734,13 @@ function withScriptLock_(fn) {
 function getAnimeSheet_() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) {
-    throw makeError_("No active Spreadsheet bound to this Apps Script project.", "configuration_error", 503);
+    throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
   }
   var sheet = ss.getSheetByName(OMNIVERSE_CONFIG.ANIME_SHEET_TAB);
   if (!sheet) {
     throw makeError_(
       "Worksheet '" + OMNIVERSE_CONFIG.ANIME_SHEET_TAB + "' not found.",
-      "configuration_error",
+      'configuration_error',
       503
     );
   }
@@ -170,7 +1751,7 @@ function handleBootstrap_() {
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
   var kpis = readKpis_(sheet);
-  var b9Formula = String(sheet.getRange("B9").getFormula() || "");
+  var b9Formula = String(sheet.getRange('B9').getFormula() || '');
   var b9Rules = extractB9Rules_(b9Formula);
 
   var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
@@ -189,7 +1770,7 @@ function handleBootstrap_() {
 
   return {
     ok: true,
-    domain: "anime",
+    domain: 'anime',
     kpis: kpis.summary,
     records: records,
     capacity: computeCapacity_(populatedRows),
@@ -213,11 +1794,11 @@ function handleGetById_(payload) {
   var rowNum = parseRowNumber_(payload.rowNumber || payload.row_number || payload.id);
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
-  var b9Rules = extractB9Rules_(String(sheet.getRange("B9").getFormula() || ""));
+  var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
   var rowVals = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
   var rec = rowToRecord_(rowNum, rowVals, b9Rules);
   if (!rec) {
-    throw makeError_("Row " + rowNum + " is empty.", "row_not_found", 404);
+    throw makeError_('Row ' + rowNum + ' is empty.', 'row_not_found', 404);
   }
   return { ok: true, record: rec };
 }
@@ -226,12 +1807,12 @@ function handleAdd_(payload) {
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
 
-  var name = String(payload.name || "").trim();
+  var name = String(payload.name || '').trim();
   if (!name) {
-    throw makeError_("Anime name cannot be blank.", "validation_rule_error", 422);
+    throw makeError_('Anime name cannot be blank.', 'validation_rule_error', 422);
   }
 
-  var status = normalizeStatus_(payload.status || "Plan to Watch");
+  var status = normalizeStatus_(payload.status || 'Plan to Watch');
   var epNow = parseNonNegInt_(
     payload.episode_watching_now !== undefined ? payload.episode_watching_now : payload.currentEpisode,
     0
@@ -242,6 +1823,9 @@ function handleAdd_(payload) {
   );
   validateBusinessRules_(status, epNow, epTotal);
 
+  var ratingVal = parseOptionalRating_(payload.rating);
+  var yearVal = parseOptionalYear_(payload.catalogue_release_year);
+
   var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
   var colAVals = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 1).getDisplayValues();
   var normalizedNew = name.toLowerCase();
@@ -250,12 +1834,12 @@ function handleAdd_(payload) {
 
   for (var i = 0; i < numRows; i++) {
     var rowNum = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
-    var existingName = String(colAVals[i][0] || "").trim();
+    var existingName = String(colAVals[i][0] || '').trim();
     if (existingName) {
       if (existingName.toLowerCase() === normalizedNew) {
         throw makeError_(
-          "Anime '" + name + "' already exists at row " + rowNum + ".",
-          "duplicate_entry",
+          "Anime '" + name + "' already exists at row " + rowNum + '.',
+          'duplicate_entry',
           409,
           { existing_row: rowNum }
         );
@@ -270,91 +1854,89 @@ function handleAdd_(payload) {
   var targetRow = emptyReserved !== null ? emptyReserved : emptyPrimary;
   if (targetRow === null) {
     throw makeError_(
-      "All " + numRows + " slots (rows " + OMNIVERSE_CONFIG.FIRST_RECORD_ROW + "-" + OMNIVERSE_CONFIG.LAST_RECORD_ROW + ") are full.",
-      "sheet_capacity_full",
+      'All ' + numRows + ' slots (rows ' + OMNIVERSE_CONFIG.FIRST_RECORD_ROW + '-' + OMNIVERSE_CONFIG.LAST_RECORD_ROW + ') are full.',
+      'sheet_capacity_full',
       409
     );
   }
 
   // Initialize blank F/G formulas from row 9 templates BEFORE writing data
   ensureFGFormulas_(sheet, targetRow);
-
-  var ratingVal = (payload.rating !== undefined && payload.rating !== null && payload.rating !== "")
-    ? Number(payload.rating)
-    : "";
-  var yearVal = (payload.catalogue_release_year !== undefined && payload.catalogue_release_year !== null && payload.catalogue_release_year !== "")
-    ? Number(payload.catalogue_release_year)
-    : "";
+  ensureBlankMetadataHeaders_(sheet);
 
   // Write ONLY writable columns: A (1), C:E (3..5), H:P (8..16). NEVER touch B, F, or G.
   writeCellSafe_(sheet, targetRow, 1, name);
   sheet.getRange(targetRow, 3, 1, 3).setValues([[status, epNow, epTotal]]);
   sheet.getRange(targetRow, 8, 1, 9).setValues([[
-    String(payload.genre || "").trim(),
-    String(payload.platform || "").trim(),
+    String(payload.genre || '').trim(),
+    String(payload.platform || '').trim(),
     ratingVal,
-    String(payload.notes || "").trim(),
-    String(payload.franchise || "").trim(),
+    String(payload.notes || '').trim(),
+    String(payload.franchise || '').trim(),
     sanitizeHttps_(payload.catalogue_poster_url),
-    String(payload.catalogue_synopsis || "").trim(),
+    String(payload.catalogue_synopsis || '').trim(),
     yearVal,
     sanitizeHttps_(payload.catalogue_source_url),
   ]]);
 
   SpreadsheetApp.flush();
-  var b9Rules = extractB9Rules_(String(sheet.getRange("B9").getFormula() || ""));
+  var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
   var createdRow = sheet.getRange(targetRow, 1, 1, 16).getDisplayValues()[0];
   return { ok: true, record: rowToRecord_(targetRow, createdRow, b9Rules) };
 }
 
 function handleUpdate_(payload) {
   var rowNum = parseRowNumber_(payload.rowNumber || payload.row_number || payload.id);
-  var expectedName = String(payload.expectedName || payload.expected_name || "").trim();
+  var expectedName = String(payload.expectedName || payload.expected_name || '').trim();
   if (!expectedName) {
-    throw makeError_("expectedName is required for optimistic row verification.", "validation_rule_error", 422);
+    throw makeError_('expectedName is required for optimistic row verification.', 'validation_rule_error', 422);
   }
 
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
-  var b9Rules = extractB9Rules_(String(sheet.getRange("B9").getFormula() || ""));
+  var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
   var currentVals = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
   var current = rowToRecord_(rowNum, currentVals, b9Rules);
   if (!current) {
-    throw makeError_("Row " + rowNum + " is empty.", "row_not_found", 404);
+    throw makeError_('Row ' + rowNum + ' is empty.', 'row_not_found', 404);
   }
   if (current.name.trim() !== expectedName) {
     throw makeError_(
-      "Row " + rowNum + " holds '" + current.name + "', expected '" + expectedName + "'.",
-      "optimistic_lock_conflict",
+      'Row ' + rowNum + " holds '" + current.name + "', expected '" + expectedName + "'.",
+      'optimistic_lock_conflict',
       409,
       { row_number: rowNum, actual_name: current.name, expected_name: expectedName }
     );
   }
 
-  var nextName = hasField_(payload, "name") && payload.name !== null
+  var nextName = hasField_(payload, 'name') && payload.name !== null
     ? String(payload.name).trim()
     : current.name;
   if (!nextName) {
-    throw makeError_("Anime name cannot be blank.", "validation_rule_error", 422);
+    throw makeError_('Anime name cannot be blank.', 'validation_rule_error', 422);
   }
 
-  var nextStatus = hasField_(payload, "status") && payload.status !== null
+  var nextStatus = hasField_(payload, 'status') && payload.status !== null
     ? normalizeStatus_(payload.status)
     : current.status;
 
-  var nextEpTotal = hasField_(payload, "episodes_in_season") && payload.episodes_in_season !== null
-    ? parseNonNegInt_(payload.episodes_in_season, current.episodes_in_season)
-    : (hasField_(payload, "totalEpisodes") && payload.totalEpisodes !== null
-      ? parseNonNegInt_(payload.totalEpisodes, current.episodes_in_season)
+  var nextEpTotal = hasField_(payload, 'episodes_in_season') && payload.episodes_in_season !== null
+    ? parseNonNegIntStrict_(payload.episodes_in_season, 'episodes_in_season')
+    : (hasField_(payload, 'totalEpisodes') && payload.totalEpisodes !== null
+      ? parseNonNegIntStrict_(payload.totalEpisodes, 'totalEpisodes')
       : current.episodes_in_season);
 
   var nextEpNow = current.episode_watching_now;
-  if (hasField_(payload, "episode_delta") && payload.episode_delta !== null) {
-    nextEpNow = current.episode_watching_now + parseInt(payload.episode_delta, 10);
-  } else if (hasField_(payload, "episode_watching_now") && payload.episode_watching_now !== null) {
-    nextEpNow = parseNonNegInt_(payload.episode_watching_now, current.episode_watching_now);
-  } else if (hasField_(payload, "currentEpisode") && payload.currentEpisode !== null) {
-    nextEpNow = parseNonNegInt_(payload.currentEpisode, current.episode_watching_now);
+  if (hasField_(payload, 'episode_delta') && payload.episode_delta !== null) {
+    var delta = parseInt(payload.episode_delta, 10);
+    if (isNaN(delta)) {
+      throw makeError_('episode_delta must be a valid integer.', 'validation_rule_error', 422);
+    }
+    nextEpNow = current.episode_watching_now + delta;
+  } else if (hasField_(payload, 'episode_watching_now') && payload.episode_watching_now !== null) {
+    nextEpNow = parseNonNegIntStrict_(payload.episode_watching_now, 'episode_watching_now');
+  } else if (hasField_(payload, 'currentEpisode') && payload.currentEpisode !== null) {
+    nextEpNow = parseNonNegIntStrict_(payload.currentEpisode, 'currentEpisode');
   }
 
   validateBusinessRules_(nextStatus, nextEpNow, nextEpTotal);
@@ -365,41 +1947,56 @@ function handleUpdate_(payload) {
     for (var i = 0; i < numRows; i++) {
       var otherRow = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
       if (otherRow === rowNum) continue;
-      var otherName = String(colAVals[i][0] || "").trim();
+      var otherName = String(colAVals[i][0] || '').trim();
       if (otherName && otherName.toLowerCase() === nextName.toLowerCase()) {
-        throw makeError_("Anime '" + nextName + "' already exists at row " + otherRow + ".", "duplicate_entry", 409);
+        throw makeError_("Anime '" + nextName + "' already exists at row " + otherRow + '.', 'duplicate_entry', 409);
       }
     }
   }
 
-  // Cell-level updates on writable columns ONLY
+  // Cell-level updates on writable columns ONLY when changed
   if (nextName !== current.name) writeCellSafe_(sheet, rowNum, 1, nextName);
   if (nextStatus !== current.status) writeCellSafe_(sheet, rowNum, 3, nextStatus);
   if (nextEpNow !== current.episode_watching_now) writeCellSafe_(sheet, rowNum, 4, nextEpNow);
   if (nextEpTotal !== current.episodes_in_season) writeCellSafe_(sheet, rowNum, 5, nextEpTotal);
 
-  if (hasField_(payload, "genre")) writeCellSafe_(sheet, rowNum, 8, String(payload.genre || "").trim());
-  if (hasField_(payload, "platform")) writeCellSafe_(sheet, rowNum, 9, String(payload.platform || "").trim());
-  if (hasField_(payload, "rating")) {
-    var rVal = (payload.rating !== null && payload.rating !== "") ? Number(payload.rating) : "";
-    writeCellSafe_(sheet, rowNum, 10, rVal);
+  if (hasField_(payload, 'genre')) {
+    var nextGenre = String(payload.genre || '').trim();
+    if (nextGenre !== current.genre) writeCellSafe_(sheet, rowNum, 8, nextGenre);
   }
-  if (hasField_(payload, "notes")) writeCellSafe_(sheet, rowNum, 11, String(payload.notes || "").trim());
-  if (hasField_(payload, "franchise")) writeCellSafe_(sheet, rowNum, 12, String(payload.franchise || "").trim());
-  if (hasField_(payload, "catalogue_poster_url")) {
-    writeCellSafe_(sheet, rowNum, 13, sanitizeHttps_(payload.catalogue_poster_url));
+  if (hasField_(payload, 'platform')) {
+    var nextPlatform = String(payload.platform || '').trim();
+    if (nextPlatform !== current.platform) writeCellSafe_(sheet, rowNum, 9, nextPlatform);
   }
-  if (hasField_(payload, "catalogue_synopsis")) {
-    writeCellSafe_(sheet, rowNum, 14, String(payload.catalogue_synopsis || "").trim());
+  if (hasField_(payload, 'rating')) {
+    var rVal = parseOptionalRating_(payload.rating);
+    var curR = current.rating === null ? '' : current.rating;
+    if (rVal !== curR) writeCellSafe_(sheet, rowNum, 10, rVal);
   }
-  if (hasField_(payload, "catalogue_release_year")) {
-    var yVal = (payload.catalogue_release_year !== null && payload.catalogue_release_year !== "")
-      ? Number(payload.catalogue_release_year)
-      : "";
-    writeCellSafe_(sheet, rowNum, 15, yVal);
+  if (hasField_(payload, 'notes')) {
+    var nextNotes = String(payload.notes || '').trim();
+    if (nextNotes !== current.notes) writeCellSafe_(sheet, rowNum, 11, nextNotes);
   }
-  if (hasField_(payload, "catalogue_source_url")) {
-    writeCellSafe_(sheet, rowNum, 16, sanitizeHttps_(payload.catalogue_source_url));
+  if (hasField_(payload, 'franchise')) {
+    var nextFranchise = String(payload.franchise || '').trim();
+    if (nextFranchise !== current.franchise) writeCellSafe_(sheet, rowNum, 12, nextFranchise);
+  }
+  if (hasField_(payload, 'catalogue_poster_url')) {
+    var nextPoster = sanitizeHttps_(payload.catalogue_poster_url);
+    if (nextPoster !== (current.catalogue_poster_url || '')) writeCellSafe_(sheet, rowNum, 13, nextPoster);
+  }
+  if (hasField_(payload, 'catalogue_synopsis')) {
+    var nextSyn = String(payload.catalogue_synopsis || '').trim();
+    if (nextSyn !== current.catalogue_synopsis) writeCellSafe_(sheet, rowNum, 14, nextSyn);
+  }
+  if (hasField_(payload, 'catalogue_release_year')) {
+    var yVal = parseOptionalYear_(payload.catalogue_release_year);
+    var curY = current.catalogue_release_year === null ? '' : current.catalogue_release_year;
+    if (yVal !== curY) writeCellSafe_(sheet, rowNum, 15, yVal);
+  }
+  if (hasField_(payload, 'catalogue_source_url')) {
+    var nextSrc = sanitizeHttps_(payload.catalogue_source_url);
+    if (nextSrc !== (current.catalogue_source_url || '')) writeCellSafe_(sheet, rowNum, 16, nextSrc);
   }
 
   SpreadsheetApp.flush();
@@ -409,22 +2006,22 @@ function handleUpdate_(payload) {
 
 function handleDelete_(payload) {
   var rowNum = parseRowNumber_(payload.rowNumber || payload.row_number || payload.id);
-  var expectedName = String(payload.expectedName || payload.expected_name || "").trim();
+  var expectedName = String(payload.expectedName || payload.expected_name || '').trim();
   if (!expectedName) {
-    throw makeError_("expectedName is required for safe deletion.", "validation_rule_error", 422);
+    throw makeError_('expectedName is required for safe deletion.', 'validation_rule_error', 422);
   }
 
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
   var currentVals = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
-  var actualName = String(currentVals[0] || "").trim();
+  var actualName = String(currentVals[0] || '').trim();
   if (!actualName) {
-    throw makeError_("Row " + rowNum + " is empty.", "row_not_found", 404);
+    throw makeError_('Row ' + rowNum + ' is empty.', 'row_not_found', 404);
   }
   if (actualName !== expectedName) {
     throw makeError_(
-      "Row " + rowNum + " holds '" + actualName + "', expected '" + expectedName + "'.",
-      "optimistic_lock_conflict",
+      'Row ' + rowNum + " holds '" + actualName + "', expected '" + expectedName + "'.",
+      'optimistic_lock_conflict',
       409,
       { row_number: rowNum, actual_name: actualName, expected_name: expectedName }
     );
@@ -440,30 +2037,30 @@ function handleDelete_(payload) {
     ok: true,
     row_number: rowNum,
     cleared_name: actualName,
-    cleared_columns: ["A", "C", "D", "E", "H", "I", "J", "K", "L", "M", "N", "O", "P"],
-    message: "Cleared writable cells for row " + rowNum + " while preserving B, F, G formulas.",
+    cleared_columns: ['A', 'C', 'D', 'E', 'H', 'I', 'J', 'K', 'L', 'M', 'N', 'O', 'P'],
+    message: 'Cleared writable cells for row ' + rowNum + ' while preserving B, F, G formulas.',
   };
 }
 
 function handleEnrich_(payload) {
   var rowNum = parseRowNumber_(payload.rowNumber || payload.row_number || payload.id);
-  var expectedName = String(payload.expectedName || payload.expected_name || "").trim();
+  var expectedName = String(payload.expectedName || payload.expected_name || '').trim();
   if (!expectedName) {
-    throw makeError_("expectedName is required for enrichment.", "validation_rule_error", 422);
+    throw makeError_('expectedName is required for enrichment.', 'validation_rule_error', 422);
   }
 
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
-  var b9Rules = extractB9Rules_(String(sheet.getRange("B9").getFormula() || ""));
+  var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
   var currentVals = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
   var current = rowToRecord_(rowNum, currentVals, b9Rules);
   if (!current) {
-    throw makeError_("Row " + rowNum + " is empty.", "row_not_found", 404);
+    throw makeError_('Row ' + rowNum + ' is empty.', 'row_not_found', 404);
   }
   if (current.name.trim() !== expectedName) {
     throw makeError_(
-      "Row " + rowNum + " holds '" + current.name + "', expected '" + expectedName + "'.",
-      "optimistic_lock_conflict",
+      'Row ' + rowNum + " holds '" + current.name + "', expected '" + expectedName + "'.",
+      'optimistic_lock_conflict',
       409
     );
   }
@@ -472,31 +2069,41 @@ function handleEnrich_(payload) {
   if (!item) {
     var searchRes = handleSearchKitsu_({
       q: String(payload.query || current.name),
-      external_id: payload.external_id || "",
+      external_id: payload.external_id || '',
       limit: 1,
     });
     if (!searchRes.results || searchRes.results.length === 0) {
-      throw makeError_("No Kitsu catalog match found for '" + current.name + "'.", "catalog_provider_error", 502);
+      throw makeError_("No Kitsu catalog match found for '" + current.name + "'.", 'catalog_provider_error', 502);
     }
     item = searchRes.results[0];
   }
 
+  ensureBlankMetadataHeaders_(sheet);
   var enrichedFields = [];
   if (!current.catalogue_poster_url && item.poster_url) {
-    writeCellSafe_(sheet, rowNum, 13, sanitizeHttps_(item.poster_url));
-    enrichedFields.push("catalogue_poster_url");
+    var safePoster = sanitizeHttps_(item.poster_url);
+    if (safePoster) {
+      writeCellSafe_(sheet, rowNum, 13, safePoster);
+      enrichedFields.push('catalogue_poster_url');
+    }
   }
   if (!current.catalogue_synopsis && item.synopsis) {
     writeCellSafe_(sheet, rowNum, 14, String(item.synopsis).trim());
-    enrichedFields.push("catalogue_synopsis");
+    enrichedFields.push('catalogue_synopsis');
   }
   if (current.catalogue_release_year === null && item.release_year !== null && item.release_year !== undefined) {
-    writeCellSafe_(sheet, rowNum, 15, Number(item.release_year));
-    enrichedFields.push("catalogue_release_year");
+    var yr = parseOptionalYear_(item.release_year);
+    if (yr !== '') {
+      writeCellSafe_(sheet, rowNum, 15, yr);
+      enrichedFields.push('catalogue_release_year');
+    }
   }
   if (!current.catalogue_source_url && item.source_url) {
-    writeCellSafe_(sheet, rowNum, 16, sanitizeHttps_(item.source_url));
-    enrichedFields.push("catalogue_source_url");
+    var safeSrc = sanitizeHttps_(item.source_url);
+    if (safeSrc) {
+      writeCellSafe_(sheet, rowNum, 16, safeSrc);
+      enrichedFields.push('catalogue_source_url');
+    }
   }
 
   SpreadsheetApp.flush();
@@ -505,7 +2112,7 @@ function handleEnrich_(payload) {
     ok: true,
     record: rowToRecord_(rowNum, updatedRow, b9Rules),
     enriched_fields: enrichedFields,
-    provider: "kitsu",
+    provider: 'kitsu',
     matched_title: item.title || null,
   };
 }
@@ -519,31 +2126,32 @@ function handleDiagnostics_() {
 
   var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
   var colAVals = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 1).getDisplayValues();
-  var b9Formula = String(sheet.getRange("B9").getFormula() || "");
+  var b9Formula = String(sheet.getRange('B9').getFormula() || '');
   var b9Rules = extractB9Rules_(b9Formula);
-  var b9Valid = b9Formula.toUpperCase().indexOf("=MAP(") === 0;
+  var b9Upper = b9Formula.toUpperCase();
+  var b9Valid = b9Upper.indexOf('MAP') !== -1 && b9Upper.indexOf('IMAGE') !== -1;
   var fgFormulas = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 6, numRows, 2).getFormulas();
 
-  var f9Present = String(fgFormulas[0][0] || "").trim().charAt(0) === "=";
-  var g9Present = String(fgFormulas[0][1] || "").trim().charAt(0) === "=";
+  var f9Present = isProgressFormula_(String(fgFormulas[0][0] || ''), OMNIVERSE_CONFIG.FIRST_RECORD_ROW);
+  var g9Present = isSparklineFormula_(String(fgFormulas[0][1] || ''));
   var populatedRows = [];
   var rowsMissingFg = [];
 
   for (var i = 0; i < numRows; i++) {
     var rowNum = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
-    var hasName = String(colAVals[i][0] || "").trim().length > 0;
+    var hasName = String(colAVals[i][0] || '').trim().length > 0;
     if (hasName) {
       populatedRows.push(rowNum);
-      var fStr = String(fgFormulas[i][0] || "").trim();
-      var gStr = String(fgFormulas[i][1] || "").trim();
-      if (fStr.charAt(0) !== "=" || gStr.charAt(0) !== "=") {
+      var fStr = String(fgFormulas[i][0] || '').trim();
+      var gStr = String(fgFormulas[i][1] || '').trim();
+      if (!isProgressFormula_(fStr, rowNum) || !isSparklineFormula_(gStr)) {
         rowsMissingFg.push(rowNum);
       }
     }
   }
 
   var fgHealthy = f9Present && g9Present && rowsMissingFg.length === 0;
-  var overallStatus = (kpis.health.valid && b9Valid && fgHealthy) ? "healthy" : "degraded";
+  var overallStatus = (kpis.health.valid && b9Valid && fgHealthy) ? 'healthy' : 'degraded';
 
   return {
     ok: true,
@@ -554,7 +2162,7 @@ function handleDiagnostics_() {
       tab_name: sheet.getName(),
       latency_ms: Date.now() - startMs,
       error: null,
-      credential_source: "Google Apps Script Web App (/exec)",
+      credential_source: 'Google Apps Script Web App (/exec)',
     },
     kpis: kpis.health,
     formulas: {
@@ -571,24 +2179,27 @@ function handleDiagnostics_() {
 }
 
 function handleSearchKitsu_(payload) {
-  var externalId = String(payload.external_id || "").trim();
-  var q = String(payload.q || payload.query || "").trim();
+  var externalId = String(payload.external_id || '').trim();
+  var q = String(payload.q || payload.query || '').trim();
+  if (!externalId && q.length < 2) {
+    throw makeError_('Search query must be at least 2 characters.', 'validation_rule_error', 422);
+  }
   var limit = Math.max(1, Math.min(20, parseInt(payload.limit || 10, 10) || 10));
   var url = externalId
-    ? "https://kitsu.io/api/edge/anime/" + encodeURIComponent(externalId) + "?include=genres"
-    : "https://kitsu.io/api/edge/anime?filter[text]=" + encodeURIComponent(q) + "&page[limit]=" + limit + "&include=genres";
+    ? 'https://kitsu.io/api/edge/anime/' + encodeURIComponent(externalId) + '?include=genres'
+    : 'https://kitsu.io/api/edge/anime?filter[text]=' + encodeURIComponent(q) + '&page[limit]=' + limit + '&include=genres';
 
   var resp = UrlFetchApp.fetch(url, {
     muteHttpExceptions: true,
-    headers: { Accept: "application/vnd.api+json" },
+    headers: { Accept: 'application/vnd.api+json' },
   });
   if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) {
-    throw makeError_("Kitsu API returned HTTP " + resp.getResponseCode(), "catalog_provider_error", 502);
+    throw makeError_('Kitsu API returned HTTP ' + resp.getResponseCode(), 'catalog_provider_error', 502);
   }
   var raw = JSON.parse(resp.getContentText());
   var genreMap = {};
   (raw.included || []).forEach(function (entry) {
-    if (entry.type === "genres" && entry.attributes && entry.attributes.name) {
+    if (entry.type === 'genres' && entry.attributes && entry.attributes.name) {
       genreMap[String(entry.id)] = String(entry.attributes.name).trim();
     }
   });
@@ -596,65 +2207,74 @@ function handleSearchKitsu_(payload) {
   var results = entries.map(function (item) {
     var attrs = item.attributes || {};
     var titles = attrs.titles || {};
-    var title = attrs.canonicalTitle || titles.en || titles.en_jp || titles.ja_jp || "Untitled";
+    var title = attrs.canonicalTitle || titles.en || titles.en_jp || titles.ja_jp || 'Untitled';
     var posterImages = attrs.posterImage || {};
-    var poster = sanitizeHttps_(posterImages.large || posterImages.medium || posterImages.original || "");
+    var poster = sanitizeHttps_(posterImages.large || posterImages.medium || posterImages.original || '');
     var slug = attrs.slug || item.id;
     var genres = (((item.relationships || {}).genres || {}).data || [])
       .map(function (ref) { return genreMap[String(ref.id)]; })
       .filter(Boolean);
-    var startDate = String(attrs.startDate || "");
+    var startDate = String(attrs.startDate || '');
     var year = startDate.length >= 4 ? parseInt(startDate.slice(0, 4), 10) : null;
     var avg = attrs.averageRating ? Math.round((parseFloat(attrs.averageRating) / 10) * 100) / 100 : null;
     return {
       external_id: String(item.id),
-      provider: "kitsu",
-      domain: "anime",
+      provider: 'kitsu',
+      domain: 'anime',
       title: String(title).trim(),
       subtitle: titles.en_jp && titles.en_jp !== title ? String(titles.en_jp).trim() : null,
-      synopsis: String(attrs.synopsis || "").trim(),
+      synopsis: String(attrs.synopsis || '').trim(),
       release_year: isNaN(year) ? null : year,
-      episode_count: typeof attrs.episodeCount === "number" ? attrs.episodeCount : null,
+      episode_count: typeof attrs.episodeCount === 'number' ? attrs.episodeCount : null,
       status: attrs.status || null,
       rating: avg,
       genres: genres,
       poster_url: poster || null,
-      source_url: slug ? "https://kitsu.io/anime/" + slug : null,
+      source_url: slug ? 'https://kitsu.io/anime/' + slug : null,
     };
   });
-  return { ok: true, domain: "anime", provider: "kitsu", query: q, results: results };
+  return { ok: true, domain: 'anime', provider: 'kitsu', query: q, results: results };
 }
 
-/* ---------------- Internal Helpers ---------------- */
+/* ---------------- JSON Bridge Internal Helpers ---------------- */
 
 function writeCellSafe_(sheet, rowNum, colNum, value) {
   if (OMNIVERSE_CONFIG.PROTECTED_COLS[colNum]) {
     throw makeError_(
       "Refused write to protected column '" + OMNIVERSE_CONFIG.PROTECTED_COLS[colNum] + "'.",
-      "protected_cell_violation",
+      'protected_cell_violation',
       500
     );
   }
   sheet.getRange(rowNum, colNum).setValue(value);
 }
 
-function ensureFGFormulas_(sheet, targetRow) {
-  var f9 = String(sheet.getRange("F9").getFormula() || "").trim();
-  var g9 = String(sheet.getRange("G9").getFormula() || "").trim();
-  var curF = String(sheet.getRange(targetRow, 6).getFormula() || "").trim();
-  var curG = String(sheet.getRange(targetRow, 7).getFormula() || "").trim();
+function ensureBlankMetadataHeaders_(sheet) {
+  var headers = sheet.getRange(OMNIVERSE_CONFIG.HEADER_ROW, 13, 1, 4).getDisplayValues()[0];
+  for (var i = 0; i < CATALOGUE_METADATA_HEADERS.length; i++) {
+    if (!String(headers[i] || '').trim()) {
+      sheet.getRange(OMNIVERSE_CONFIG.HEADER_ROW, 13 + i).setValue(CATALOGUE_METADATA_HEADERS[i]);
+    }
+  }
+}
 
-  if (!curF && f9.charAt(0) === "=") {
+function ensureFGFormulas_(sheet, targetRow) {
+  var f9 = String(sheet.getRange('F9').getFormula() || '').trim();
+  var g9 = String(sheet.getRange('G9').getFormula() || '').trim();
+  var curF = String(sheet.getRange(targetRow, 6).getFormula() || '').trim();
+  var curG = String(sheet.getRange(targetRow, 7).getFormula() || '').trim();
+
+  if (!curF && f9.charAt(0) === '=') {
     sheet.getRange(targetRow, 6).setFormula(shiftRowFormula_(f9, OMNIVERSE_CONFIG.FIRST_RECORD_ROW, targetRow));
   }
-  if (!curG && g9.charAt(0) === "=") {
+  if (!curG && g9.charAt(0) === '=') {
     sheet.getRange(targetRow, 7).setFormula(shiftRowFormula_(g9, OMNIVERSE_CONFIG.FIRST_RECORD_ROW, targetRow));
   }
 }
 
 function shiftRowFormula_(formula, fromRow, toRow) {
   if (fromRow === toRow) return formula;
-  var out = "";
+  var out = '';
   var inQuote = false;
   var i = 0;
   var rowStr = String(fromRow);
@@ -666,7 +2286,9 @@ function shiftRowFormula_(formula, fromRow, toRow) {
       i++;
       continue;
     }
-    if (!inQuote) {
+    var prevCh = i > 0 ? formula.charAt(i - 1) : '';
+    var atBoundary = !prevCh || !/[A-Z0-9_$]/i.test(prevCh);
+    if (!inQuote && atBoundary) {
       var slice = formula.slice(i);
       var m = slice.match(/^(\$?[A-Z]{1,3})(\$?)([0-9]+)\b/i);
       if (m) {
@@ -696,9 +2318,9 @@ function readKpis_(sheet) {
 
   keys.forEach(function (k) {
     var cellRef = OMNIVERSE_CONFIG.KPI_CELLS[k];
-    var display = String(sheet.getRange(cellRef).getDisplayValue() || "").trim();
+    var display = String(sheet.getRange(cellRef).getDisplayValue() || '').trim();
     raw[cellRef] = display;
-    var cleaned = display.replace(/,/g, "").replace(/%$/, "").trim();
+    var cleaned = display.replace(/,/g, '').replace(/%$/, '').trim();
     var num = parseFloat(cleaned);
     if (!display || isNaN(num)) {
       values[k] = 0;
@@ -739,9 +2361,9 @@ function extractB9Rules_(b9Formula) {
 
 function resolveB9Poster_(title, b9Rules) {
   for (var i = 0; i < b9Rules.length; i++) {
-    var pat = b9Rules[i].pattern.replace(/^\(\?i\)/, "");
+    var pat = b9Rules[i].pattern.replace(/^\(\?i\)/, '');
     try {
-      if (new RegExp(pat, "i").test(title)) {
+      if (new RegExp(pat, 'i').test(title)) {
         return b9Rules[i].url;
       }
     } catch (_ignored) {}
@@ -750,49 +2372,49 @@ function resolveB9Poster_(title, b9Rules) {
 }
 
 function rowToRecord_(rowNum, row, b9Rules) {
-  var name = String(row[0] || "").trim();
+  var name = String(row[0] || '').trim();
   if (!name) return null;
 
   var status = normalizeStatus_(row[2]);
   var epNow = parseNonNegInt_(row[3], 0);
   var epTotal = parseNonNegInt_(row[4], 0);
-  var pct = parseProgress_(String(row[5] || ""), epNow, epTotal);
-  var ratingRaw = String(row[9] || "").replace(/,/g, "").trim();
+  var pct = parseProgress_(String(row[5] || ''), epNow, epTotal);
+  var ratingRaw = String(row[9] || '').replace(/,/g, '').trim();
   var rating = ratingRaw ? parseFloat(ratingRaw) : null;
   if (rating !== null && isNaN(rating)) rating = null;
   if (rating !== null) rating = Math.max(0, Math.min(10, Math.round(rating * 100) / 100));
 
-  var catPoster = String(row[12] || "").trim() || null;
-  var catYearRaw = String(row[14] || "").trim();
+  var catPoster = String(row[12] || '').trim() || null;
+  var catYearRaw = String(row[14] || '').trim();
   var catYear = catYearRaw ? parseInt(catYearRaw, 10) : null;
   if (catYear !== null && isNaN(catYear)) catYear = null;
-  var catSource = String(row[15] || "").trim() || null;
+  var catSource = String(row[15] || '').trim() || null;
 
   var resolvedPoster = catPoster;
-  var posterSource = catPoster ? "catalogue" : "none";
+  var posterSource = catPoster ? 'catalogue' : 'none';
   if (!resolvedPoster) {
     var fallback = resolveB9Poster_(name, b9Rules);
     if (fallback) {
       resolvedPoster = fallback;
-      posterSource = "sheet_b9_rule";
+      posterSource = 'sheet_b9_rule';
     }
   }
 
   return {
     row_number: rowNum,
-    slot_tier: rowNum >= OMNIVERSE_CONFIG.RESERVED_START_ROW ? "reserved" : "primary",
+    slot_tier: rowNum >= OMNIVERSE_CONFIG.RESERVED_START_ROW ? 'reserved' : 'primary',
     name: name,
     status: status,
     episode_watching_now: epNow,
     episodes_in_season: epTotal,
     progress_percent: pct,
-    genre: String(row[7] || "").trim(),
-    platform: String(row[8] || "").trim(),
+    genre: String(row[7] || '').trim(),
+    platform: String(row[8] || '').trim(),
     rating: rating,
-    notes: String(row[10] || "").trim(),
-    franchise: String(row[11] || "").trim(),
+    notes: String(row[10] || '').trim(),
+    franchise: String(row[11] || '').trim(),
     catalogue_poster_url: catPoster,
-    catalogue_synopsis: String(row[13] || "").trim(),
+    catalogue_synopsis: String(row[13] || '').trim(),
     catalogue_release_year: catYear,
     catalogue_source_url: catSource,
     resolved_poster_url: resolvedPoster,
@@ -826,8 +2448,8 @@ function parseRowNumber_(val) {
   var num = parseInt(val, 10);
   if (isNaN(num) || num < OMNIVERSE_CONFIG.FIRST_RECORD_ROW || num > OMNIVERSE_CONFIG.LAST_RECORD_ROW) {
     throw makeError_(
-      "row_number must be between " + OMNIVERSE_CONFIG.FIRST_RECORD_ROW + " and " + OMNIVERSE_CONFIG.LAST_RECORD_ROW + ".",
-      "validation_rule_error",
+      'row_number must be between ' + OMNIVERSE_CONFIG.FIRST_RECORD_ROW + ' and ' + OMNIVERSE_CONFIG.LAST_RECORD_ROW + '.',
+      'validation_rule_error',
       422
     );
   }
@@ -835,38 +2457,67 @@ function parseRowNumber_(val) {
 }
 
 function normalizeStatus_(raw) {
-  var cleaned = String(raw || "").trim().toLowerCase();
+  var cleaned = String(raw || '').trim().toLowerCase();
   for (var i = 0; i < OMNIVERSE_CONFIG.ALLOWED_STATUSES.length; i++) {
     if (OMNIVERSE_CONFIG.ALLOWED_STATUSES[i].toLowerCase() === cleaned) {
       return OMNIVERSE_CONFIG.ALLOWED_STATUSES[i];
     }
   }
-  return "Plan to Watch";
+  return 'Plan to Watch';
 }
 
 function validateBusinessRules_(status, epNow, epTotal) {
   if (epNow < 0 || epTotal < 0) {
-    throw makeError_("Episode counts must be >= 0.", "validation_rule_error", 422);
+    throw makeError_('Episode counts must be >= 0.', 'validation_rule_error', 422);
   }
-  if (epTotal === 0 && status !== "Plan to Watch") {
-    throw makeError_("episodes_in_season must be >= 1 unless status is 'Plan to Watch'.", "validation_rule_error", 422);
+  if (epTotal === 0 && status !== 'Plan to Watch') {
+    throw makeError_("episodes_in_season must be >= 1 unless status is 'Plan to Watch'.", 'validation_rule_error', 422);
   }
   if (epTotal > 0 && epNow > epTotal) {
-    throw makeError_("episode_watching_now (" + epNow + ") cannot exceed episodes_in_season (" + epTotal + ").", "validation_rule_error", 422);
+    throw makeError_('episode_watching_now (' + epNow + ') cannot exceed episodes_in_season (' + epTotal + ').', 'validation_rule_error', 422);
+  }
+  if (epTotal === 0 && epNow > 0) {
+    throw makeError_('episode_watching_now (' + epNow + ') cannot exceed episodes_in_season (0).', 'validation_rule_error', 422);
   }
 }
 
+function parseOptionalRating_(val) {
+  if (val === undefined || val === null || val === '') return '';
+  var num = Number(val);
+  if (isNaN(num) || num < 0 || num > 10) {
+    throw makeError_('rating must be a number between 0 and 10.', 'validation_rule_error', 422);
+  }
+  return Math.round(num * 100) / 100;
+}
+
+function parseOptionalYear_(val) {
+  if (val === undefined || val === null || val === '') return '';
+  var num = Number(val);
+  if (isNaN(num) || !Number.isInteger(num) || num < 1900 || num > 2100) {
+    throw makeError_('catalogue_release_year must be an integer between 1900 and 2100.', 'validation_rule_error', 422);
+  }
+  return num;
+}
+
 function parseNonNegInt_(val, fallback) {
-  if (val === undefined || val === null || String(val).trim() === "") return fallback;
-  var n = parseInt(String(val).replace(/,/g, ""), 10);
+  if (val === undefined || val === null || String(val).trim() === '') return fallback;
+  var n = parseInt(String(val).replace(/,/g, ''), 10);
   return isNaN(n) || n < 0 ? fallback : n;
+}
+
+function parseNonNegIntStrict_(val, fieldName) {
+  var num = Number(val);
+  if (isNaN(num) || !Number.isInteger(num) || num < 0) {
+    throw makeError_(fieldName + ' must be a non-negative integer.', 'validation_rule_error', 422);
+  }
+  return num;
 }
 
 function parseProgress_(rawF, epNow, epTotal) {
   if (rawF) {
     var cleaned = rawF.trim();
-    var isPct = cleaned.charAt(cleaned.length - 1) === "%";
-    var num = parseFloat(cleaned.replace(/%$/, "").trim());
+    var isPct = cleaned.charAt(cleaned.length - 1) === '%';
+    var num = parseFloat(cleaned.replace(/%$/, '').trim());
     if (!isNaN(num)) {
       if (isPct) return Math.round(Math.max(0, Math.min(100, num)) * 10) / 10;
       if (num >= 0 && num <= 1 && (epTotal === 0 || epNow <= epTotal)) {
@@ -882,10 +2533,10 @@ function parseProgress_(rawF, epNow, epTotal) {
 }
 
 function sanitizeHttps_(url) {
-  if (!url) return "";
+  if (!url) return '';
   var cleaned = String(url).trim();
-  if (cleaned.indexOf("http://") === 0) cleaned = "https://" + cleaned.slice(7);
-  return cleaned.indexOf("https://") === 0 ? cleaned : "";
+  if (cleaned.indexOf('http://') === 0) cleaned = 'https://' + cleaned.slice(7);
+  return cleaned.indexOf('https://') === 0 ? cleaned : '';
 }
 
 function hasField_(obj, key) {
@@ -894,7 +2545,7 @@ function hasField_(obj, key) {
 
 function makeError_(message, code, statusCode, context) {
   var err = new Error(message);
-  err.code = code || "apps_script_error";
+  err.code = code || 'apps_script_error';
   err.statusCode = statusCode || 400;
   err.context = context || {};
   return err;
@@ -910,7 +2561,7 @@ function jsonErrorOutput_(err) {
   return jsonOutput_({
     ok: false,
     error: err && err.message ? err.message : String(err),
-    error_code: (err && err.code) || "apps_script_error",
+    error_code: (err && err.code) || 'apps_script_error',
     status_code: (err && err.statusCode) || 400,
     context: (err && err.context) || {},
   });

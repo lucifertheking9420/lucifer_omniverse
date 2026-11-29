@@ -120,6 +120,12 @@ class AppsScriptGateway:
 
         is_html = "text/html" in content_type or text.lstrip().startswith("<")
         if is_html:
+            if self._url.rstrip("/").endswith("/dev"):
+                raise ConfigurationError(
+                    "APPS_SCRIPT_WEB_APP_URL points to a '/dev' test URL which returned HTML. "
+                    "Use your deployed '/exec' Web App URL with 'Execute as: Me' and "
+                    "'Who has access: Anyone'."
+                )
             if "script function not found" in lowered:
                 raise ConfigurationError(
                     "Apps Script reported 'Script function not found'. "

@@ -13,6 +13,8 @@ from app.core.exceptions import (
     ConfigurationError,
     DuplicateEntryError,
     OptimisticLockError,
+    ProtectedCellError,
+    SheetCapacityError,
     ValidationRuleError,
 )
 from app.domain.constants import AnimeStatus
@@ -21,7 +23,7 @@ from app.providers.stubs import TMDBCatalogProvider
 from app.repositories.apps_script_gateway import AppsScriptGateway
 from app.repositories.apps_script_repo import AppsScriptAnimeRepository
 from app.schemas.anime import AnimeCreateRequest, AnimePatchRequest
-from app.schemas.catalog import DomainInfo
+from app.schemas.catalog import CatalogItem, DomainInfo
 from app.services.tracker_service import MediaDomainRegistry, MediaTrackerService
 
 
@@ -106,7 +108,7 @@ def _mock_apps_script_transport(captured_requests: List[Dict[str, Any]]) -> http
                 },
             )
 
-        if action == "bootstrap":
+        if action in ("bootstrap", "getData"):
             return httpx.Response(
                 200,
                 json={
@@ -131,6 +133,38 @@ def _mock_apps_script_transport(captured_requests: List[Dict[str, Any]]) -> http
                         "reserved_remaining": 18,
                     },
                     "fetched_at": "2026-11-29T08:00:00Z",
+                },
+            )
+
+        if action == "getStats":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "kpis": {
+                        "total_seasons": 51,
+                        "completed_anime": 19,
+                        "episodes_watched": 2713,
+                        "hours_watched": 1085.2,
+                        "active_series": 4,
+                        "average_rating": 9.05,
+                    },
+                    "total_records": 1,
+                },
+            )
+
+        if action == "getById":
+            row_num = int(payload.get("rowNumber") or request.url.params.get("rowNumber") or 59)
+            return httpx.Response(200, json={"ok": True, "record": _sample_record(row_num, "Dandadan", 2)})
+
+        if action == "searchKitsu":
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "domain": "anime",
+                    "provider": "kitsu",
+                    "results": [{"external_id": "46231", "title": "Frieren: Beyond Journey's End"}],
                 },
             )
 
@@ -169,6 +203,20 @@ def _mock_apps_script_transport(captured_requests: List[Dict[str, Any]]) -> http
             return httpx.Response(
                 200,
                 json={"ok": True, "record": _sample_record(59, "Dandadan", 3)},
+            )
+
+        if action == "enrich":
+            rec = _sample_record(int(payload["rowNumber"]), payload["expectedName"], 2)
+            rec["catalogue_synopsis"] = payload["catalog_item"]["synopsis"]
+            return httpx.Response(
+                200,
+                json={
+                    "ok": True,
+                    "record": rec,
+                    "enriched_fields": ["catalogue_synopsis"],
+                    "provider": "kitsu",
+                    "matched_title": payload["catalog_item"]["title"],
+                },
             )
 
         if action == "delete":
@@ -363,3 +411,126 @@ def test_python_jinja_web_ui_and_api_with_apps_script_repo() -> None:
     b3 = tc.get("/api/v1/anime/bootstrap")
     assert b3.status_code == 200
     assert b3.json()["cached"] is False
+
+
+def test_apps_script_bridge_actions_guardrails_and_error_edge_cases() -> None:
+    captured: List[Dict[str, Any]] = []
+    client = httpx.Client(transport=_mock_apps_script_transport(captured), follow_redirects=True)
+    gw = AppsScriptGateway("https://script.google.com/macros/s/AKfycbTestDeployId/exec", client=client)
+    settings = Settings(
+        apps_script_web_app_url="https://script.google.com/macros/s/AKfycbTestDeployId/exec",
+        storage_backend="apps_script",
+    )
+    repo = AppsScriptAnimeRepository(gateway=gw, settings=settings)
+
+    # Read actions (getData, getStats, getById, searchKitsu)
+    assert gw.call_get("getData")["ok"] is True
+    assert gw.call_post("getStats")["total_records"] == 1
+    assert gw.call_post("getById", {"rowNumber": 59})["record"]["name"] == "Dandadan"
+    assert gw.call_post("searchKitsu", {"q": "Frieren"})["results"][0]["external_id"] == "46231"
+
+    # Enrich action passes catalog item and preserves protected columns
+    enriched = repo.enrich(
+        59,
+        "Dandadan",
+        CatalogItem(
+            external_id="123",
+            provider="kitsu",
+            domain="anime",
+            title="Dandadan",
+            synopsis="Updated synopsis from Kitsu.",
+        ),
+        "kitsu",
+    )
+    assert enriched.enriched_fields == ["catalogue_synopsis"]
+    assert enriched.record.catalogue_synopsis == "Updated synopsis from Kitsu."
+
+    # Guardrails block invalid row bounds & episode rules BEFORE calling Apps Script
+    calls_before = len(captured)
+    with pytest.raises(ValidationRuleError):
+        repo.patch(78, AnimePatchRequest(expected_name="Out of Bounds", episode_delta=1))
+    with pytest.raises(ValidationRuleError):
+        repo.patch(
+            59,
+            AnimePatchRequest(
+                expected_name="Dandadan",
+                status=AnimeStatus.ONGOING,
+                episode_watching_now=13,
+                episodes_in_season=12,
+            ),
+        )
+    with pytest.raises(ValidationRuleError):
+        repo.patch(
+            59,
+            AnimePatchRequest(
+                expected_name="Dandadan",
+                status=AnimeStatus.ONGOING,
+                episodes_in_season=0,
+            ),
+        )
+    assert len(captured) == calls_before
+
+    # /dev URL hint, non-JSON payload, timeout, and structured Apps Script error mapping
+    def dev_html_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Type": "text/html"}, text="<html>dev</html>")
+
+    gw_dev = AppsScriptGateway(
+        "https://script.google.com/macros/s/test/dev",
+        client=httpx.Client(transport=httpx.MockTransport(dev_html_handler)),
+    )
+    with pytest.raises(ConfigurationError) as exc_dev:
+        gw_dev.call_get("diagnostics")
+    assert "/exec" in str(exc_dev.value)
+
+    def plain_text_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, headers={"Content-Type": "text/plain"}, text="Internal Error")
+
+    gw_txt = AppsScriptGateway(
+        "https://script.google.com/macros/s/test/exec",
+        client=httpx.Client(transport=httpx.MockTransport(plain_text_handler)),
+    )
+    with pytest.raises(ConfigurationError):
+        gw_txt.call_post("bootstrap")
+
+    def protected_err_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "ok": False,
+                "error": "Refused write to protected column 'B'.",
+                "error_code": "protected_cell_violation",
+            },
+        )
+
+    gw_prot = AppsScriptGateway(
+        "https://script.google.com/macros/s/test/exec",
+        client=httpx.Client(transport=httpx.MockTransport(protected_err_handler)),
+    )
+    with pytest.raises(ProtectedCellError):
+        gw_prot.call_post("update", {"rowNumber": 59})
+
+    def capacity_err_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={"ok": False, "error": "All 69 slots are full.", "error_code": "sheet_capacity_full"},
+        )
+
+    gw_cap = AppsScriptGateway(
+        "https://script.google.com/macros/s/test/exec",
+        client=httpx.Client(transport=httpx.MockTransport(capacity_err_handler)),
+    )
+    with pytest.raises(SheetCapacityError):
+        gw_cap.call_post("add", {"name": "Overflow"})
+
+    def missing_record_handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True})
+
+    repo_bad = AppsScriptAnimeRepository(
+        gateway=AppsScriptGateway(
+            "https://script.google.com/macros/s/test/exec",
+            client=httpx.Client(transport=httpx.MockTransport(missing_record_handler)),
+        ),
+        settings=settings,
+    )
+    with pytest.raises(ConfigurationError):
+        repo_bad.create(AnimeCreateRequest(name="Test", status=AnimeStatus.PLAN_TO_WATCH))

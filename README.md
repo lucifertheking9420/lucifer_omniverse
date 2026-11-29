@@ -1,15 +1,16 @@
 # Lucifer Omniverse (`lucifer_omniverse`)
 
-A production-grade, modular, mobile-first personal media tracking application built with **FastAPI (Python)**, **Google Sheets API**, and a dark executive **React + Vite + Tailwind CSS Progressive Web App (PWA)**.
-
-Designed to run **100% free** on **Render (Free Web Service)** + **Vercel (Hobby Plan)** with **Google Sheets** as the database, and ready to wrap into an Android/iOS app via Capacitor or TWA.
+A modular, mobile-first personal media tracking application where **Python (FastAPI + Jinja2)** owns the UI/UX and connects directly to your **Google Apps Script Web App (`/exec` URL)** to read and update your **Google Sheet (`Anime Watchlist`)** — with **no external Render/Vercel hosting or service-account JSON required**.
 
 ---
 
 ## Architecture & Sheet Safety Guarantees
 
+- **Python-Owned UI/UX (`backend/app/web/`, `templates/`, `static/`):**
+  - FastAPI serves the dark mobile-first Anime Tracker UI at `/` (KPI summary cards, live search + Kitsu universal discovery, one-tap `+1 Ep`, add/edit/delete/enrich modals, mobile edge-swipe back, and sync activity indicators).
+  - Every UI click routes through `AppsScriptGateway` (handling Apps Script's HTTP `302` redirects, non-JSON login/HTML error diagnostics, and short-lived TTL caching invalidated on writes).
 - **Omniverse Modular Registry (`MediaDomainRegistry` & `MediaTrackerService`):**
-  - `anime` is active as Module 1 (`GoogleSheetsAnimeRepository` + `KitsuCatalogProvider`).
+  - `anime` is active as Module 1 (`AppsScriptAnimeRepository` + `KitsuCatalogProvider`, with direct `GoogleSheetsAnimeRepository` fallback if needed).
   - `movies` is registered as Module 2 (`TMDBCatalogProvider` scaffold) so new domains plug in without rewriting auth, caching, routing, or the core UI shell.
 - **Strict Spreadsheet Brain Protection (`Anime Watchlist`):**
   - Target Spreadsheet ID: `1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4`
@@ -21,36 +22,35 @@ Designed to run **100% free** on **Render (Free Web Service)** + **Vercel (Hobby
 
 ---
 
-## 1. Google Cloud Service Account & Sheet Sharing
+## 1. Google Apps Script JSON + HTML Bridge (`apps_script/Code.gs`)
 
-1. Create a Service Account in [Google Cloud Console](https://console.cloud.google.com/) with **Google Sheets API** enabled and download its JSON key.
-2. Open your Google Sheet (`1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4`) → **Share** → add the service account's `client_email` as **Editor**.
-3. Save the local key at `backend/credentials.json` (already ignored by `.gitignore`).
+1. Open your bound Google Apps Script project from your Google Sheet (**Extensions → Apps Script**).
+2. Replace `Code.gs` with [apps_script/Code.gs](apps_script/Code.gs) — it preserves your existing `Index.html` browser tracker functions (`getAppBootstrapData`, `addAnime`, `updateAnime`, `deleteAnime`, etc.) and adds `doPost(e)` + dual-mode `doGet(e)` (`?mode=json&action=...`).
+3. Click **Deploy → Manage deployments → Edit (pencil) → Version: New version → Deploy** (or **New deployment → Web app** with **Execute as: Me** and **Who has access: Anyone**) to keep your `/exec` link active.
+4. Copy the `/exec` URL into `backend/.env` as `APPS_SCRIPT_WEB_APP_URL=https://script.google.com/macros/s/.../exec`.
 
 ---
 
-## 2. Local Development
-
-### Backend (`FastAPI`)
+## 2. Run Locally (Python FastAPI + Jinja2 UI)
 
 ```bash
 cd backend
 cp .env.example .env
-# Verify GOOGLE_SHEET_ID and GOOGLE_APPLICATION_CREDENTIALS=credentials.json in backend/.env
+# Set APPS_SCRIPT_WEB_APP_URL=https://script.google.com/macros/s/.../exec in backend/.env
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-### Frontend (`React + Vite PWA`)
+Open `http://127.0.0.1:8000/` in your browser (or your LAN IP on mobile).
+
+### Verify Tests & Linting
 
 ```bash
-cd frontend
-cp .env.example .env.local
-# Local dev can use http://localhost:8000 or leave VITE_API_BASE_URL empty to use Vite's /api proxy
-npm install
-npm run dev
+cd backend
+.venv/bin/ruff check .
+.venv/bin/pytest
 ```
 
 ---

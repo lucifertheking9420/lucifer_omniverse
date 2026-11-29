@@ -116,11 +116,41 @@ class AppsScriptAnimeRepository(MediaRepository):
             "catalogue_source_url": payload.catalogue_source_url,
         }
         data = self._gateway.call_post("add", req_payload)
-        return AnimeRecord.model_validate(data["record"])
+        record_raw = data.get("record")
+        if not isinstance(record_raw, dict):
+            raise ConfigurationError(
+                "Apps Script 'add' response did not include a valid 'record' object."
+            )
+        return AnimeRecord.model_validate(record_raw)
 
     def patch(self, row_number: int, payload: AnimePatchRequest) -> AnimeRecord:
         _validate_row_bounds(row_number)
         fields_set = payload.model_fields_set
+        if (
+            "episodes_in_season" in fields_set
+            and payload.episodes_in_season == 0
+            and "status" in fields_set
+            and payload.status is not None
+            and payload.status != AnimeStatus.PLAN_TO_WATCH
+        ):
+            from app.core.exceptions import ValidationRuleError
+
+            raise ValidationRuleError(
+                "episodes_in_season must be >= 1 unless status is 'Plan to Watch'."
+            )
+        if (
+            payload.episode_delta is None
+            and "episode_watching_now" in fields_set
+            and payload.episode_watching_now is not None
+            and "episodes_in_season" in fields_set
+            and payload.episodes_in_season is not None
+        ):
+            _validate_episode_rules(
+                payload.status or AnimeStatus.ONGOING,
+                payload.episode_watching_now,
+                payload.episodes_in_season,
+            )
+
         req_payload: Dict[str, Any] = {
             "rowNumber": row_number,
             "expectedName": payload.expected_name,
@@ -151,7 +181,12 @@ class AppsScriptAnimeRepository(MediaRepository):
                 req_payload[optional_field] = getattr(payload, optional_field)
 
         data = self._gateway.call_post("update", req_payload)
-        return AnimeRecord.model_validate(data["record"])
+        record_raw = data.get("record")
+        if not isinstance(record_raw, dict):
+            raise ConfigurationError(
+                "Apps Script 'update' response did not include a valid 'record' object."
+            )
+        return AnimeRecord.model_validate(record_raw)
 
     def delete(self, row_number: int, expected_name: str) -> DeleteResponse:
         _validate_row_bounds(row_number)
@@ -189,8 +224,13 @@ class AppsScriptAnimeRepository(MediaRepository):
                 "catalog_item": item.model_dump(),
             },
         )
+        record_raw = data.get("record")
+        if not isinstance(record_raw, dict):
+            raise ConfigurationError(
+                "Apps Script 'enrich' response did not include a valid 'record' object."
+            )
         return AnimeEnrichResponse(
-            record=AnimeRecord.model_validate(data["record"]),
+            record=AnimeRecord.model_validate(record_raw),
             enriched_fields=list(data.get("enriched_fields") or []),
             provider=str(data.get("provider") or provider_name),
             matched_title=data.get("matched_title") or item.title,
