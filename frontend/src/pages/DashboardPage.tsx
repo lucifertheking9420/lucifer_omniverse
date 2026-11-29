@@ -1,0 +1,200 @@
+import { Flame, Layers, Tv } from "lucide-react";
+import { AnimeCard } from "../components/AnimeCard";
+import { KpiStrip } from "../components/KpiStrip";
+import {
+  ANIME_STATUSES,
+  type AnimeBootstrapResponse,
+  type AnimeRecord,
+} from "../types/media";
+import { STATUS_STYLES } from "../utils/status";
+
+interface DashboardPageProps {
+  data: AnimeBootstrapResponse;
+  updatingRows: Record<number, boolean>;
+  enrichingRows: Record<number, boolean>;
+  onIncrementEpisode: (record: AnimeRecord) => void;
+  onEdit: (record: AnimeRecord) => void;
+  onEnrich: (record: AnimeRecord) => void;
+  onOpenWatchlistOngoing: () => void;
+}
+
+export function DashboardPage({
+  data,
+  updatingRows,
+  enrichingRows,
+  onIncrementEpisode,
+  onEdit,
+  onEnrich,
+  onOpenWatchlistOngoing,
+}: DashboardPageProps) {
+  const ongoing = data.records.filter((r) => r.status === "Ongoing");
+  const totalRecords = data.records.length || 1;
+
+  const statusCounts = ANIME_STATUSES.map((status) => ({
+    status,
+    count: data.records.filter((r) => r.status === status).length,
+  }));
+
+  const platformCounts = Object.entries(
+    data.records.reduce<Record<string, number>>((acc, r) => {
+      const key = r.platform.trim() || "Unspecified";
+      acc[key] = (acc[key] || 0) + 1;
+      return acc;
+    }, {})
+  )
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5);
+
+  const capacityPct = Math.round(
+    (data.capacity.used_slots / Math.max(1, data.capacity.total_slots)) * 100
+  );
+
+  return (
+    <div className="space-y-5">
+      <KpiStrip kpis={data.kpis} />
+
+      {/* Continue Watching */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Flame className="h-4 w-4 text-cyan-400" />
+            <h2 className="text-sm font-bold uppercase tracking-wider text-slate-200">
+              Continue Watching ({ongoing.length})
+            </h2>
+          </div>
+          {ongoing.length > 0 && (
+            <button
+              type="button"
+              onClick={onOpenWatchlistOngoing}
+              className="text-xs font-semibold text-cyan-300 hover:text-cyan-200"
+            >
+              View all →
+            </button>
+          )}
+        </div>
+
+        {ongoing.length === 0 ? (
+          <div className="rounded-2xl border border-dashed border-slate-800 bg-slate-900/40 p-6 text-center text-xs text-slate-400">
+            No ongoing anime right now. Tap <strong>+</strong> to start tracking a series.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {ongoing.slice(0, 4).map((record) => (
+              <AnimeCard
+                key={record.row_number}
+                record={record}
+                isUpdating={Boolean(updatingRows[record.row_number])}
+                isEnriching={Boolean(enrichingRows[record.row_number])}
+                onIncrementEpisode={onIncrementEpisode}
+                onEdit={onEdit}
+                onEnrich={onEnrich}
+              />
+            ))}
+          </div>
+        )}
+      </section>
+
+      {/* Executive Breakdown Panels */}
+      <section className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        {/* Status Mix */}
+        <div className="rounded-2xl border border-slate-800/90 bg-[#111827]/90 p-4">
+          <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            Status Distribution
+          </h3>
+          <div className="mt-3 space-y-2.5">
+            {statusCounts.map(({ status, count }) => {
+              const pct = Math.round((count / totalRecords) * 100);
+              const style = STATUS_STYLES[status];
+              return (
+                <div key={status}>
+                  <div className="mb-1 flex items-center justify-between text-xs">
+                    <span className="flex items-center gap-1.5 text-slate-300">
+                      <span className={`h-2 w-2 rounded-full ${style.dot}`} />
+                      {status}
+                    </span>
+                    <span className="font-semibold text-slate-400 tabular-nums">
+                      {count} ({pct}%)
+                    </span>
+                  </div>
+                  <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full rounded-full ${style.bar}`}
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Platform Mix */}
+        <div className="rounded-2xl border border-slate-800/90 bg-[#111827]/90 p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              Top Platforms
+            </h3>
+            <Tv className="h-3.5 w-3.5 text-slate-500" />
+          </div>
+          <div className="mt-3 space-y-2">
+            {platformCounts.length === 0 ? (
+              <p className="text-xs text-slate-500">No platform metadata yet.</p>
+            ) : (
+              platformCounts.map(([plat, count]) => (
+                <div
+                  key={plat}
+                  className="flex items-center justify-between rounded-xl border border-slate-800/70 bg-slate-900/60 px-3 py-2 text-xs"
+                >
+                  <span className="font-medium text-slate-200">{plat}</span>
+                  <span className="rounded-md bg-slate-800 px-2 py-0.5 font-semibold text-cyan-300 tabular-nums">
+                    {count}
+                  </span>
+                </div>
+              ))
+            )}
+          </div>
+        </div>
+
+        {/* Spreadsheet Capacity */}
+        <div className="rounded-2xl border border-slate-800/90 bg-[#111827]/90 p-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+              Sheet Row Capacity
+            </h3>
+            <Layers className="h-3.5 w-3.5 text-slate-500" />
+          </div>
+          <div className="mt-3">
+            <div className="flex items-baseline justify-between">
+              <span className="text-2xl font-bold text-slate-100 tabular-nums">
+                {data.capacity.used_slots} / {data.capacity.total_slots}
+              </span>
+              <span className="text-xs font-semibold text-emerald-300 tabular-nums">
+                {data.capacity.remaining_slots} free
+              </span>
+            </div>
+            <div className="mt-2 h-2 overflow-hidden rounded-full bg-slate-800">
+              <div
+                className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-indigo-500"
+                style={{ width: `${capacityPct}%` }}
+              />
+            </div>
+            <div className="mt-3 grid grid-cols-2 gap-2 text-[11px]">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-2">
+                <div className="text-slate-400">Primary (9–58)</div>
+                <div className="mt-0.5 font-bold text-slate-200 tabular-nums">
+                  {data.capacity.primary_used} used • {data.capacity.primary_remaining} free
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-2">
+                <div className="text-slate-400">Reserved (59–77)</div>
+                <div className="mt-0.5 font-bold text-cyan-300 tabular-nums">
+                  {data.capacity.reserved_used} used • {data.capacity.reserved_remaining} free
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}

@@ -1,0 +1,52 @@
+# Environment & Secrets (NEVER commit credentials)
+.env
+.env.*
+backend/.env
+!.env.example
+!backend/.env.example
+*.pem
+*.key
+credentials.json
+backend/credentials.json
+*service-account*.json
+*service_account*.json
+*credentials*.json
+google-credentials*.json
+secrets/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.Python
+.venv/
+venv/
+ENV/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+htmlcov/
+.coverage
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+frontend/dist-ssr/
+*.local
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Mobile / Capacitor / TWA artifacts
+android/
+ios/
+.capacitor/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
