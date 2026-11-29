@@ -8,6 +8,9 @@ from app.core.config import Settings, get_settings
 from app.providers.kitsu import KitsuCatalogProvider
 from app.providers.stubs import TMDBCatalogProvider
 from app.repositories.anime_sheets_repo import GoogleSheetsAnimeRepository
+from app.repositories.apps_script_gateway import AppsScriptGateway
+from app.repositories.apps_script_repo import AppsScriptAnimeRepository
+from app.repositories.base import MediaRepository
 from app.repositories.sheets_gateway import GSpreadSheetGateway
 from app.schemas.catalog import DomainInfo
 from app.services.tracker_service import MediaDomainRegistry, MediaTrackerService
@@ -17,6 +20,9 @@ from app.services.tracker_service import MediaDomainRegistry, MediaTrackerServic
 def _build_default_service(
     spreadsheet_id: str,
     anime_tab: str,
+    apps_script_url: str,
+    apps_script_timeout: float,
+    storage_backend: str,
     creds_path: str,
     creds_b64: str,
     creds_json: str,
@@ -26,8 +32,22 @@ def _build_default_service(
     tmdb_key: str,
 ) -> MediaTrackerService:
     settings = get_settings()
-    gateway = GSpreadSheetGateway(settings)
-    anime_repo = GoogleSheetsAnimeRepository(gateway=gateway, settings=settings)
+    use_apps_script = storage_backend == "apps_script" or (
+        storage_backend == "auto" and bool(apps_script_url.strip())
+    )
+    anime_repo: MediaRepository
+    if use_apps_script:
+        script_gw = AppsScriptGateway(
+            web_app_url=apps_script_url,
+            timeout_seconds=apps_script_timeout,
+        )
+        anime_repo = AppsScriptAnimeRepository(gateway=script_gw, settings=settings)
+        storage_target = f"Google Apps Script /exec ({anime_tab})"
+    else:
+        gateway = GSpreadSheetGateway(settings)
+        anime_repo = GoogleSheetsAnimeRepository(gateway=gateway, settings=settings)
+        storage_target = f"Google Sheets ({anime_tab})"
+
     kitsu_provider = KitsuCatalogProvider(
         base_url=kitsu_url,
         timeout_seconds=catalog_timeout,
@@ -40,9 +60,9 @@ def _build_default_service(
             id="anime",
             label="Anime",
             status="active",
-            description="Seasonal anime tracker synced with Google Sheets & Kitsu metadata.",
+            description="Seasonal anime tracker synced via Google Apps Script / Sheets & Kitsu metadata.",
             catalog_provider="kitsu",
-            storage_target=f"Google Sheets ({anime_tab})",
+            storage_target=storage_target,
         ),
         repository=anime_repo,
         catalog_provider=kitsu_provider,
@@ -69,6 +89,9 @@ def get_tracker_service(
     return _build_default_service(
         spreadsheet_id=settings.google_spreadsheet_id,
         anime_tab=settings.anime_sheet_tab,
+        apps_script_url=settings.apps_script_web_app_url,
+        apps_script_timeout=settings.apps_script_timeout_seconds,
+        storage_backend=settings.storage_backend,
         creds_path=settings.google_application_credentials,
         creds_b64=settings.google_service_account_base64,
         creds_json=settings.google_service_account_json,

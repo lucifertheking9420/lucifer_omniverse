@@ -1,7 +1,7 @@
 """Application configuration loaded exclusively from environment variables."""
 
 from functools import lru_cache
-from typing import Any, List
+from typing import Any, List, Literal
 
 from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -45,6 +45,11 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
     jwt_algorithm: str = "HS256"
 
+    # Google Apps Script JSON Bridge (/exec)
+    apps_script_web_app_url: str = ""
+    apps_script_timeout_seconds: float = Field(default=30.0, gt=1.0, le=120.0)
+    storage_backend: Literal["auto", "apps_script", "sheets"] = "auto"
+
     # Google Sheets ("Brain")
     google_spreadsheet_id: str = Field(
         default="1TB4LZfmLRSVJ_1MpeJZbEUA4av7N2O8Bdx2ZaoVJ1y4",
@@ -64,7 +69,7 @@ class Settings(BaseSettings):
     tmdb_api_key: str = ""
     mal_client_id: str = ""
 
-    @field_validator("google_spreadsheet_id", "anime_sheet_tab", mode="before")
+    @field_validator("google_spreadsheet_id", "anime_sheet_tab", "apps_script_web_app_url", mode="before")
     @classmethod
     def sanitize_sheet_identifiers(cls, value: Any) -> Any:
         return _clean_env_str(value)
