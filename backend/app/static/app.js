@@ -61,6 +61,7 @@
       controlsVisible: true,
       isFullscreen: false,
       cssFullscreen: false,
+      cssLandscape: false,
       screenLocked: false,
       lockHintVisible: false,
       settingsOpen: false,
@@ -1555,6 +1556,7 @@
 
   const CONTROLS_HIDE_DELAY_MS = 3500;
   const DOUBLE_TAP_WINDOW_MS = 320;
+  const LOCK_HINT_HIDE_DELAY_MS = 3000;
   const IFRAME_LOAD_TIMEOUT_MS = 8000;
   const AUTO_NEXT_COUNTDOWN_SEC = 5;
   const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
@@ -1609,6 +1611,7 @@
         controlsVisible: true,
         isFullscreen: false,
         cssFullscreen: false,
+        cssLandscape: false,
         screenLocked: false,
         lockHintVisible: false,
         settingsOpen: false,
@@ -1696,7 +1699,7 @@
         state.player.lockHintVisible = false;
         const p = document.getElementById("player-unlock-pill");
         if (p) p.classList.add("hidden");
-      }, CONTROLS_HIDE_DELAY_MS);
+      }, LOCK_HINT_HIDE_DELAY_MS);
     },
     scheduleHide(videoEl = null) {
       this.clear();
@@ -1794,7 +1797,17 @@
 
   const PlayerFullscreen = {
     _bound: false,
+    _hadNativeFs: false,
+    _wantsLandscape: false,
+    _landscapeCheckTimer: null,
     _onChangeHandler: null,
+    _onViewportHandler: null,
+    _clearLandscapeTimer() {
+      if (this._landscapeCheckTimer !== null) {
+        clearTimeout(this._landscapeCheckTimer);
+        this._landscapeCheckTimer = null;
+      }
+    },
     getNativeElement() {
       return (
         document.fullscreenElement ||
@@ -1804,17 +1817,35 @@
         null
       );
     },
-    isActive() {
-      return Boolean(this.getNativeElement() || state.player.cssFullscreen);
+    isPortraitViewport() {
+      const w = Number(window.innerWidth || 0);
+      const h = Number(window.innerHeight || 0);
+      return h > w;
     },
-    _lockLandscape() {
+    isMobileDevice() {
+      const coarse = typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches;
+      const uaMobile = /Android|iPhone|iPad|iPod|Mobile|webOS/i.test(String(navigator.userAgent || ""));
+      const smallScreen =
+        Number(window.innerWidth || 0) > 0 && (this.isPortraitViewport() || window.innerWidth <= 820);
+      return Boolean(coarse || uaMobile || smallScreen);
+    },
+    isActive() {
+      return Boolean(this.getNativeElement() || state.player.cssFullscreen || state.player.cssLandscape);
+    },
+    async _lockLandscape() {
       try {
         const lockFn = window.screen?.orientation?.lock;
         if (typeof lockFn === "function") {
-          const res = lockFn.call(window.screen.orientation, "landscape");
-          if (res && typeof res.catch === "function") res.catch(() => {});
+          try {
+            await lockFn.call(window.screen.orientation, "landscape");
+            return true;
+          } catch {
+            await lockFn.call(window.screen.orientation, "landscape-primary");
+            return true;
+          }
         }
       } catch {}
+      return false;
     },
     _unlockOrientation() {
       try {
@@ -1824,19 +1855,23 @@
       } catch {}
     },
     syncUi() {
-      const wasActive = state.player.isFullscreen;
       const active = this.isActive();
       state.player.isFullscreen = active;
       const stage = document.getElementById("player-stage");
       const drawer = document.getElementById("watch-player-drawer");
       const fsBtn = document.getElementById("ctrl-fs-btn");
       const fsFallback = document.getElementById("watch-fs-fallback");
+      const useCssFs = Boolean(state.player.cssFullscreen || state.player.cssLandscape);
       if (stage) {
         stage.classList.toggle("is-fullscreen", active);
-        stage.classList.toggle("is-css-fullscreen", Boolean(state.player.cssFullscreen));
+        stage.classList.toggle("is-css-fullscreen", useCssFs);
+        stage.classList.toggle("is-css-landscape", Boolean(state.player.cssLandscape));
       }
       if (drawer) {
-        drawer.classList.toggle("is-css-fullscreen", Boolean(state.player.cssFullscreen));
+        drawer.classList.toggle("is-css-fullscreen", useCssFs);
+      }
+      if (document.body?.classList) {
+        document.body.classList.toggle("watch-fs-lock", Boolean(active && useCssFs));
       }
       if (fsBtn) {
         fsBtn.classList.toggle("active", active);
@@ -1846,43 +1881,79 @@
       if (fsFallback) {
         fsFallback.textContent = active ? "Exit Fullscreen" : "Fullscreen";
       }
-      if (active && !wasActive) {
-        this._lockLandscape();
-      } else if (!active && wasActive) {
-        this._unlockOrientation();
-      }
       PlayerOverlayTimer.onPlaybackStateChange(document.getElementById("watch-video"));
     },
-    enterCssFallback() {
+    enterCssFallback(forceLandscape = false) {
       state.player.cssFullscreen = true;
+      state.player.cssLandscape = Boolean(
+        forceLandscape || ((this._wantsLandscape || this.isMobileDevice()) && this.isPortraitViewport())
+      );
       this.syncUi();
+    },
+    _schedulePortraitLandscapeFallback() {
+      this._clearLandscapeTimer();
+      this._landscapeCheckTimer = setTimeout(() => {
+        this._landscapeCheckTimer = null;
+        if (!state.player.open) return;
+        if (!this.getNativeElement() && !state.player.cssFullscreen) {
+          this.enterCssFallback();
+          return;
+        }
+        if (this.isActive() && this._wantsLandscape && this.isPortraitViewport()) {
+          this.enterCssFallback(true);
+        }
+      }, 150);
     },
     enter() {
       const stage = document.getElementById("player-stage");
       if (!stage) return;
-      this._lockLandscape();
+      this._clearLandscapeTimer();
+      if (state.player.screenLocked || state.player.lockHintVisible) {
+        PlayerControls.setScreenLocked(false);
+      }
+      this._wantsLandscape = Boolean(this.isMobileDevice() || this.isPortraitViewport());
+
+      const afterNativeFullscreen = async (nativeOk) => {
+        const locked = await this._lockLandscape();
+        if (!state.player.open) return;
+        if (!nativeOk) {
+          this.enterCssFallback();
+          return;
+        }
+        if (!locked && this._wantsLandscape && this.isPortraitViewport()) {
+          this.enterCssFallback(true);
+          return;
+        }
+        this._schedulePortraitLandscapeFallback();
+      };
+
       try {
         if (typeof stage.requestFullscreen === "function") {
           const res = stage.requestFullscreen();
-          if (res && typeof res.catch === "function") {
-            res.catch(() => this.enterCssFallback());
+          if (res && typeof res.then === "function") {
+            res.then(() => afterNativeFullscreen(true)).catch(() => afterNativeFullscreen(false));
+          } else {
+            void afterNativeFullscreen(Boolean(this.getNativeElement()));
           }
           return;
         }
         if (typeof stage.webkitRequestFullscreen === "function") {
           stage.webkitRequestFullscreen();
-          setTimeout(() => {
-            if (state.player.open && !this.getNativeElement() && !state.player.cssFullscreen) {
-              this.enterCssFallback();
-            }
-          }, 150);
+          void afterNativeFullscreen(true);
+          this._schedulePortraitLandscapeFallback();
           return;
         }
       } catch {}
+      void this._lockLandscape();
       this.enterCssFallback();
     },
     exit() {
+      this._clearLandscapeTimer();
+      this._wantsLandscape = false;
+      this._hadNativeFs = false;
       state.player.cssFullscreen = false;
+      state.player.cssLandscape = false;
+      document.body?.classList?.remove?.("watch-fs-lock");
       this._unlockOrientation();
       if (this.getNativeElement()) {
         try {
@@ -1909,29 +1980,68 @@
     bind() {
       if (this._bound) return;
       this._bound = true;
+      this._hadNativeFs = Boolean(this.getNativeElement());
       this._onChangeHandler = () => {
-        if (!this.getNativeElement() && state.player.cssFullscreen && !document.getElementById("player-stage")) {
+        const nativeEl = this.getNativeElement();
+        if (!nativeEl && this._hadNativeFs) {
+          this._clearLandscapeTimer();
+          this._wantsLandscape = false;
           state.player.cssFullscreen = false;
+          state.player.cssLandscape = false;
+          this._unlockOrientation();
+        } else if (!nativeEl && state.player.cssFullscreen && !document.getElementById("player-stage")) {
+          state.player.cssFullscreen = false;
+          state.player.cssLandscape = false;
         }
+        this._hadNativeFs = Boolean(nativeEl);
         this.syncUi();
+      };
+      this._onViewportHandler = () => {
+        if (!this.isActive()) return;
+        if (!this.isPortraitViewport() && state.player.cssLandscape) {
+          state.player.cssLandscape = false;
+          this.syncUi();
+        } else if (
+          this.isPortraitViewport() &&
+          this._wantsLandscape &&
+          state.player.cssFullscreen &&
+          !state.player.cssLandscape
+        ) {
+          state.player.cssLandscape = true;
+          this.syncUi();
+        }
       };
       document.addEventListener("fullscreenchange", this._onChangeHandler);
       document.addEventListener("webkitfullscreenchange", this._onChangeHandler);
+      window.addEventListener("orientationchange", this._onViewportHandler);
+      window.addEventListener("resize", this._onViewportHandler);
     },
     cleanup() {
-      if (state.player.cssFullscreen || this.getNativeElement()) {
+      this._clearLandscapeTimer();
+      this._wantsLandscape = false;
+      this._hadNativeFs = false;
+      if (state.player.cssFullscreen || state.player.cssLandscape || this.getNativeElement()) {
         this.exit();
       } else {
         this._unlockOrientation();
         state.player.isFullscreen = false;
         state.player.cssFullscreen = false;
+        state.player.cssLandscape = false;
+        document.body?.classList?.remove?.("watch-fs-lock");
       }
-      if (this._bound && this._onChangeHandler && typeof document.removeEventListener === "function") {
-        document.removeEventListener("fullscreenchange", this._onChangeHandler);
-        document.removeEventListener("webkitfullscreenchange", this._onChangeHandler);
+      if (this._bound) {
+        if (this._onChangeHandler && typeof document.removeEventListener === "function") {
+          document.removeEventListener("fullscreenchange", this._onChangeHandler);
+          document.removeEventListener("webkitfullscreenchange", this._onChangeHandler);
+        }
+        if (this._onViewportHandler && typeof window.removeEventListener === "function") {
+          window.removeEventListener("orientationchange", this._onViewportHandler);
+          window.removeEventListener("resize", this._onViewportHandler);
+        }
       }
       this._bound = false;
       this._onChangeHandler = null;
+      this._onViewportHandler = null;
     },
   };
 
@@ -1997,6 +2107,15 @@
         btn.classList.toggle("active", next === "cover");
       }
       PlayerOverlayTimer.onUserActivity(document.getElementById("watch-video"));
+    },
+    getHorizontalAxisRatio(el, clientX, clientY) {
+      if (!el || typeof el.getBoundingClientRect !== "function") return null;
+      const rect = el.getBoundingClientRect();
+      if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+      const raw = state.player.cssLandscape
+        ? (clientY - rect.top) / rect.height
+        : (clientX - rect.left) / rect.width;
+      return Math.max(0, Math.min(1, raw));
     },
     setSettingsOpen(nextOpen, videoEl = null) {
       const open = Boolean(nextOpen);
@@ -2119,15 +2238,22 @@
       if (!video) return;
       video.playbackRate = state.player.playbackRate || 1;
       const controlsBar = document.getElementById("player-controls-bar");
+      const keepControlsAwake = (e) => {
+        if (state.player.screenLocked) return;
+        const t = e?.target;
+        if (t && typeof t.closest === "function" && t.closest(".seek-track-wrap")) return;
+        PlayerOverlayTimer.onUserActivity(video);
+      };
       controlsBar?.addEventListener("click", (e) => {
         e.stopPropagation();
-        PlayerOverlayTimer.onUserActivity(video);
+        keepControlsAwake(e);
       });
+      controlsBar?.addEventListener("pointerdown", keepControlsAwake);
       controlsBar?.addEventListener(
         "touchstart",
         (e) => {
           e.stopPropagation();
-          PlayerOverlayTimer.onUserActivity(video);
+          keepControlsAwake(e);
         },
         { passive: true }
       );
@@ -2232,7 +2358,55 @@
         PlayerPlugins.notify("onEnded", { video, state: state.player, engine: PlayerEngine });
       });
 
+      const seekWrap = document.querySelector("#player-controls-bar .seek-track-wrap");
       const seekSlider = document.getElementById("seek-slider");
+      let landscapeScrubbing = false;
+      const scrubAtPoint = (clientX, clientY) => {
+        if (!Number.isFinite(video.duration) || video.duration <= 0) return;
+        const ratio = this.getHorizontalAxisRatio(seekWrap || seekSlider, clientX, clientY);
+        if (ratio === null) return;
+        video.currentTime = ratio * video.duration;
+        this.syncFromVideo(video);
+        PlayerOverlayTimer.setScrubbing(true, video);
+      };
+      seekWrap?.addEventListener("pointerdown", (e) => {
+        if (!state.player.cssLandscape) return;
+        landscapeScrubbing = true;
+        scrubAtPoint(e.clientX, e.clientY);
+      });
+      seekWrap?.addEventListener("pointermove", (e) => {
+        if (!landscapeScrubbing || !state.player.cssLandscape) return;
+        scrubAtPoint(e.clientX, e.clientY);
+      });
+      const endLandscapeScrub = () => {
+        if (!landscapeScrubbing) return;
+        landscapeScrubbing = false;
+        PlayerOverlayTimer.setScrubbing(false, video);
+      };
+      seekWrap?.addEventListener("pointerup", endLandscapeScrub);
+      seekWrap?.addEventListener("pointercancel", endLandscapeScrub);
+      seekWrap?.addEventListener(
+        "touchstart",
+        (e) => {
+          if (!state.player.cssLandscape || !e.touches?.[0]) return;
+          landscapeScrubbing = true;
+          if (e.cancelable) e.preventDefault();
+          scrubAtPoint(e.touches[0].clientX, e.touches[0].clientY);
+        },
+        { passive: false }
+      );
+      seekWrap?.addEventListener(
+        "touchmove",
+        (e) => {
+          if (!landscapeScrubbing || !state.player.cssLandscape || !e.touches?.[0]) return;
+          if (e.cancelable) e.preventDefault();
+          scrubAtPoint(e.touches[0].clientX, e.touches[0].clientY);
+        },
+        { passive: false }
+      );
+      seekWrap?.addEventListener("touchend", endLandscapeScrub, { passive: true });
+      seekWrap?.addEventListener("touchcancel", endLandscapeScrub, { passive: true });
+
       seekSlider?.addEventListener("pointerdown", () => PlayerOverlayTimer.setScrubbing(true, video));
       seekSlider?.addEventListener("touchstart", () => PlayerOverlayTimer.setScrubbing(true, video), { passive: true });
       seekSlider?.addEventListener("input", (e) => {
@@ -2289,16 +2463,28 @@
     _lastLeftTap: 0,
     _lastRightTap: 0,
     _lastMoveAt: 0,
+    _singleTapTimer: null,
+    _lastTouchUpAt: 0,
+    _pointerDownPos: null,
+    _clearSingleTapTimer() {
+      if (this._singleTapTimer !== null) {
+        clearTimeout(this._singleTapTimer);
+        this._singleTapTimer = null;
+      }
+    },
     cleanup() {
+      this._clearSingleTapTimer();
       this._lastLeftTap = 0;
       this._lastRightTap = 0;
       this._lastMoveAt = 0;
+      this._lastTouchUpAt = 0;
+      this._pointerDownPos = null;
     },
     _isBlockedTarget(target) {
-      if (!(target instanceof HTMLElement)) return false;
+      if (!target || typeof target.closest !== "function") return false;
       if (
         target.closest(
-          "#player-controls-bar, #player-settings-popover, .player-top-overlay, .player-plugin-stage-slot, .modal-backdrop"
+          "#player-controls-bar, #player-settings-popover, .player-top-overlay, .player-plugin-stage-slot, #player-unlock-pill, .modal-backdrop"
         )
       ) {
         return true;
@@ -2308,6 +2494,103 @@
     },
     _wasRecentSwipeBack() {
       return Date.now() - lastSwipeConsumedAt < 350;
+    },
+    _resolveZone(e) {
+      const layer = document.getElementById("player-gesture-layer");
+      const rect = layer && typeof layer.getBoundingClientRect === "function" ? layer.getBoundingClientRect() : null;
+      const cx = Number(e?.clientX);
+      const cy = Number(e?.clientY);
+      if (
+        rect &&
+        rect.width > 0 &&
+        rect.height > 0 &&
+        Number.isFinite(cx) &&
+        Number.isFinite(cy) &&
+        (cx !== 0 || cy !== 0)
+      ) {
+        const ratio = state.player.cssLandscape
+          ? (cy - rect.top) / rect.height
+          : (cx - rect.left) / rect.width;
+        if (ratio < 0.3) return "left";
+        if (ratio > 0.7) return "right";
+        return "center";
+      }
+      const target = e?.target;
+      if (target?.id === "tap-zone-left" || target?.closest?.("#tap-zone-left")) return "left";
+      if (target?.id === "tap-zone-right" || target?.closest?.("#tap-zone-right")) return "right";
+      return "center";
+    },
+    _handleTap(zone, e, video) {
+      if (this._wasRecentSwipeBack() || this._isBlockedTarget(e?.target)) return;
+      if (typeof e?.stopPropagation === "function") e.stopPropagation();
+
+      if (state.player.screenLocked) {
+        this._clearSingleTapTimer();
+        PlayerOverlayTimer.revealUnlockHint();
+        return;
+      }
+      if (state.player.settingsOpen) {
+        this._clearSingleTapTimer();
+        PlayerControls.setSettingsOpen(false, video);
+        return;
+      }
+
+      const now = Date.now();
+      const isSide = zone === "left" || zone === "right";
+      const isLeft = zone === "left";
+
+      if (!state.player.controlsVisible) {
+        this._clearSingleTapTimer();
+        if (isSide) {
+          if (isLeft) {
+            this._lastLeftTap = now;
+            this._lastRightTap = 0;
+          } else {
+            this._lastRightTap = now;
+            this._lastLeftTap = 0;
+          }
+        } else {
+          this._lastLeftTap = 0;
+          this._lastRightTap = 0;
+        }
+        PlayerOverlayTimer.showAndSchedule(video);
+        return;
+      }
+
+      if (!isSide) {
+        this._clearSingleTapTimer();
+        this._lastLeftTap = 0;
+        this._lastRightTap = 0;
+        if (PlayerOverlayTimer.isPlaying(video)) {
+          PlayerOverlayTimer.hideNow(video);
+        }
+        return;
+      }
+
+      const lastSelf = isLeft ? this._lastLeftTap : this._lastRightTap;
+      if (isLeft) this._lastRightTap = 0;
+      else this._lastLeftTap = 0;
+
+      if (lastSelf > 0 && now - lastSelf < DOUBLE_TAP_WINDOW_MS) {
+        this._clearSingleTapTimer();
+        if (isLeft) this._lastLeftTap = 0;
+        else this._lastRightTap = 0;
+        PlayerControls.seekRelative(isLeft ? -10 : 10, video);
+        PlayerOverlayTimer.showAndSchedule(video);
+        return;
+      }
+
+      if (isLeft) this._lastLeftTap = now;
+      else this._lastRightTap = now;
+
+      this._clearSingleTapTimer();
+      this._singleTapTimer = setTimeout(() => {
+        this._singleTapTimer = null;
+        if (!state.player.open || state.player.screenLocked) return;
+        if (state.player.controlsVisible && PlayerOverlayTimer.isPlaying(video)) {
+          PlayerOverlayTimer.hideNow(video);
+        }
+      }, 260);
     },
     bindStageGestures(video) {
       this.cleanup();
@@ -2339,63 +2622,33 @@
         PlayerControls.togglePlay(video, true);
       });
 
-      document.getElementById("tap-zone-center")?.addEventListener("click", (e) => {
-        if (this._wasRecentSwipeBack() || this._isBlockedTarget(e.target)) return;
-        e.stopPropagation();
-        if (state.player.screenLocked) {
-          PlayerOverlayTimer.revealUnlockHint();
-          return;
-        }
-        if (state.player.settingsOpen) {
-          PlayerControls.setSettingsOpen(false, video);
-          return;
-        }
-        if (!state.player.controlsVisible) {
-          PlayerOverlayTimer.showAndSchedule(video);
-          return;
-        }
-        if (PlayerOverlayTimer.isPlaying(video)) {
-          PlayerOverlayTimer.hideNow(video);
-        }
+      const gestureLayer = document.getElementById("player-gesture-layer");
+      gestureLayer?.addEventListener("pointerdown", (e) => {
+        if (e?.pointerType !== "touch") return;
+        this._pointerDownPos = { x: Number(e.clientX || 0), y: Number(e.clientY || 0), id: e.pointerId };
       });
-
-      const handleSideTap = (side, deltaSeconds, e) => {
-        if (this._wasRecentSwipeBack() || this._isBlockedTarget(e.target)) return;
-        e.stopPropagation();
-        if (state.player.screenLocked) {
-          PlayerOverlayTimer.revealUnlockHint();
+      gestureLayer?.addEventListener("pointerup", (e) => {
+        if (e?.pointerType !== "touch") return;
+        const down = this._pointerDownPos;
+        this._pointerDownPos = null;
+        if (down && (down.id === undefined || down.id === e.pointerId)) {
+          const dx = Number(e.clientX || 0) - down.x;
+          const dy = Number(e.clientY || 0) - down.y;
+          if (Math.hypot(dx, dy) > 12) return;
+        }
+        this._lastTouchUpAt = Date.now();
+        this._handleTap(this._resolveZone(e), e, video);
+      });
+      gestureLayer?.addEventListener("pointercancel", () => {
+        this._pointerDownPos = null;
+      });
+      gestureLayer?.addEventListener("click", (e) => {
+        if (Date.now() - this._lastTouchUpAt < 450) {
+          e.stopPropagation();
           return;
         }
-        if (state.player.settingsOpen) {
-          PlayerControls.setSettingsOpen(false, video);
-          return;
-        }
-        const now = Date.now();
-        const isLeft = side === "left";
-        const lastSelf = isLeft ? this._lastLeftTap : this._lastRightTap;
-        if (isLeft) this._lastRightTap = 0;
-        else this._lastLeftTap = 0;
-
-        if (now - lastSelf < DOUBLE_TAP_WINDOW_MS) {
-          if (isLeft) this._lastLeftTap = 0;
-          else this._lastRightTap = 0;
-          PlayerControls.seekRelative(deltaSeconds, video);
-          PlayerOverlayTimer.showAndSchedule(video);
-          return;
-        }
-
-        if (isLeft) this._lastLeftTap = now;
-        else this._lastRightTap = now;
-
-        if (!state.player.controlsVisible) {
-          PlayerOverlayTimer.showAndSchedule(video);
-        } else if (PlayerOverlayTimer.isPlaying(video)) {
-          PlayerOverlayTimer.hideNow(video);
-        }
-      };
-
-      document.getElementById("tap-zone-left")?.addEventListener("click", (e) => handleSideTap("left", -10, e));
-      document.getElementById("tap-zone-right")?.addEventListener("click", (e) => handleSideTap("right", 10, e));
+        this._handleTap(this._resolveZone(e), e, video);
+      });
     },
   };
 
@@ -2420,12 +2673,18 @@
     },
     _renderCard() {
       const slot = document.getElementById("player-plugin-stage-slot");
-      if (!slot) return;
+      const stage = document.getElementById("player-stage");
+      if (!slot) {
+        stage?.classList.remove("has-auto-next");
+        return;
+      }
       const existing = document.getElementById("auto-next-card");
       if (state.player.autoNextCountdown === null || !this._canAutoNext()) {
         if (existing) existing.remove();
+        stage?.classList.remove("has-auto-next");
         return;
       }
+      stage?.classList.add("has-auto-next");
       const nextEp = state.player.episode + 1;
       const secs = state.player.autoNextCountdown;
       const html = `
@@ -2501,6 +2760,7 @@
     onCleanup() {
       this._clearTimer();
       state.player.autoNextCountdown = null;
+      document.getElementById("player-stage")?.classList.remove("has-auto-next");
     },
   };
   PlayerPlugins.register(SmartAutoNextPlugin);
@@ -2872,7 +3132,7 @@
             : ""
         }
 
-        <div id="player-stage" class="player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""}">
+        <div id="player-stage" class="player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}">
           ${
             p.loading
               ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
@@ -2898,9 +3158,11 @@
                     )
                     .join("")}
                 </video>
-                <div id="tap-zone-left" class="player-tap-zone left" aria-label="Tap controls or double-tap rewind 10 seconds"></div>
-                <div id="tap-zone-center" class="player-tap-zone center" aria-label="Show or hide player controls"></div>
-                <div id="tap-zone-right" class="player-tap-zone right" aria-label="Tap controls or double-tap forward 10 seconds"></div>
+                <div id="player-gesture-layer" class="player-gesture-layer" aria-label="Player gesture surface">
+                  <div id="tap-zone-left" class="player-tap-zone left" aria-label="Tap controls or double-tap rewind 10 seconds"></div>
+                  <div id="tap-zone-center" class="player-tap-zone center" aria-label="Show or hide player controls"></div>
+                  <div id="tap-zone-right" class="player-tap-zone right" aria-label="Tap controls or double-tap forward 10 seconds"></div>
+                </div>
                 <div class="player-top-overlay">
                   <button id="ctrl-lock-btn" type="button" class="ctrl-btn ${p.screenLocked ? "active" : ""}" aria-label="Lock Screen Touch Controls" title="Lock Touch Controls">🔒 Lock</button>
                 </div>

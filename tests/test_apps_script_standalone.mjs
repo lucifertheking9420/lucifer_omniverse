@@ -337,13 +337,14 @@ test('Code.gs proxy config saves in PropertiesService without logging token and 
   assert.ok(htmlOut.getFaviconUrl().includes('asta-192.png'));
 });
 
-test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, auto-next, episode grid, Home nav, and PWA work', () => {
+test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, auto-next, episode grid, Home nav, and PWA work', async () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'backend', 'app', 'static', 'app.js'), 'utf8');
   const stylesCss = fs.readFileSync(path.join(ROOT, 'backend', 'app', 'static', 'styles.css'), 'utf8');
 
   for (const src of [html, appJs]) {
     assert.ok(src.includes('const CONTROLS_HIDE_DELAY_MS = 3500'));
+    assert.ok(src.includes('const LOCK_HINT_HIDE_DELAY_MS = 3000'));
     assert.ok(src.includes('const PlayerPlugins ='));
     assert.ok(src.includes('const PlayerState ='));
     assert.ok(src.includes('const PlayerOverlayTimer ='));
@@ -353,7 +354,9 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     assert.ok(src.includes('const SmartAutoNextPlugin ='));
     assert.ok(src.includes('const PlayerEngine ='));
     assert.ok(src.includes('function goHome()'));
+    assert.ok(src.includes('id="player-gesture-layer"'));
     assert.ok(src.includes('id="tap-zone-center"'));
+    assert.ok(src.includes('getHorizontalAxisRatio'));
     assert.ok(src.includes('id="player-settings-popover"'));
     assert.ok(src.includes('id="ep-find-input"'));
     assert.ok(src.includes('id="ep-range-select"'));
@@ -376,6 +379,10 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   for (const cssSrc of [html, stylesCss]) {
     assert.ok(cssSrc.includes('.player-stage.controls-hidden'));
     assert.ok(cssSrc.includes('.player-stage.is-css-fullscreen'));
+    assert.ok(cssSrc.includes('.player-stage.is-css-landscape'));
+    assert.ok(cssSrc.includes('body.watch-fs-lock'));
+    assert.ok(cssSrc.includes('.player-gesture-layer'));
+    assert.ok(cssSrc.includes('.player-stage.has-auto-next .player-plugin-stage-slot'));
     assert.ok(cssSrc.includes('.player-stage.video-fit-cover'));
     assert.ok(cssSrc.includes('.episode-grid'));
     assert.ok(cssSrc.includes('repeat(5, minmax(0, 1fr))'));
@@ -398,34 +405,43 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
   assert.ok(scriptMatch);
 
+  function makeClassList(initial = []) {
+    const classes = new Set(initial);
+    return {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    };
+  }
+
   function makeEl(id, extra = {}) {
     const listeners = {};
     const attrs = { id };
-    const classes = new Set(extra.classes || []);
-    return {
+    const el = {
       id,
       _listeners: listeners,
       children: [],
       style: {},
-      classList: {
-        add: (c) => classes.add(c),
-        remove: (c) => classes.delete(c),
-        toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
-        contains: (c) => classes.has(c),
-      },
+      classList: makeClassList(extra.classes || []),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => attrs[k] ?? null,
       addEventListener: (type, fn) => { (listeners[type] ||= []).push(fn); },
       dispatch: (type, ev = {}) => {
+        let stopped = false;
         const event = {
-          stopPropagation: () => {},
+          stopPropagation: () => { stopped = true; },
           preventDefault: () => {},
           target: null,
-          currentTarget: null,
+          currentTarget: el,
+          cancelable: true,
           ...ev,
         };
-        if (!event.target) event.target = extra.defaultTarget || null;
+        if (!event.target) event.target = extra.defaultTarget || el;
         (listeners[type] || []).forEach((fn) => fn(event));
+        if (!stopped && extra.parent && typeof extra.parent.dispatch === 'function') {
+          extra.parent.dispatch(type, event);
+        }
       },
       querySelectorAll: () => [],
       appendChild: () => {},
@@ -434,6 +450,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
       closest: (sel) => (extra.closestMatch && extra.closestMatch(sel) ? extra.closestMatch(sel) : null),
       ...extra,
     };
+    return el;
   }
 
   class FakeHTMLElement {}
@@ -460,15 +477,31 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   });
 
   const drawerEl = makeEl('watch-player-drawer');
-  const stageEl = makeEl('player-stage');
-  const tapCenter = makeEl('tap-zone-center');
-  const tapLeft = makeEl('tap-zone-left');
-  const tapRight = makeEl('tap-zone-right');
+  let nativeFsMode = false;
+  const stageEl = makeEl('player-stage', {
+    requestFullscreen: async () => {
+      if (!nativeFsMode) throw new Error('native blocked');
+      domSandbox.document.fullscreenElement = stageEl;
+    },
+  });
+  let gestureRect = { left: 0, top: 0, width: 0, height: 0 };
+  const gestureLayer = makeEl('player-gesture-layer', {
+    getBoundingClientRect: () => gestureRect,
+  });
+  const tapCenter = makeEl('tap-zone-center', { parent: gestureLayer });
+  const tapLeft = makeEl('tap-zone-left', { parent: gestureLayer });
+  const tapRight = makeEl('tap-zone-right', { parent: gestureLayer });
   const centerPlayBtn = makeEl('player-center-play');
   const ctrlPlayBtn = makeEl('ctrl-play-btn');
   const ctrlFsBtn = makeEl('ctrl-fs-btn');
   const fsFallbackBtn = makeEl('watch-fs-fallback');
   const controlsBar = makeEl('player-controls-bar');
+  const seekWrapRect = { left: 10, top: 20, width: 40, height: 400 };
+  const seekWrap = makeEl('seek-track-wrap', {
+    parent: controlsBar,
+    getBoundingClientRect: () => seekWrapRect,
+  });
+  const seekSlider = makeEl('seek-slider', { parent: seekWrap });
   const stageSlot = makeEl('player-plugin-stage-slot');
   const settingsPop = makeEl('player-settings-popover', { classes: ['hidden'] });
   const settingsBtn = makeEl('ctrl-settings-btn');
@@ -477,6 +510,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   const unlockPill = makeEl('player-unlock-pill', { classes: ['hidden'] });
   const mainContentEl = makeEl('main-content');
 
+  Object.setPrototypeOf(gestureLayer, FakeHTMLElement.prototype);
   Object.setPrototypeOf(tapCenter, FakeHTMLElement.prototype);
   Object.setPrototypeOf(tapLeft, FakeHTMLElement.prototype);
   Object.setPrototypeOf(tapRight, FakeHTMLElement.prototype);
@@ -491,6 +525,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     'watch-player-drawer': drawerEl,
     'watch-video': videoEl,
     'player-stage': stageEl,
+    'player-gesture-layer': gestureLayer,
     'tap-zone-center': tapCenter,
     'tap-zone-left': tapLeft,
     'tap-zone-right': tapRight,
@@ -499,6 +534,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     'ctrl-fs-btn': ctrlFsBtn,
     'watch-fs-fallback': fsFallbackBtn,
     'player-controls-bar': controlsBar,
+    'seek-slider': seekSlider,
     'player-plugin-stage-slot': stageSlot,
     'player-settings-popover': settingsPop,
     'ctrl-settings-btn': settingsBtn,
@@ -533,12 +569,27 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
       entry.fn();
     }
   };
+  const flushMicrotasks = () => new Promise((resolve) => globalThis.setTimeout(resolve, 0));
 
   let scrolledTop = false;
+  let orientationUnlockCount = 0;
   const docListeners = {};
+  const winListeners = {};
   const win = {
+    innerWidth: 1280,
+    innerHeight: 720,
+    screen: {
+      orientation: {
+        lock: async () => { throw new Error('orientation lock blocked in iframe'); },
+        unlock: () => { orientationUnlockCount += 1; },
+      },
+    },
     history: { pushState: () => {}, back: () => {}, state: null },
-    addEventListener: () => {},
+    addEventListener: (evt, fn) => { (winListeners[evt] ||= []).push(fn); },
+    removeEventListener: (evt, fn) => {
+      if (!winListeners[evt]) return;
+      winListeners[evt] = winListeners[evt].filter((f) => f !== fn);
+    },
     getComputedStyle: () => ({ overflowX: 'visible' }),
     scrollTo: () => { scrolledTop = true; },
     OmniversePlayerPlugins: null,
@@ -552,13 +603,14 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     clearTimeout: fakeClearTimeout,
     URL,
     URLSearchParams,
-    navigator: { maxTouchPoints: 0 },
+    navigator: { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
     document: {
       activeElement: null,
-      body: {},
+      body: { classList: makeClassList() },
       fullscreenElement: null,
       createElement: (tag) => makeEl(tag),
       getElementById: (id) => elements[id] || null,
+      querySelector: (sel) => (sel === '#player-controls-bar .seek-track-wrap' ? seekWrap : null),
       querySelectorAll: () => [],
       addEventListener: (evt, fn) => { (docListeners[evt] ||= []).push(fn); },
       removeEventListener: (evt, fn) => {
@@ -573,7 +625,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     scriptMatch[1]
       .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
       .replace(/\}\)\(\);\s*$/, '') +
-    '\n;this.__testExports = { state, goHome, CONTROLS_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, PlayerEngine, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
+    '\n;this.__testExports = { state, goHome, CONTROLS_HIDE_DELAY_MS, LOCK_HINT_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, PlayerEngine, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
   vm.runInNewContext(exposedCode, domSandbox, { filename: 'Index.html' });
   const exportsObj = domSandbox.__testExports;
   exportsObj.state.player.open = true;
@@ -593,6 +645,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   exportsObj.PlayerPlugins.notify('onBindMedia', {});
   assert.equal(pluginBound, true);
   assert.equal(exportsObj.CONTROLS_HIDE_DELAY_MS, 3500);
+  assert.equal(exportsObj.LOCK_HINT_HIDE_DELAY_MS, 3000);
 
   // 1. Center Play button toggles Play when paused -> playing, and auto-hides controls after 3500ms
   centerPlayBtn.dispatch('click', { target: centerPlayBtn });
@@ -616,6 +669,17 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   assert.equal(videoEl.paused, false);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
+  // 3b. Touch pointerup reveals hidden controls cleanly and suppresses trailing synthetic click
+  gestureLayer.dispatch('pointerdown', { pointerType: 'touch', pointerId: 1, clientX: 200, clientY: 200, target: gestureLayer });
+  gestureLayer.dispatch('pointerup', { pointerType: 'touch', pointerId: 1, clientX: 200, clientY: 200, target: gestureLayer });
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  assert.equal(videoEl.paused, false);
+  advanceTimers(50);
+  gestureLayer.dispatch('click', { target: tapCenter });
+  assert.equal(stageEl.classList.contains('controls-hidden'), false); // synthetic click suppressed
+  advanceTimers(3500);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+
   // 4. First tap on left edge when hidden reveals controls without pausing; quick 2nd tap seeks -10s
   tapLeft.dispatch('click', { target: tapLeft });
   assert.equal(videoEl.paused, false);
@@ -625,7 +689,20 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   tapLeft.dispatch('click', { target: tapLeft });
   assert.equal(videoEl.currentTime, 40);
   assert.equal(videoEl.paused, false);
-  advanceTimers(3500);
+
+  // 4b. Side double-tap when controls ARE visible cancels single-tap hide & seeks +10s; single side tap hides after 260ms
+  advanceTimers(350);
+  tapRight.dispatch('click', { target: tapRight });
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(120);
+  tapRight.dispatch('click', { target: tapRight });
+  assert.equal(videoEl.currentTime, 50);
+  advanceTimers(300);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  tapLeft.dispatch('click', { target: tapLeft });
+  advanceTimers(259);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(1);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
   // 5. Mouse move wakes controls and resets 3500ms timer
@@ -636,10 +713,12 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   advanceTimers(1500);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
-  // 6. Fullscreen enter & exit keep auto-hide working after 3500ms during playback
+  // 6. Desktop fullscreen enter & exit do NOT rotate, and keep auto-hide working after 3500ms
   exportsObj.PlayerFullscreen.toggle();
+  await flushMicrotasks();
   assert.equal(exportsObj.PlayerFullscreen.isActive(), true);
   assert.equal(stageEl.classList.contains('is-css-fullscreen'), true);
+  assert.equal(stageEl.classList.contains('is-css-landscape'), false);
   assert.equal(drawerEl.classList.contains('is-css-fullscreen'), true);
   assert.equal(stageEl.classList.contains('controls-hidden'), false);
   advanceTimers(3500);
@@ -651,7 +730,52 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   advanceTimers(3500);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
-  // 7. Speed, Aspect Fit, and Screen Lock behave properly
+  // 6b. Portrait mobile fullscreen automatically activates CSS Landscape Fullscreen, unlocks Screen Lock, maps rotated coords, and clears on physical rotation
+  win.innerWidth = 390;
+  win.innerHeight = 844;
+  nativeFsMode = true;
+  gestureRect = { left: 0, top: 0, width: 390, height: 844 };
+  exportsObj.PlayerControls.setScreenLocked(true);
+  assert.equal(exportsObj.state.player.screenLocked, true);
+
+  exportsObj.PlayerFullscreen.enter();
+  await flushMicrotasks();
+  assert.equal(exportsObj.state.player.screenLocked, false); // Screen Lock forced OFF on fullscreen enter
+  assert.equal(stageEl.classList.contains('is-css-landscape'), true);
+  assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), true);
+
+  // Rotated tap math: top edge (clientY=60/844) = visual left (-10s); bottom edge (clientY=780/844) = visual right (+10s)
+  tapCenter.dispatch('click', { clientX: 195, clientY: 60, target: gestureLayer });
+  advanceTimers(100);
+  tapCenter.dispatch('click', { clientX: 195, clientY: 60, target: gestureLayer });
+  assert.equal(videoEl.currentTime, 40);
+  advanceTimers(350);
+  tapCenter.dispatch('click', { clientX: 195, clientY: 780, target: gestureLayer });
+  advanceTimers(100);
+  tapCenter.dispatch('click', { clientX: 195, clientY: 780, target: gestureLayer });
+  assert.equal(videoEl.currentTime, 50);
+
+  // Rotated landscape scrubber drag along clientY (220 of top=20, height=400 -> 50% of 200s = 100s)
+  seekWrap.dispatch('touchstart', { touches: [{ clientX: 25, clientY: 220 }], target: seekWrap });
+  assert.equal(videoEl.currentTime, 100);
+  seekWrap.dispatch('touchend', { target: seekWrap });
+
+  // Physical phone rotation to landscape removes .is-css-landscape automatically
+  win.innerWidth = 844;
+  win.innerHeight = 390;
+  (winListeners.orientationchange || []).forEach((fn) => fn());
+  assert.equal(stageEl.classList.contains('is-css-landscape'), false);
+
+  exportsObj.PlayerFullscreen.exit();
+  domSandbox.document.fullscreenElement = null;
+  nativeFsMode = false;
+  assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), false);
+  assert.ok(orientationUnlockCount > 0);
+  win.innerWidth = 1280;
+  win.innerHeight = 720;
+  gestureRect = { left: 0, top: 0, width: 0, height: 0 };
+
+  // 7. Speed, Aspect Fit, and Screen Lock + 3s unlock hint behave properly
   exportsObj.PlayerControls.setPlaybackRate(1.5, videoEl);
   assert.equal(videoEl.playbackRate, 1.5);
   assert.equal(exportsObj.state.player.playbackRate, 1.5);
@@ -662,13 +786,18 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
 
   exportsObj.PlayerControls.setScreenLocked(true);
   assert.equal(stageEl.classList.contains('is-screen-locked'), true);
+  advanceTimers(3000);
+  assert.equal(unlockPill.classList.contains('hidden'), true);
   tapCenter.dispatch('click', { target: tapCenter });
   assert.equal(videoEl.paused, false); // locked tap does NOT pause
   assert.equal(unlockPill.classList.contains('hidden'), false);
+  advanceTimers(3000);
+  assert.equal(unlockPill.classList.contains('hidden'), true);
   unlockPill.dispatch('click', { target: unlockPill });
   assert.equal(stageEl.classList.contains('is-screen-locked'), false);
 
   // 8. Center Play/Pause button pauses when visible -> paused keeps controls visible indefinitely
+  exportsObj.PlayerOverlayTimer.showAndSchedule(videoEl);
   centerPlayBtn.dispatch('click', { target: centerPlayBtn });
   assert.equal(videoEl.paused, true);
   assert.equal(ctrlPlayBtn.textContent, 'Play');
