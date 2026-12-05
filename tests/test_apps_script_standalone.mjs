@@ -332,22 +332,37 @@ test('Code.gs proxy config saves in PropertiesService without logging token and 
   assert.ok(htmlOut.getMetaTags().some((m) => m.k === 'viewport' && m.v.includes('viewport-fit=cover')));
 });
 
-test('Watch Player modular architecture, center tap Play/Pause, double-tap seek, and plugin hooks work', () => {
+test('Watch Player modular architecture, auto-hide controls, fullscreen, center tap Play/Pause, and double-tap seek work', () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'backend', 'app', 'static', 'app.js'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(ROOT, 'backend', 'app', 'static', 'styles.css'), 'utf8');
 
   for (const src of [html, appJs]) {
+    assert.ok(src.includes('const CONTROLS_HIDE_DELAY_MS = 3500'));
     assert.ok(src.includes('const PlayerPlugins ='));
     assert.ok(src.includes('const PlayerState ='));
+    assert.ok(src.includes('const PlayerOverlayTimer ='));
+    assert.ok(src.includes('const PlayerFullscreen ='));
     assert.ok(src.includes('const PlayerControls ='));
     assert.ok(src.includes('const PlayerGestures ='));
     assert.ok(src.includes('const PlayerEngine ='));
     assert.ok(src.includes('id="tap-zone-center"'));
+    assert.ok(src.includes('ctrl-desktop-only'));
+    assert.ok(src.includes('watch-title-text'));
     assert.equal(src.includes('title="Double-tap -10s"'), false);
     assert.equal(src.includes('title="Double-tap +10s"'), false);
+    assert.equal(src.includes('allow-popups'), false);
+    assert.equal(src.includes('allow-top-navigation'), false);
   }
 
-  // Extract inline script and run in a minimal DOM sandbox to test PlayerGestures & PlayerControls behavior
+  for (const cssSrc of [html, stylesCss]) {
+    assert.ok(cssSrc.includes('.player-stage.controls-hidden'));
+    assert.ok(cssSrc.includes('.player-stage.is-css-fullscreen'));
+    assert.ok(cssSrc.includes('@media (max-width: 639px)'));
+    assert.ok(cssSrc.includes('.ctrl-desktop-only'));
+  }
+
+  // Extract inline script and run in a minimal DOM sandbox with fake timers
   const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
   assert.ok(scriptMatch);
 
@@ -381,7 +396,7 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
         (listeners[type] || []).forEach((fn) => fn(event));
       },
       querySelectorAll: () => [],
-      appendChild: (child) => { },
+      appendChild: () => {},
       remove: () => {},
       closest: (sel) => (extra.closestMatch && extra.closestMatch(sel) ? extra.closestMatch(sel) : null),
       ...extra,
@@ -410,12 +425,15 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
     },
   });
 
+  const drawerEl = makeEl('watch-player-drawer');
   const stageEl = makeEl('player-stage');
   const tapCenter = makeEl('tap-zone-center');
   const tapLeft = makeEl('tap-zone-left');
   const tapRight = makeEl('tap-zone-right');
   const centerPlayBtn = makeEl('player-center-play');
   const ctrlPlayBtn = makeEl('ctrl-play-btn');
+  const ctrlFsBtn = makeEl('ctrl-fs-btn');
+  const fsFallbackBtn = makeEl('watch-fs-fallback');
   const controlsBar = makeEl('player-controls-bar');
   const stageSlot = makeEl('player-plugin-stage-slot');
 
@@ -430,6 +448,7 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
   Object.setPrototypeOf(blockedButton, FakeHTMLElement.prototype);
 
   const elements = {
+    'watch-player-drawer': drawerEl,
     'watch-video': videoEl,
     'player-stage': stageEl,
     'tap-zone-center': tapCenter,
@@ -437,6 +456,8 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
     'tap-zone-right': tapRight,
     'player-center-play': centerPlayBtn,
     'ctrl-play-btn': ctrlPlayBtn,
+    'ctrl-fs-btn': ctrlFsBtn,
+    'watch-fs-fallback': fsFallbackBtn,
     'player-controls-bar': controlsBar,
     'player-plugin-stage-slot': stageSlot,
   };
@@ -444,6 +465,27 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
   let fakeNow = 10000;
   const FakeDate = class extends Date {
     static now() { return fakeNow; }
+  };
+
+  let nextTimerId = 1;
+  const activeTimers = new Map();
+  const fakeSetTimeout = (fn, delay = 0) => {
+    const id = nextTimerId++;
+    activeTimers.set(id, { fn, runAt: fakeNow + delay });
+    return id;
+  };
+  const fakeClearTimeout = (id) => {
+    activeTimers.delete(id);
+  };
+  const advanceTimers = (ms) => {
+    fakeNow += ms;
+    const due = Array.from(activeTimers.entries())
+      .filter(([, entry]) => entry.runAt <= fakeNow)
+      .sort((a, b) => a[1].runAt - b[1].runAt);
+    for (const [id, entry] of due) {
+      activeTimers.delete(id);
+      entry.fn();
+    }
   };
 
   const docListeners = {};
@@ -458,8 +500,8 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
     window: win,
     HTMLElement: FakeHTMLElement,
     Date: FakeDate,
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    setTimeout: fakeSetTimeout,
+    clearTimeout: fakeClearTimeout,
     URL,
     URLSearchParams,
     navigator: { maxTouchPoints: 0 },
@@ -471,18 +513,22 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
       getElementById: (id) => elements[id] || null,
       querySelectorAll: () => [],
       addEventListener: (evt, fn) => { (docListeners[evt] ||= []).push(fn); },
+      removeEventListener: (evt, fn) => {
+        if (!docListeners[evt]) return;
+        docListeners[evt] = docListeners[evt].filter((f) => f !== fn);
+      },
     },
   };
   win.document = domSandbox.document;
 
-  // Expose PlayerControls / PlayerGestures / PlayerPlugins by stripping outer IIFE for direct verification
   const exposedCode =
     scriptMatch[1]
       .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
       .replace(/\}\)\(\);\s*$/, '') +
-    '\n;this.__testExports = { PlayerPlugins, PlayerControls, PlayerGestures, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
+    '\n;this.__testExports = { state, CONTROLS_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
   vm.runInNewContext(exposedCode, domSandbox, { filename: 'Index.html' });
   const exportsObj = domSandbox.__testExports;
+  exportsObj.state.player.open = true;
 
   // Register a sample plugin and verify hooks work
   let pluginBound = false;
@@ -493,48 +539,93 @@ test('Watch Player modular architecture, center tap Play/Pause, double-tap seek,
   });
   assert.ok(exportsObj.PlayerPlugins.collectHtml('onRenderStageSlots', {}).includes('Skip Intro'));
 
+  exportsObj.PlayerFullscreen.bind();
   exportsObj.PlayerControls.bindControlBar(videoEl);
   exportsObj.PlayerGestures.bindStageGestures(videoEl);
   exportsObj.PlayerPlugins.notify('onBindMedia', {});
   assert.equal(pluginBound, true);
+  assert.equal(exportsObj.CONTROLS_HIDE_DELAY_MS, 3500);
 
-  // 1. Center click toggles Play when paused -> playing
+  // 1. Center click toggles Play when paused -> playing, and auto-hides controls after 3500ms
   tapCenter.dispatch('click', { target: tapCenter });
   assert.equal(videoEl.paused, false);
   assert.equal(ctrlPlayBtn.textContent, 'Pause');
   assert.equal(centerPlayBtn.classList.contains('paused-hidden'), true);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
 
-  // 2. Center click toggles Pause when playing -> paused
+  advanceTimers(3499);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(1);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+  assert.equal(controlsBar.getAttribute('aria-hidden'), 'true');
+
+  // 2. Pointer/mouse move wakes controls and resets 3500ms auto-hide timer
+  stageEl.dispatch('mousemove', { pointerType: 'mouse' });
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(2000);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(1500);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+
+  // 3. Double-tap right while playing seeks +10s and auto-hides after 3500ms (never stuck open)
+  stageEl.dispatch('mousemove', { pointerType: 'mouse' });
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  tapRight.dispatch('click', { target: tapRight });
+  advanceTimers(120);
+  tapRight.dispatch('click', { target: tapRight });
+  assert.equal(videoEl.currentTime, 60);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(3500);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+
+  // 4. Fullscreen enter & exit keep auto-hide working after 3500ms during playback
+  exportsObj.PlayerFullscreen.toggle();
+  assert.equal(exportsObj.PlayerFullscreen.isActive(), true);
+  assert.equal(stageEl.classList.contains('is-css-fullscreen'), true);
+  assert.equal(drawerEl.classList.contains('is-css-fullscreen'), true);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(3500);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+
+  exportsObj.PlayerFullscreen.toggle();
+  assert.equal(exportsObj.PlayerFullscreen.isActive(), false);
+  assert.equal(stageEl.classList.contains('is-css-fullscreen'), false);
+  advanceTimers(3500);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+
+  // 5. Center click toggles Pause -> paused keeps controls visible indefinitely
   tapCenter.dispatch('click', { target: tapCenter });
   assert.equal(videoEl.paused, true);
   assert.equal(ctrlPlayBtn.textContent, 'Play');
   assert.equal(centerPlayBtn.classList.contains('paused-hidden'), false);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  advanceTimers(10000);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
 
-  // 3. Click originating from control bar does not toggle via stage gesture
+  // 6. Click originating from control bar does not toggle via stage gesture
   tapCenter.dispatch('click', { target: blockedButton });
   assert.equal(videoEl.paused, true);
 
-  // 4. Single tap on left/right does NOT toggle play/pause; double-tap seeks -10s / +10s
-  fakeNow = 20000;
+  // 7. Single tap on left/right while paused does NOT toggle play/pause; double-tap seeks -10s / +10s
   tapLeft.dispatch('click', { target: tapLeft });
   assert.equal(videoEl.paused, true);
-  assert.equal(videoEl.currentTime, 50);
+  assert.equal(videoEl.currentTime, 60);
 
-  fakeNow = 20150;
+  advanceTimers(150);
   tapLeft.dispatch('click', { target: tapLeft });
-  assert.equal(videoEl.currentTime, 40);
-  assert.equal(videoEl.paused, true);
-
-  fakeNow = 21000;
-  tapRight.dispatch('click', { target: tapRight });
-  fakeNow = 21120;
-  tapRight.dispatch('click', { target: tapRight });
   assert.equal(videoEl.currentTime, 50);
   assert.equal(videoEl.paused, true);
 
-  // 5. Recent swipe-back blocks accidental center tap
-  exportsObj.setLastSwipe(30000);
-  fakeNow = 30100;
+  advanceTimers(850);
+  tapRight.dispatch('click', { target: tapRight });
+  advanceTimers(120);
+  tapRight.dispatch('click', { target: tapRight });
+  assert.equal(videoEl.currentTime, 60);
+  assert.equal(videoEl.paused, true);
+
+  // 8. Recent swipe-back blocks accidental center tap
+  exportsObj.setLastSwipe(fakeNow);
+  advanceTimers(100);
   tapCenter.dispatch('click', { target: tapCenter });
   assert.equal(videoEl.paused, true);
 });

@@ -446,12 +446,21 @@ def test_watch_api_quick_add_actions_proxy_ssrf_and_player_ui() -> None:
     assert "seekRelative" in js_res.text
     assert "PlayerGestures" in js_res.text
     assert "PlayerPlugins" in js_res.text
+    assert "PlayerOverlayTimer" in js_res.text
+    assert "PlayerFullscreen" in js_res.text
+    assert "CONTROLS_HIDE_DELAY_MS = 3500" in js_res.text
     assert "tap-zone-center" in js_res.text
     # Strict iframe sandbox excludes allow-popups and allow-top-navigation
     assert 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' in js_res.text
     assert "allow-popups" not in js_res.text
     assert "allow-top-navigation" not in js_res.text
     assert "Popup Block: ON" in js_res.text
+
+    css_res = tc.get("/static/styles.css")
+    assert css_res.status_code == 200
+    assert ".player-stage.controls-hidden" in css_res.text
+    assert ".player-stage.is-css-fullscreen" in css_res.text
+    assert "@media (max-width: 639px)" in css_res.text
 
 
 @pytest.mark.asyncio
