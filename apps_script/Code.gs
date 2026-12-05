@@ -19,6 +19,9 @@
  * ============================================================================
  */
 
+// Custom Asta (Black Clover) app favicon URL for Google Apps Script web app shortcuts
+const APP_ICON_URL = 'https://raw.githubusercontent.com/lucifertheking9420/lucifer_omniverse/main/pwa/icons/asta-192.png';
+
 // Global configuration constants
 const CONFIG = {
   SHEET_NAME: 'Anime Watchlist',
@@ -1646,19 +1649,27 @@ function doPost(e) {
 
 function renderHtmlTracker_(e) {
   try {
-    return HtmlService.createHtmlOutputFromFile('Index')
+    var out = HtmlService.createHtmlOutputFromFile('Index')
       .setTitle('Anime Tracker — Lucifer Omniverse')
       .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL)
       .addMetaTag('viewport', 'width=device-width, initial-scale=1, viewport-fit=cover');
+    if (APP_ICON_URL && typeof out.setFaviconUrl === 'function') {
+      out.setFaviconUrl(APP_ICON_URL);
+    }
+    return out;
   } catch (_missingHtml) {
     var html =
       '<!doctype html><html><body style="font-family:sans-serif;background:#0b0f17;color:#e2e8f0;padding:24px;">' +
       '<h2>lucifer_omniverse Apps Script Bridge Active</h2>' +
       '<p>Use <code>?mode=json&amp;action=diagnostics</code> for JSON diagnostics or connect your Python UI via <code>APPS_SCRIPT_WEB_APP_URL</code>.</p>' +
       '</body></html>';
-    return HtmlService.createHtmlOutput(html)
+    var fallbackOut = HtmlService.createHtmlOutput(html)
       .setTitle('lucifer_omniverse Bridge')
       .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.ALLOWALL);
+    if (APP_ICON_URL && typeof fallbackOut.setFaviconUrl === 'function') {
+      fallbackOut.setFaviconUrl(APP_ICON_URL);
+    }
+    return fallbackOut;
   }
 }
 

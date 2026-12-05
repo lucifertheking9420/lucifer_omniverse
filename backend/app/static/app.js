@@ -61,6 +61,15 @@
       controlsVisible: true,
       isFullscreen: false,
       cssFullscreen: false,
+      screenLocked: false,
+      lockHintVisible: false,
+      settingsOpen: false,
+      aspectFit: "contain",
+      autoNextEnabled: true,
+      autoNextCountdown: null,
+      autoNextCancelledEp: null,
+      epRangeStart: 1,
+      epFilterQuery: "",
       playbackRate: 1,
       currentTime: 0,
       duration: 0,
@@ -243,6 +252,28 @@
       void loadHealth();
     }
     render();
+  }
+
+  function goHome() {
+    if (state.authModalOpen) closeAuthModal();
+    if (state.formOpen) closeAnimeModal();
+    if (state.player.open) closeWatchPlayer(false);
+    state.dashboardQuery = "";
+    state.watchlistQuery = "";
+    state.catalogResults = [];
+    state.catalogError = null;
+    state.navStack = [];
+    state.domain = "anime";
+    state.tab = "dashboard";
+    state.watchlistFilter = "All";
+    render();
+    try {
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch {
+      try {
+        window.scrollTo(0, 0);
+      } catch {}
+    }
   }
 
   function applyBack(fromPopState = false) {
@@ -807,6 +838,18 @@
     const watchLater = boot.records.filter((r) => r.status === "Plan to Watch");
 
     return `
+      <section>
+        <div class="section-header">
+          <h3 class="section-title">Continue Watching (${ongoing.length})</h3>
+          ${ongoing.length ? `<button id="view-all-ongoing-btn" class="link-btn" type="button">View all →</button>` : ""}
+        </div>
+        ${
+          ongoing.length === 0
+            ? `<div class="empty-box">No ongoing anime right now. Tap <strong>+</strong> to start tracking.</div>`
+            : `<div class="cards-grid">${ongoing.slice(0, 4).map(renderAnimeCard).join("")}</div>`
+        }
+      </section>
+
       <section class="hero-card">
         <div>
           <span class="hero-badge">PYTHON UI • APPS SCRIPT BRIDGE</span>
@@ -823,27 +866,6 @@
         ${renderDashboardSearchSections(matches, q)}
       </div>
 
-      <section class="kpi-grid">
-        <div class="kpi-card"><div class="kpi-label">Total Seasons</div><div class="kpi-value">${boot.kpis.total_seasons}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value">${boot.kpis.completed_anime}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Episodes</div><div class="kpi-value">${boot.kpis.episodes_watched}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Hours</div><div class="kpi-value">${boot.kpis.hours_watched}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Active Series</div><div class="kpi-value">${boot.kpis.active_series}</div></div>
-        <div class="kpi-card"><div class="kpi-label">Avg Rating</div><div class="kpi-value">${boot.kpis.average_rating}</div></div>
-      </section>
-
-      <section>
-        <div class="section-header">
-          <h3 class="section-title">Continue Watching (${ongoing.length})</h3>
-          ${ongoing.length ? `<button id="view-all-ongoing-btn" class="link-btn" type="button">View all →</button>` : ""}
-        </div>
-        ${
-          ongoing.length === 0
-            ? `<div class="empty-box">No ongoing anime right now. Tap <strong>+</strong> to start tracking.</div>`
-            : `<div class="cards-grid">${ongoing.slice(0, 4).map(renderAnimeCard).join("")}</div>`
-        }
-      </section>
-
       <section>
         <div class="section-header">
           <h3 class="section-title">Watch Later (${watchLater.length})</h3>
@@ -853,6 +875,15 @@
             ? `<div class="empty-box">Plan to Watch queue is empty.</div>`
             : `<div class="cards-grid">${watchLater.slice(0, 4).map(renderAnimeCard).join("")}</div>`
         }
+      </section>
+
+      <section class="kpi-grid">
+        <div class="kpi-card"><div class="kpi-label">Total Seasons</div><div class="kpi-value">${boot.kpis.total_seasons}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value">${boot.kpis.completed_anime}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Episodes</div><div class="kpi-value">${boot.kpis.episodes_watched}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Hours</div><div class="kpi-value">${boot.kpis.hours_watched}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Active Series</div><div class="kpi-value">${boot.kpis.active_series}</div></div>
+        <div class="kpi-card"><div class="kpi-label">Avg Rating</div><div class="kpi-value">${boot.kpis.average_rating}</div></div>
       </section>
 
       <section class="panels-grid">
@@ -1340,6 +1371,7 @@
 
   /* ---------------- Static Chrome Wiring ---------------- */
   function init() {
+    document.getElementById("brand-home-btn")?.addEventListener("click", () => goHome());
     document.querySelectorAll("[data-domain-btn]").forEach((btn) => {
       btn.onclick = () =>
         navigateTo({
@@ -1524,6 +1556,8 @@
   const CONTROLS_HIDE_DELAY_MS = 3500;
   const DOUBLE_TAP_WINDOW_MS = 320;
   const IFRAME_LOAD_TIMEOUT_MS = 8000;
+  const AUTO_NEXT_COUNTDOWN_SEC = 5;
+  const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
   const PlayerPlugins = {
     _plugins: [],
@@ -1555,13 +1589,14 @@
 
   const PlayerState = {
     resetForOpen({ slug = "", title = "", episode = 1, metaItem = null, mediaType = "anime" }) {
+      const epNum = Math.max(1, Number(episode) || 1);
       Object.assign(state.player, {
         open: true,
         loading: true,
         error: null,
         slug: slug || "",
         title: title || slug,
-        episode: Math.max(1, Number(episode) || 1),
+        episode: epNum,
         audioType: "sub",
         serverIdx: 0,
         data: null,
@@ -1574,6 +1609,13 @@
         controlsVisible: true,
         isFullscreen: false,
         cssFullscreen: false,
+        screenLocked: false,
+        lockHintVisible: false,
+        settingsOpen: false,
+        autoNextCountdown: null,
+        autoNextCancelledEp: null,
+        epRangeStart: Math.floor((epNum - 1) / 100) * 100 + 1,
+        epFilterQuery: "",
         currentTime: 0,
         duration: 0,
         bufferedPct: 0,
@@ -1601,6 +1643,7 @@
 
   const PlayerOverlayTimer = {
     _timerId: null,
+    _lockHintTimerId: null,
     _scrubbing: false,
     _resolveVideo(videoEl = null) {
       return videoEl || document.getElementById("watch-video");
@@ -1613,6 +1656,13 @@
     applyVisibility(visible, videoEl = null) {
       const nextVisible = Boolean(visible);
       state.player.controlsVisible = nextVisible;
+      if (!nextVisible && state.player.settingsOpen) {
+        state.player.settingsOpen = false;
+        const pop = document.getElementById("player-settings-popover");
+        if (pop) pop.classList.add("hidden");
+        const gear = document.getElementById("ctrl-settings-btn");
+        if (gear) gear.classList.remove("active");
+      }
       const stage = document.getElementById("player-stage");
       const controlsBar = document.getElementById("player-controls-bar");
       const playing = this.isPlaying(videoEl);
@@ -1630,19 +1680,55 @@
         this._timerId = null;
       }
     },
+    clearLockHint() {
+      if (this._lockHintTimerId !== null) {
+        clearTimeout(this._lockHintTimerId);
+        this._lockHintTimerId = null;
+      }
+    },
+    revealUnlockHint() {
+      state.player.lockHintVisible = true;
+      const pill = document.getElementById("player-unlock-pill");
+      if (pill) pill.classList.remove("hidden");
+      this.clearLockHint();
+      this._lockHintTimerId = setTimeout(() => {
+        this._lockHintTimerId = null;
+        state.player.lockHintVisible = false;
+        const p = document.getElementById("player-unlock-pill");
+        if (p) p.classList.add("hidden");
+      }, CONTROLS_HIDE_DELAY_MS);
+    },
     scheduleHide(videoEl = null) {
       this.clear();
-      if (!state.player.open || this._scrubbing || !this.isPlaying(videoEl)) return;
+      if (
+        !state.player.open ||
+        this._scrubbing ||
+        state.player.settingsOpen ||
+        state.player.screenLocked ||
+        !this.isPlaying(videoEl)
+      ) {
+        return;
+      }
       this._timerId = setTimeout(() => {
         this._timerId = null;
-        if (state.player.open && !this._scrubbing && this.isPlaying(videoEl)) {
+        if (
+          state.player.open &&
+          !this._scrubbing &&
+          !state.player.settingsOpen &&
+          !state.player.screenLocked &&
+          this.isPlaying(videoEl)
+        ) {
           this.applyVisibility(false, videoEl);
         }
       }, CONTROLS_HIDE_DELAY_MS);
     },
     showAndSchedule(videoEl = null) {
+      if (state.player.screenLocked) {
+        this.revealUnlockHint();
+        return;
+      }
       this.applyVisibility(true, videoEl);
-      if (this.isPlaying(videoEl) && !this._scrubbing) {
+      if (this.isPlaying(videoEl) && !this._scrubbing && !state.player.settingsOpen) {
         this.scheduleHide(videoEl);
       } else {
         this.clear();
@@ -1661,6 +1747,10 @@
       this.applyVisibility(false, videoEl);
     },
     toggleVisibility(videoEl = null) {
+      if (state.player.screenLocked) {
+        this.revealUnlockHint();
+        return;
+      }
       if (!this.isPlaying(videoEl)) {
         this.showPersistent(videoEl);
         return;
@@ -1691,8 +1781,10 @@
     },
     cleanup() {
       this.clear();
+      this.clearLockHint();
       this._scrubbing = false;
       state.player.controlsVisible = true;
+      state.player.lockHintVisible = false;
       const stage = document.getElementById("player-stage");
       if (stage) {
         stage.classList.remove("controls-hidden", "is-playing");
@@ -1715,7 +1807,24 @@
     isActive() {
       return Boolean(this.getNativeElement() || state.player.cssFullscreen);
     },
+    _lockLandscape() {
+      try {
+        const lockFn = window.screen?.orientation?.lock;
+        if (typeof lockFn === "function") {
+          const res = lockFn.call(window.screen.orientation, "landscape");
+          if (res && typeof res.catch === "function") res.catch(() => {});
+        }
+      } catch {}
+    },
+    _unlockOrientation() {
+      try {
+        if (typeof window.screen?.orientation?.unlock === "function") {
+          window.screen.orientation.unlock();
+        }
+      } catch {}
+    },
     syncUi() {
+      const wasActive = state.player.isFullscreen;
       const active = this.isActive();
       state.player.isFullscreen = active;
       const stage = document.getElementById("player-stage");
@@ -1737,6 +1846,11 @@
       if (fsFallback) {
         fsFallback.textContent = active ? "Exit Fullscreen" : "Fullscreen";
       }
+      if (active && !wasActive) {
+        this._lockLandscape();
+      } else if (!active && wasActive) {
+        this._unlockOrientation();
+      }
       PlayerOverlayTimer.onPlaybackStateChange(document.getElementById("watch-video"));
     },
     enterCssFallback() {
@@ -1746,6 +1860,7 @@
     enter() {
       const stage = document.getElementById("player-stage");
       if (!stage) return;
+      this._lockLandscape();
       try {
         if (typeof stage.requestFullscreen === "function") {
           const res = stage.requestFullscreen();
@@ -1768,6 +1883,7 @@
     },
     exit() {
       state.player.cssFullscreen = false;
+      this._unlockOrientation();
       if (this.getNativeElement()) {
         try {
           if (typeof document.exitFullscreen === "function") {
@@ -1806,6 +1922,7 @@
       if (state.player.cssFullscreen || this.getNativeElement()) {
         this.exit();
       } else {
+        this._unlockOrientation();
         state.player.isFullscreen = false;
         state.player.cssFullscreen = false;
       }
@@ -1857,6 +1974,66 @@
         el.remove();
       }, 550);
     },
+    setPlaybackRate(rate, videoEl = null) {
+      const video = videoEl || document.getElementById("watch-video");
+      const safeRate = PLAYBACK_SPEEDS.includes(Number(rate)) ? Number(rate) : 1;
+      state.player.playbackRate = safeRate;
+      if (video) video.playbackRate = safeRate;
+      document.querySelectorAll("[data-speed-rate]").forEach((btn) => {
+        btn.classList.toggle("active", Number(btn.getAttribute("data-speed-rate")) === safeRate);
+      });
+      const label = document.getElementById("settings-speed-val");
+      if (label) label.textContent = `${safeRate}x`;
+      PlayerOverlayTimer.onUserActivity(video);
+    },
+    toggleAspectFit() {
+      const next = state.player.aspectFit === "cover" ? "contain" : "cover";
+      state.player.aspectFit = next;
+      const stage = document.getElementById("player-stage");
+      if (stage) stage.classList.toggle("video-fit-cover", next === "cover");
+      const btn = document.getElementById("ctrl-aspect-btn");
+      if (btn) {
+        btn.textContent = next === "cover" ? "Fill" : "Fit";
+        btn.classList.toggle("active", next === "cover");
+      }
+      PlayerOverlayTimer.onUserActivity(document.getElementById("watch-video"));
+    },
+    setSettingsOpen(nextOpen, videoEl = null) {
+      const open = Boolean(nextOpen);
+      state.player.settingsOpen = open;
+      const pop = document.getElementById("player-settings-popover");
+      const gear = document.getElementById("ctrl-settings-btn");
+      if (pop) pop.classList.toggle("hidden", !open);
+      if (gear) gear.classList.toggle("active", open);
+      if (open) {
+        PlayerOverlayTimer.showPersistent(videoEl);
+      } else {
+        PlayerOverlayTimer.onPlaybackStateChange(videoEl);
+      }
+    },
+    setScreenLocked(locked) {
+      const nextLocked = Boolean(locked);
+      state.player.screenLocked = nextLocked;
+      state.player.settingsOpen = false;
+      const stage = document.getElementById("player-stage");
+      const pop = document.getElementById("player-settings-popover");
+      const gear = document.getElementById("ctrl-settings-btn");
+      const lockBtn = document.getElementById("ctrl-lock-btn");
+      const unlockPill = document.getElementById("player-unlock-pill");
+      if (pop) pop.classList.add("hidden");
+      if (gear) gear.classList.remove("active");
+      if (stage) stage.classList.toggle("is-screen-locked", nextLocked);
+      if (lockBtn) lockBtn.classList.toggle("active", nextLocked);
+      if (nextLocked) {
+        PlayerOverlayTimer.clear();
+        PlayerOverlayTimer.revealUnlockHint();
+      } else {
+        PlayerOverlayTimer.clearLockHint();
+        state.player.lockHintVisible = false;
+        if (unlockPill) unlockPill.classList.add("hidden");
+        PlayerOverlayTimer.onPlaybackStateChange(document.getElementById("watch-video"));
+      }
+    },
     syncFromVideo(video) {
       if (!video) return;
       const isPlaying = !video.paused && !video.ended;
@@ -1885,7 +2062,6 @@
       if (playBtn) playBtn.textContent = isPlaying ? "Pause" : "Play";
       if (centerBtn) {
         centerBtn.textContent = isPlaying ? "❚❚" : "▶";
-        centerBtn.classList.toggle("paused-hidden", isPlaying);
         centerBtn.setAttribute("aria-label", isPlaying ? "Pause" : "Play");
       }
       if (readout) {
@@ -1941,6 +2117,7 @@
     },
     bindControlBar(video) {
       if (!video) return;
+      video.playbackRate = state.player.playbackRate || 1;
       const controlsBar = document.getElementById("player-controls-bar");
       controlsBar?.addEventListener("click", (e) => {
         e.stopPropagation();
@@ -1978,6 +2155,59 @@
         e.stopPropagation();
         this.toggleFullscreen();
       });
+      document.getElementById("player-overlay-prev-ep")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        if (state.player.episode > 1) {
+          void PlayerEngine.loadEpisode(state.player.episode - 1, state.player.audioType, false);
+        }
+      });
+      document.getElementById("player-overlay-next-ep")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const maxEp = state.player.data?.total_episodes || state.player.episode;
+        if (state.player.episode < maxEp) {
+          void PlayerEngine.loadEpisode(state.player.episode + 1, state.player.audioType, false);
+        }
+      });
+
+      document.getElementById("ctrl-lock-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.setScreenLocked(true);
+      });
+      document.getElementById("player-unlock-pill")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.setScreenLocked(false);
+      });
+      document.getElementById("ctrl-settings-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.setSettingsOpen(!state.player.settingsOpen, video);
+      });
+      document.getElementById("player-settings-popover")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+      });
+      document.querySelectorAll("[data-speed-rate]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          this.setPlaybackRate(Number(btn.getAttribute("data-speed-rate")), video);
+        });
+      });
+      document.getElementById("ctrl-aspect-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.toggleAspectFit();
+      });
+      document.getElementById("ctrl-autonext-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        state.player.autoNextEnabled = !state.player.autoNextEnabled;
+        e.currentTarget.textContent = state.player.autoNextEnabled ? "ON" : "OFF";
+        e.currentTarget.classList.toggle("active", state.player.autoNextEnabled);
+        if (!state.player.autoNextEnabled) {
+          PlayerPlugins.notify("onAutoNextDisabled", { state: state.player });
+        }
+        PlayerOverlayTimer.onUserActivity(video);
+      });
+      document.getElementById("ctrl-popover-lock-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.setScreenLocked(true);
+      });
 
       const syncHandler = () => this.syncFromVideo(video);
       const playbackStateHandler = () => {
@@ -1987,7 +2217,11 @@
       ["play", "playing", "pause", "ended"].forEach((evt) => {
         video.addEventListener(evt, playbackStateHandler);
       });
-      ["seeking", "seeked", "progress", "loadedmetadata", "volumechange"].forEach((evt) => {
+      video.addEventListener("loadedmetadata", () => {
+        video.playbackRate = state.player.playbackRate || 1;
+        this.syncFromVideo(video);
+      });
+      ["seeking", "seeked", "progress", "volumechange"].forEach((evt) => {
         video.addEventListener(evt, syncHandler);
       });
       video.addEventListener("timeupdate", () => {
@@ -2062,7 +2296,13 @@
     },
     _isBlockedTarget(target) {
       if (!(target instanceof HTMLElement)) return false;
-      if (target.closest("#player-controls-bar, .player-plugin-stage-slot, .modal-backdrop")) return true;
+      if (
+        target.closest(
+          "#player-controls-bar, #player-settings-popover, .player-top-overlay, .player-plugin-stage-slot, .modal-backdrop"
+        )
+      ) {
+        return true;
+      }
       const interactive = target.closest("button, input, select, a");
       return Boolean(interactive && interactive.id !== "player-center-play");
     },
@@ -2075,7 +2315,7 @@
 
       const stage = document.getElementById("player-stage");
       const handlePointerMove = (e) => {
-        if (e?.pointerType === "touch") return;
+        if (e?.pointerType === "touch" || state.player.screenLocked) return;
         if (!PlayerOverlayTimer.isPlaying(video)) return;
         const now = Date.now();
         if (now - this._lastMoveAt < 200 && state.player.controlsVisible) return;
@@ -2085,44 +2325,185 @@
       stage?.addEventListener("mousemove", handlePointerMove);
       stage?.addEventListener("pointermove", handlePointerMove);
 
-      const handleCenterToggle = (e) => {
+      document.getElementById("player-center-play")?.addEventListener("click", (e) => {
+        if (this._wasRecentSwipeBack()) return;
+        e.stopPropagation();
+        if (state.player.screenLocked) {
+          PlayerOverlayTimer.revealUnlockHint();
+          return;
+        }
+        if (!state.player.controlsVisible) {
+          PlayerOverlayTimer.showAndSchedule(video);
+          return;
+        }
+        PlayerControls.togglePlay(video, true);
+      });
+
+      document.getElementById("tap-zone-center")?.addEventListener("click", (e) => {
         if (this._wasRecentSwipeBack() || this._isBlockedTarget(e.target)) return;
         e.stopPropagation();
-        PlayerControls.togglePlay(video, true);
+        if (state.player.screenLocked) {
+          PlayerOverlayTimer.revealUnlockHint();
+          return;
+        }
+        if (state.player.settingsOpen) {
+          PlayerControls.setSettingsOpen(false, video);
+          return;
+        }
+        if (!state.player.controlsVisible) {
+          PlayerOverlayTimer.showAndSchedule(video);
+          return;
+        }
+        if (PlayerOverlayTimer.isPlaying(video)) {
+          PlayerOverlayTimer.hideNow(video);
+        }
+      });
+
+      const handleSideTap = (side, deltaSeconds, e) => {
+        if (this._wasRecentSwipeBack() || this._isBlockedTarget(e.target)) return;
+        e.stopPropagation();
+        if (state.player.screenLocked) {
+          PlayerOverlayTimer.revealUnlockHint();
+          return;
+        }
+        if (state.player.settingsOpen) {
+          PlayerControls.setSettingsOpen(false, video);
+          return;
+        }
+        const now = Date.now();
+        const isLeft = side === "left";
+        const lastSelf = isLeft ? this._lastLeftTap : this._lastRightTap;
+        if (isLeft) this._lastRightTap = 0;
+        else this._lastLeftTap = 0;
+
+        if (now - lastSelf < DOUBLE_TAP_WINDOW_MS) {
+          if (isLeft) this._lastLeftTap = 0;
+          else this._lastRightTap = 0;
+          PlayerControls.seekRelative(deltaSeconds, video);
+          PlayerOverlayTimer.showAndSchedule(video);
+          return;
+        }
+
+        if (isLeft) this._lastLeftTap = now;
+        else this._lastRightTap = now;
+
+        if (!state.player.controlsVisible) {
+          PlayerOverlayTimer.showAndSchedule(video);
+        } else if (PlayerOverlayTimer.isPlaying(video)) {
+          PlayerOverlayTimer.hideNow(video);
+        }
       };
 
-      document.getElementById("player-center-play")?.addEventListener("click", handleCenterToggle);
-      document.getElementById("tap-zone-center")?.addEventListener("click", handleCenterToggle);
-
-      document.getElementById("tap-zone-left")?.addEventListener("click", (e) => {
-        if (this._wasRecentSwipeBack() || this._isBlockedTarget(e.target)) return;
-        const now = Date.now();
-        this._lastRightTap = 0;
-        if (now - this._lastLeftTap < DOUBLE_TAP_WINDOW_MS) {
-          this._lastLeftTap = 0;
-          PlayerControls.seekRelative(-10, video);
-          PlayerOverlayTimer.showAndSchedule(video);
-        } else {
-          this._lastLeftTap = now;
-          PlayerOverlayTimer.toggleVisibility(video);
-        }
-      });
-
-      document.getElementById("tap-zone-right")?.addEventListener("click", (e) => {
-        if (this._wasRecentSwipeBack() || this._isBlockedTarget(e.target)) return;
-        const now = Date.now();
-        this._lastLeftTap = 0;
-        if (now - this._lastRightTap < DOUBLE_TAP_WINDOW_MS) {
-          this._lastRightTap = 0;
-          PlayerControls.seekRelative(10, video);
-          PlayerOverlayTimer.showAndSchedule(video);
-        } else {
-          this._lastRightTap = now;
-          PlayerOverlayTimer.toggleVisibility(video);
-        }
-      });
+      document.getElementById("tap-zone-left")?.addEventListener("click", (e) => handleSideTap("left", -10, e));
+      document.getElementById("tap-zone-right")?.addEventListener("click", (e) => handleSideTap("right", 10, e));
     },
   };
+
+  const SmartAutoNextPlugin = {
+    id: "core-auto-next",
+    _timerId: null,
+    _clearTimer() {
+      if (this._timerId !== null) {
+        clearTimeout(this._timerId);
+        this._timerId = null;
+      }
+    },
+    _canAutoNext() {
+      const p = state.player;
+      const totalEp = p.data?.total_episodes || (p.data?.episodes || []).length || p.episode;
+      return Boolean(
+        p.open &&
+          p.autoNextEnabled &&
+          p.episode < totalEp &&
+          p.autoNextCancelledEp !== p.episode
+      );
+    },
+    _renderCard() {
+      const slot = document.getElementById("player-plugin-stage-slot");
+      if (!slot) return;
+      const existing = document.getElementById("auto-next-card");
+      if (state.player.autoNextCountdown === null || !this._canAutoNext()) {
+        if (existing) existing.remove();
+        return;
+      }
+      const nextEp = state.player.episode + 1;
+      const secs = state.player.autoNextCountdown;
+      const html = `
+        <div id="auto-next-card" class="auto-next-card" role="status">
+          <span>Next Ep <strong>${nextEp}</strong> in <strong>${secs}s</strong></span>
+          <button id="auto-next-now-btn" type="button" class="btn-chip btn-chip-cyan">Play Now</button>
+          <button id="auto-next-cancel-btn" type="button" class="btn-ghost" style="padding:3px 7px;font-size:11px;">Cancel</button>
+        </div>
+      `;
+      if (existing) {
+        existing.outerHTML = html;
+      } else {
+        slot.insertAdjacentHTML("beforeend", html);
+      }
+      document.getElementById("auto-next-now-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this._clearTimer();
+        state.player.autoNextCountdown = null;
+        void PlayerEngine.loadEpisode(nextEp, state.player.audioType, false);
+      });
+      document.getElementById("auto-next-cancel-btn")?.addEventListener("click", (e) => {
+        e.stopPropagation();
+        this.cancel();
+      });
+    },
+    cancel() {
+      this._clearTimer();
+      state.player.autoNextCancelledEp = state.player.episode;
+      state.player.autoNextCountdown = null;
+      this._renderCard();
+    },
+    _startCountdown(startSeconds = AUTO_NEXT_COUNTDOWN_SEC) {
+      if (!this._canAutoNext() || state.player.autoNextCountdown !== null) return;
+      state.player.autoNextCountdown = startSeconds;
+      this._renderCard();
+      const tick = () => {
+        if (!this._canAutoNext() || state.player.autoNextCountdown === null) {
+          this._clearTimer();
+          state.player.autoNextCountdown = null;
+          this._renderCard();
+          return;
+        }
+        if (state.player.autoNextCountdown <= 1) {
+          this._clearTimer();
+          const nextEp = state.player.episode + 1;
+          state.player.autoNextCountdown = null;
+          void PlayerEngine.loadEpisode(nextEp, state.player.audioType, false);
+          return;
+        }
+        state.player.autoNextCountdown -= 1;
+        this._renderCard();
+        this._timerId = setTimeout(tick, 1000);
+      };
+      this._timerId = setTimeout(tick, 1000);
+    },
+    onTimeUpdate({ video }) {
+      if (!video || !Number.isFinite(video.duration) || video.duration <= 30) return;
+      const remaining = video.duration - video.currentTime;
+      if (remaining <= AUTO_NEXT_COUNTDOWN_SEC && remaining > 0.2 && !video.paused && this._canAutoNext()) {
+        this._startCountdown(Math.max(1, Math.ceil(remaining)));
+      }
+    },
+    onEnded() {
+      if (this._canAutoNext() && state.player.autoNextCountdown === null) {
+        this._startCountdown(AUTO_NEXT_COUNTDOWN_SEC);
+      }
+    },
+    onAutoNextDisabled() {
+      this._clearTimer();
+      state.player.autoNextCountdown = null;
+      this._renderCard();
+    },
+    onCleanup() {
+      this._clearTimer();
+      state.player.autoNextCountdown = null;
+    },
+  };
+  PlayerPlugins.register(SmartAutoNextPlugin);
 
   const PlayerEngine = {
     _loadSeq: 0,
@@ -2194,6 +2575,11 @@
       state.player.fallbackPrompt = null;
       state.player.pendingSeekTime = savedTime;
       state.player.useProxy = false;
+      state.player.settingsOpen = false;
+      state.player.autoNextCountdown = null;
+      state.player.autoNextCancelledEp = null;
+      state.player.epRangeStart = Math.floor((state.player.episode - 1) / 100) * 100 + 1;
+      state.player.epFilterQuery = "";
       this.render();
 
       try {
@@ -2377,6 +2763,47 @@
         if (state.player.open) this.refreshSyncSlot();
       }
     },
+    renderEpisodeTilesHtml(episodes, curEp, rec) {
+      const p = state.player;
+      const q = String(p.epFilterQuery || "").trim();
+      let visible = episodes;
+      if (q) {
+        visible = episodes.filter((ep) => String(ep.episode_number).includes(q));
+      } else if (episodes.length > 100) {
+        const start = p.epRangeStart || 1;
+        const end = start + 99;
+        visible = episodes.filter((ep) => ep.episode_number >= start && ep.episode_number <= end);
+      }
+      if (!visible.length) {
+        return `<div class="empty-box" style="grid-column:1 / -1;padding:10px;">No episode matches "${esc(q)}".</div>`;
+      }
+      const exactNum = q ? Number.parseInt(q, 10) : null;
+      return visible
+        .map((ep) => {
+          const n = ep.episode_number;
+          const watched = rec && n <= rec.episode_watching_now;
+          const highlight = exactNum === n;
+          return `<button type="button" class="ep-tile ${n === curEp ? "active" : ""} ${watched ? "watched" : ""} ${
+            highlight ? "ep-highlight" : ""
+          }" data-watch-ep="${n}" aria-label="Episode ${n}">${n}</button>`;
+        })
+        .join("");
+    },
+    refreshEpisodeTiles() {
+      const grid = document.getElementById("episode-grid");
+      if (!grid) return;
+      const episodes = state.player.data?.episodes || [];
+      const rec = PlayerState.findSheetRecord();
+      grid.innerHTML = this.renderEpisodeTilesHtml(episodes, state.player.episode, rec);
+      grid.querySelectorAll("[data-watch-ep]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const ep = Number(btn.getAttribute("data-watch-ep"));
+          if (ep && ep !== state.player.episode) {
+            void this.loadEpisode(ep, state.player.audioType, false);
+          }
+        });
+      });
+    },
     render() {
       const container = document.getElementById("watch-player-content");
       if (!container || !state.player.open) return;
@@ -2395,6 +2822,15 @@
       const subtitleLine = `Ep ${curEp}${totalEp ? `/${totalEp}` : ""} • ${esc((p.audioType || "sub").toUpperCase())}${
         activeSrv ? ` • ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})` : ""
       }`;
+
+      const ranges = [];
+      if (episodes.length > 100) {
+        const maxNum = episodes[episodes.length - 1]?.episode_number || episodes.length;
+        for (let start = 1; start <= maxNum; start += 100) {
+          const end = Math.min(maxNum, start + 99);
+          ranges.push({ start, label: `${String(start).padStart(3, "0")}–${String(end).padStart(3, "0")}` });
+        }
+      }
 
       container.innerHTML = `
         <div class="watch-topbar">
@@ -2436,7 +2872,7 @@
             : ""
         }
 
-        <div id="player-stage" class="player-stage">
+        <div id="player-stage" class="player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""}">
           ${
             p.loading
               ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
@@ -2463,13 +2899,46 @@
                     .join("")}
                 </video>
                 <div id="tap-zone-left" class="player-tap-zone left" aria-label="Tap controls or double-tap rewind 10 seconds"></div>
-                <div id="tap-zone-center" class="player-tap-zone center" aria-label="Play or Pause"></div>
+                <div id="tap-zone-center" class="player-tap-zone center" aria-label="Show or hide player controls"></div>
                 <div id="tap-zone-right" class="player-tap-zone right" aria-label="Tap controls or double-tap forward 10 seconds"></div>
-                <button id="player-center-play" type="button" class="player-center-play ${p.playing ? "paused-hidden" : ""}" aria-label="${p.playing ? "Pause" : "Play"}">
-                  ${p.playing ? "❚❚" : "▶"}
+                <div class="player-top-overlay">
+                  <button id="ctrl-lock-btn" type="button" class="ctrl-btn ${p.screenLocked ? "active" : ""}" aria-label="Lock Screen Touch Controls" title="Lock Touch Controls">🔒 Lock</button>
+                </div>
+                <button id="player-unlock-pill" type="button" class="player-unlock-pill ${p.screenLocked && p.lockHintVisible ? "" : "hidden"}">
+                  🔒 Screen Locked • Tap to Unlock
                 </button>
+                <div id="player-center-cluster" class="player-center-cluster">
+                  <button id="player-overlay-prev-ep" type="button" class="player-center-nav" aria-label="Previous Episode" title="Previous Episode" ${curEp <= 1 ? "disabled" : ""}>⏮</button>
+                  <button id="player-center-play" type="button" class="player-center-play" aria-label="${p.playing ? "Pause" : "Play"}">
+                    ${p.playing ? "❚❚" : "▶"}
+                  </button>
+                  <button id="player-overlay-next-ep" type="button" class="player-center-nav" aria-label="Next Episode" title="Next Episode" ${curEp >= totalEp ? "disabled" : ""}>⏭</button>
+                </div>
                 <div id="player-plugin-stage-slot" class="player-plugin-stage-slot">
                   ${PlayerPlugins.collectHtml("onRenderStageSlots", pluginCtx)}
+                </div>
+                <div id="player-settings-popover" class="player-settings-popover ${p.settingsOpen ? "" : "hidden"}" role="dialog" aria-label="Player Settings">
+                  <div class="player-settings-row">
+                    <div class="player-settings-label"><span>Playback Speed</span><span id="settings-speed-val">${p.playbackRate}x</span></div>
+                    <div class="player-settings-pills">
+                      ${PLAYBACK_SPEEDS.map(
+                        (spd) =>
+                          `<button type="button" class="ctrl-btn ${p.playbackRate === spd ? "active" : ""}" data-speed-rate="${spd}">${spd}x</button>`
+                      ).join("")}
+                    </div>
+                  </div>
+                  <div class="player-settings-inline">
+                    <span class="player-settings-label">Aspect Ratio</span>
+                    <button id="ctrl-aspect-btn" type="button" class="ctrl-btn ${p.aspectFit === "cover" ? "active" : ""}">${p.aspectFit === "cover" ? "Fill" : "Fit"}</button>
+                  </div>
+                  <div class="player-settings-inline">
+                    <span class="player-settings-label">Auto-Next Ep</span>
+                    <button id="ctrl-autonext-btn" type="button" class="ctrl-btn ${p.autoNextEnabled ? "active" : ""}">${p.autoNextEnabled ? "ON" : "OFF"}</button>
+                  </div>
+                  <div class="player-settings-inline">
+                    <span class="player-settings-label">Touch Lock</span>
+                    <button id="ctrl-popover-lock-btn" type="button" class="ctrl-btn">🔒 Lock</button>
+                  </div>
                 </div>
                 <div id="player-controls-bar" class="player-controls-bar" aria-hidden="false">
                   <div class="seek-track-wrap">
@@ -2484,8 +2953,8 @@
                   <div class="controls-row">
                     <div class="controls-left">
                       <button id="ctrl-play-btn" type="button" class="ctrl-btn">${p.playing ? "Pause" : "Play"}</button>
-                      <button id="ctrl-back10-btn" type="button" class="ctrl-btn ctrl-seek-step" aria-label="Rewind 10 seconds">-10s</button>
-                      <button id="ctrl-fwd10-btn" type="button" class="ctrl-btn ctrl-seek-step" aria-label="Forward 10 seconds">+10s</button>
+                      <button id="ctrl-back10-btn" type="button" class="ctrl-btn ctrl-seek-step ctrl-desktop-only" aria-label="Rewind 10 seconds">-10s</button>
+                      <button id="ctrl-fwd10-btn" type="button" class="ctrl-btn ctrl-seek-step ctrl-desktop-only" aria-label="Forward 10 seconds">+10s</button>
                       <span id="time-readout" class="time-readout">${PlayerControls.formatTime(p.currentTime)} / ${PlayerControls.formatTime(p.duration)}</span>
                     </div>
                     <div class="controls-right">
@@ -2504,6 +2973,7 @@
                           : ""
                       }
                       <span id="player-plugin-controls-slot">${PlayerPlugins.collectHtml("onRenderControlExtras", pluginCtx)}</span>
+                      <button id="ctrl-settings-btn" type="button" class="ctrl-btn ${p.settingsOpen ? "active" : ""}" aria-label="Player Settings" title="Speed, Aspect Ratio, Auto-Next">⚙</button>
                       <button id="ctrl-fs-btn" type="button" class="ctrl-btn" aria-label="Enter Fullscreen" title="Fullscreen">⛶</button>
                     </div>
                   </div>
@@ -2575,15 +3045,30 @@
 
           ${
             episodes.length
-              ? `<div class="episode-strip" aria-label="Episodes">
-                  ${episodes
-                    .map((ep) => {
-                      const watched = rec && ep.episode_number <= rec.episode_watching_now;
-                      return `<button type="button" class="ep-pill ${ep.episode_number === curEp ? "active" : ""} ${
-                        watched ? "watched" : ""
-                      }" data-watch-ep="${ep.episode_number}">Ep ${ep.episode_number}</button>`;
-                    })
-                    .join("")}
+              ? `<div class="episode-panel">
+                  <div class="episode-toolbar">
+                    <div class="episode-toolbar-left">
+                      <span class="hero-sub" style="font-weight:700;color:#e2e8f0;">Episodes (${episodes.length})</span>
+                      ${
+                        ranges.length > 1
+                          ? `<select id="ep-range-select" class="episode-range-select" aria-label="Episode range">
+                              ${ranges
+                                .map(
+                                  (rg) =>
+                                    `<option value="${rg.start}" ${rg.start === p.epRangeStart ? "selected" : ""}>${esc(rg.label)}</option>`
+                                )
+                                .join("")}
+                            </select>`
+                          : ""
+                      }
+                    </div>
+                    <div class="episode-toolbar-right">
+                      <input id="ep-find-input" class="episode-find-input" type="number" min="1" max="${totalEp}" value="${esc(p.epFilterQuery)}" placeholder="Find number" aria-label="Find episode number" />
+                    </div>
+                  </div>
+                  <div id="episode-grid" class="episode-grid" aria-label="Episodes">
+                    ${this.renderEpisodeTilesHtml(episodes, curEp, rec)}
+                  </div>
                 </div>`
               : ""
           }
@@ -2633,6 +3118,27 @@
             void this.loadEpisode(ep, state.player.audioType, false);
           }
         });
+      });
+
+      document.getElementById("ep-range-select")?.addEventListener("change", (e) => {
+        state.player.epRangeStart = Number(e.target.value) || 1;
+        state.player.epFilterQuery = "";
+        const findInput = document.getElementById("ep-find-input");
+        if (findInput) findInput.value = "";
+        this.refreshEpisodeTiles();
+      });
+      document.getElementById("ep-find-input")?.addEventListener("input", (e) => {
+        state.player.epFilterQuery = String(e.target.value || "").trim();
+        this.refreshEpisodeTiles();
+      });
+      document.getElementById("ep-find-input")?.addEventListener("keydown", (e) => {
+        if (e.key !== "Enter") return;
+        e.preventDefault();
+        const targetEp = Number.parseInt(String(e.target.value || "").trim(), 10);
+        const episodes = state.player.data?.episodes || [];
+        if (targetEp >= 1 && episodes.some((ep) => ep.episode_number === targetEp)) {
+          void this.loadEpisode(targetEp, state.player.audioType, false);
+        }
       });
 
       document.getElementById("watch-prev-ep")?.addEventListener("click", () => {
@@ -2706,12 +3212,14 @@
 
       video.volume = state.player.volume;
       video.muted = state.player.muted;
+      video.playbackRate = state.player.playbackRate || 1;
 
       const applySeekAndPlay = () => {
         if (state.player.pendingSeekTime !== null && Number.isFinite(state.player.pendingSeekTime)) {
           video.currentTime = state.player.pendingSeekTime;
           state.player.pendingSeekTime = null;
         }
+        video.playbackRate = state.player.playbackRate || 1;
         PlayerControls.applyTrackSelection(video);
         void video.play().catch(() => {
           PlayerControls.syncFromVideo(video);
@@ -2785,7 +3293,9 @@
       if (tag === "input" || tag === "textarea" || tag === "select") return;
       if (e.key === "Escape") {
         e.preventDefault();
-        if (PlayerFullscreen.isActive()) {
+        if (state.player.screenLocked) {
+          PlayerControls.setScreenLocked(false);
+        } else if (PlayerFullscreen.isActive()) {
           PlayerFullscreen.exit();
         } else {
           closeWatchPlayer(false);

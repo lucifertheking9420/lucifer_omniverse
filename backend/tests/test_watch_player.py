@@ -437,6 +437,7 @@ def test_watch_api_quick_add_actions_proxy_ssrf_and_player_ui() -> None:
     html_res = tc.get("/")
     assert html_res.status_code == 200
     assert "watch-player-drawer" in html_res.text
+    assert "brand-home-btn" in html_res.text
     assert "hls.min.js" in html_res.text
 
     js_res = tc.get("/static/app.js")
@@ -444,12 +445,15 @@ def test_watch_api_quick_add_actions_proxy_ssrf_and_player_ui() -> None:
     assert "openWatchPlayer" in js_res.text
     assert "switchWatchServer" in js_res.text
     assert "seekRelative" in js_res.text
+    assert "goHome" in js_res.text
     assert "PlayerGestures" in js_res.text
     assert "PlayerPlugins" in js_res.text
     assert "PlayerOverlayTimer" in js_res.text
     assert "PlayerFullscreen" in js_res.text
+    assert "SmartAutoNextPlugin" in js_res.text
     assert "CONTROLS_HIDE_DELAY_MS = 3500" in js_res.text
     assert "tap-zone-center" in js_res.text
+    assert "episode-grid" in js_res.text
     # Strict iframe sandbox excludes allow-popups and allow-top-navigation
     assert 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' in js_res.text
     assert "allow-popups" not in js_res.text
@@ -460,6 +464,7 @@ def test_watch_api_quick_add_actions_proxy_ssrf_and_player_ui() -> None:
     assert css_res.status_code == 200
     assert ".player-stage.controls-hidden" in css_res.text
     assert ".player-stage.is-css-fullscreen" in css_res.text
+    assert ".episode-grid" in css_res.text
     assert "@media (max-width: 639px)" in css_res.text
 
 

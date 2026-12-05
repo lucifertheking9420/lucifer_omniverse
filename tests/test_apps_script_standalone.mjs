@@ -71,12 +71,15 @@ function createAppsScriptSandbox({ fetchHandler, scriptProps = {} }) {
         const meta = [];
         let xframe = null;
         let title = '';
+        let favicon = '';
         return {
           _file: name,
           setTitle(t) { title = t; return this; },
+          setFaviconUrl(u) { favicon = u; return this; },
           setXFrameOptionsMode(m) { xframe = m; return this; },
           addMetaTag(k, v) { meta.push({ k, v }); return this; },
           getTitle: () => title,
+          getFaviconUrl: () => favicon,
           getXFrameOptionsMode: () => xframe,
           getMetaTags: () => meta,
         };
@@ -84,6 +87,7 @@ function createAppsScriptSandbox({ fetchHandler, scriptProps = {} }) {
       createHtmlOutput: (html) => ({
         _html: html,
         setTitle() { return this; },
+        setFaviconUrl() { return this; },
         setXFrameOptionsMode() { return this; },
       }),
     },
@@ -330,9 +334,10 @@ test('Code.gs proxy config saves in PropertiesService without logging token and 
   const htmlOut = sandbox.doGet({});
   assert.equal(htmlOut.getXFrameOptionsMode(), 'ALLOWALL');
   assert.ok(htmlOut.getMetaTags().some((m) => m.k === 'viewport' && m.v.includes('viewport-fit=cover')));
+  assert.ok(htmlOut.getFaviconUrl().includes('asta-192.png'));
 });
 
-test('Watch Player modular architecture, auto-hide controls, fullscreen, center tap Play/Pause, and double-tap seek work', () => {
+test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, auto-next, episode grid, Home nav, and PWA work', () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const appJs = fs.readFileSync(path.join(ROOT, 'backend', 'app', 'static', 'app.js'), 'utf8');
   const stylesCss = fs.readFileSync(path.join(ROOT, 'backend', 'app', 'static', 'styles.css'), 'utf8');
@@ -345,8 +350,14 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
     assert.ok(src.includes('const PlayerFullscreen ='));
     assert.ok(src.includes('const PlayerControls ='));
     assert.ok(src.includes('const PlayerGestures ='));
+    assert.ok(src.includes('const SmartAutoNextPlugin ='));
     assert.ok(src.includes('const PlayerEngine ='));
+    assert.ok(src.includes('function goHome()'));
     assert.ok(src.includes('id="tap-zone-center"'));
+    assert.ok(src.includes('id="player-settings-popover"'));
+    assert.ok(src.includes('id="ep-find-input"'));
+    assert.ok(src.includes('id="ep-range-select"'));
+    assert.ok(src.includes('id="episode-grid"'));
     assert.ok(src.includes('ctrl-desktop-only'));
     assert.ok(src.includes('watch-title-text'));
     assert.equal(src.includes('title="Double-tap -10s"'), false);
@@ -355,12 +366,33 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
     assert.equal(src.includes('allow-top-navigation'), false);
   }
 
+  // Continue Watching appears before KPI summary cards on Home dashboard
+  for (const src of [html, appJs]) {
+    const dashBody = src.slice(src.indexOf('function renderDashboard('), src.indexOf('function renderDashboardSearchSections('));
+    assert.ok(dashBody.indexOf('Continue Watching') < dashBody.indexOf('kpi-grid'));
+    assert.ok(dashBody.indexOf('Continue Watching') < dashBody.indexOf('hero-card'));
+  }
+
   for (const cssSrc of [html, stylesCss]) {
     assert.ok(cssSrc.includes('.player-stage.controls-hidden'));
     assert.ok(cssSrc.includes('.player-stage.is-css-fullscreen'));
+    assert.ok(cssSrc.includes('.player-stage.video-fit-cover'));
+    assert.ok(cssSrc.includes('.episode-grid'));
+    assert.ok(cssSrc.includes('repeat(5, minmax(0, 1fr))'));
     assert.ok(cssSrc.includes('@media (max-width: 639px)'));
     assert.ok(cssSrc.includes('.ctrl-desktop-only'));
   }
+
+  // Verify PWA wrapper & Asta icon assets exist and are valid
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'pwa', 'manifest.json'), 'utf8'));
+  assert.equal(manifest.name, 'Lucifer Omniverse');
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(manifest.icons.some((ic) => ic.sizes === '192x192' && ic.purpose.includes('maskable')));
+  assert.ok(manifest.icons.some((ic) => ic.sizes === '512x512' && ic.purpose.includes('maskable')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'pwa', 'index.html')));
+  assert.ok(fs.existsSync(path.join(ROOT, 'pwa', 'sw.js')));
+  assert.ok(fs.statSync(path.join(ROOT, 'pwa', 'icons', 'asta-192.png')).size > 100);
+  assert.ok(fs.statSync(path.join(ROOT, 'pwa', 'icons', 'asta-512.png')).size > 100);
 
   // Extract inline script and run in a minimal DOM sandbox with fake timers
   const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
@@ -397,6 +429,7 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
       },
       querySelectorAll: () => [],
       appendChild: () => {},
+      insertAdjacentHTML: () => {},
       remove: () => {},
       closest: (sel) => (extra.closestMatch && extra.closestMatch(sel) ? extra.closestMatch(sel) : null),
       ...extra,
@@ -407,6 +440,7 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
   const videoEl = Object.assign(makeEl('watch-video'), {
     paused: true,
     ended: false,
+    playbackRate: 1,
     currentTime: 50,
     duration: 200,
     volume: 1,
@@ -436,6 +470,12 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
   const fsFallbackBtn = makeEl('watch-fs-fallback');
   const controlsBar = makeEl('player-controls-bar');
   const stageSlot = makeEl('player-plugin-stage-slot');
+  const settingsPop = makeEl('player-settings-popover', { classes: ['hidden'] });
+  const settingsBtn = makeEl('ctrl-settings-btn');
+  const aspectBtn = makeEl('ctrl-aspect-btn');
+  const lockBtn = makeEl('ctrl-lock-btn');
+  const unlockPill = makeEl('player-unlock-pill', { classes: ['hidden'] });
+  const mainContentEl = makeEl('main-content');
 
   Object.setPrototypeOf(tapCenter, FakeHTMLElement.prototype);
   Object.setPrototypeOf(tapLeft, FakeHTMLElement.prototype);
@@ -460,6 +500,12 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
     'watch-fs-fallback': fsFallbackBtn,
     'player-controls-bar': controlsBar,
     'player-plugin-stage-slot': stageSlot,
+    'player-settings-popover': settingsPop,
+    'ctrl-settings-btn': settingsBtn,
+    'ctrl-aspect-btn': aspectBtn,
+    'ctrl-lock-btn': lockBtn,
+    'player-unlock-pill': unlockPill,
+    'main-content': mainContentEl,
   };
 
   let fakeNow = 10000;
@@ -488,11 +534,13 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
     }
   };
 
+  let scrolledTop = false;
   const docListeners = {};
   const win = {
     history: { pushState: () => {}, back: () => {}, state: null },
     addEventListener: () => {},
     getComputedStyle: () => ({ overflowX: 'visible' }),
+    scrollTo: () => { scrolledTop = true; },
     OmniversePlayerPlugins: null,
   };
 
@@ -525,7 +573,7 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
     scriptMatch[1]
       .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
       .replace(/\}\)\(\);\s*$/, '') +
-    '\n;this.__testExports = { state, CONTROLS_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
+    '\n;this.__testExports = { state, goHome, CONTROLS_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, PlayerEngine, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
   vm.runInNewContext(exposedCode, domSandbox, { filename: 'Index.html' });
   const exportsObj = domSandbox.__testExports;
   exportsObj.state.player.open = true;
@@ -546,11 +594,10 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
   assert.equal(pluginBound, true);
   assert.equal(exportsObj.CONTROLS_HIDE_DELAY_MS, 3500);
 
-  // 1. Center click toggles Play when paused -> playing, and auto-hides controls after 3500ms
-  tapCenter.dispatch('click', { target: tapCenter });
+  // 1. Center Play button toggles Play when paused -> playing, and auto-hides controls after 3500ms
+  centerPlayBtn.dispatch('click', { target: centerPlayBtn });
   assert.equal(videoEl.paused, false);
   assert.equal(ctrlPlayBtn.textContent, 'Pause');
-  assert.equal(centerPlayBtn.classList.contains('paused-hidden'), true);
   assert.equal(stageEl.classList.contains('controls-hidden'), false);
 
   advanceTimers(3499);
@@ -559,7 +606,29 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
   assert.equal(controlsBar.getAttribute('aria-hidden'), 'true');
 
-  // 2. Pointer/mouse move wakes controls and resets 3500ms auto-hide timer
+  // 2. First tap on hidden video MUST ONLY reveal controls and restart 3.5s timer (NO pause!)
+  tapCenter.dispatch('click', { target: tapCenter });
+  assert.equal(videoEl.paused, false);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+
+  // 3. Tapping empty background when controls ARE visible hides controls immediately without pausing
+  tapCenter.dispatch('click', { target: tapCenter });
+  assert.equal(videoEl.paused, false);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+
+  // 4. First tap on left edge when hidden reveals controls without pausing; quick 2nd tap seeks -10s
+  tapLeft.dispatch('click', { target: tapLeft });
+  assert.equal(videoEl.paused, false);
+  assert.equal(stageEl.classList.contains('controls-hidden'), false);
+  assert.equal(videoEl.currentTime, 50);
+  advanceTimers(120);
+  tapLeft.dispatch('click', { target: tapLeft });
+  assert.equal(videoEl.currentTime, 40);
+  assert.equal(videoEl.paused, false);
+  advanceTimers(3500);
+  assert.equal(stageEl.classList.contains('controls-hidden'), true);
+
+  // 5. Mouse move wakes controls and resets 3500ms timer
   stageEl.dispatch('mousemove', { pointerType: 'mouse' });
   assert.equal(stageEl.classList.contains('controls-hidden'), false);
   advanceTimers(2000);
@@ -567,18 +636,7 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
   advanceTimers(1500);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
-  // 3. Double-tap right while playing seeks +10s and auto-hides after 3500ms (never stuck open)
-  stageEl.dispatch('mousemove', { pointerType: 'mouse' });
-  assert.equal(stageEl.classList.contains('controls-hidden'), false);
-  tapRight.dispatch('click', { target: tapRight });
-  advanceTimers(120);
-  tapRight.dispatch('click', { target: tapRight });
-  assert.equal(videoEl.currentTime, 60);
-  assert.equal(stageEl.classList.contains('controls-hidden'), false);
-  advanceTimers(3500);
-  assert.equal(stageEl.classList.contains('controls-hidden'), true);
-
-  // 4. Fullscreen enter & exit keep auto-hide working after 3500ms during playback
+  // 6. Fullscreen enter & exit keep auto-hide working after 3500ms during playback
   exportsObj.PlayerFullscreen.toggle();
   assert.equal(exportsObj.PlayerFullscreen.isActive(), true);
   assert.equal(stageEl.classList.contains('is-css-fullscreen'), true);
@@ -593,39 +651,59 @@ test('Watch Player modular architecture, auto-hide controls, fullscreen, center 
   advanceTimers(3500);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
-  // 5. Center click toggles Pause -> paused keeps controls visible indefinitely
+  // 7. Speed, Aspect Fit, and Screen Lock behave properly
+  exportsObj.PlayerControls.setPlaybackRate(1.5, videoEl);
+  assert.equal(videoEl.playbackRate, 1.5);
+  assert.equal(exportsObj.state.player.playbackRate, 1.5);
+
+  exportsObj.PlayerControls.toggleAspectFit();
+  assert.equal(exportsObj.state.player.aspectFit, 'cover');
+  assert.equal(stageEl.classList.contains('video-fit-cover'), true);
+
+  exportsObj.PlayerControls.setScreenLocked(true);
+  assert.equal(stageEl.classList.contains('is-screen-locked'), true);
   tapCenter.dispatch('click', { target: tapCenter });
+  assert.equal(videoEl.paused, false); // locked tap does NOT pause
+  assert.equal(unlockPill.classList.contains('hidden'), false);
+  unlockPill.dispatch('click', { target: unlockPill });
+  assert.equal(stageEl.classList.contains('is-screen-locked'), false);
+
+  // 8. Center Play/Pause button pauses when visible -> paused keeps controls visible indefinitely
+  centerPlayBtn.dispatch('click', { target: centerPlayBtn });
   assert.equal(videoEl.paused, true);
   assert.equal(ctrlPlayBtn.textContent, 'Play');
-  assert.equal(centerPlayBtn.classList.contains('paused-hidden'), false);
   assert.equal(stageEl.classList.contains('controls-hidden'), false);
   advanceTimers(10000);
   assert.equal(stageEl.classList.contains('controls-hidden'), false);
 
-  // 6. Click originating from control bar does not toggle via stage gesture
-  tapCenter.dispatch('click', { target: blockedButton });
-  assert.equal(videoEl.paused, true);
+  // 9. Episode range + Find number filter renders cleanly
+  exportsObj.state.player.data = {
+    episodes: Array.from({ length: 140 }, (_, i) => ({ episode_number: i + 1 })),
+    total_episodes: 140,
+  };
+  exportsObj.state.player.episode = 105;
+  exportsObj.state.player.epRangeStart = 101;
+  const rangeHtml = exportsObj.PlayerEngine.renderEpisodeTilesHtml(exportsObj.state.player.data.episodes, 105, null);
+  assert.ok(rangeHtml.includes('data-watch-ep="101"'));
+  assert.ok(rangeHtml.includes('data-watch-ep="140"'));
+  assert.equal(rangeHtml.includes('data-watch-ep="100"'), false);
 
-  // 7. Single tap on left/right while paused does NOT toggle play/pause; double-tap seeks -10s / +10s
-  tapLeft.dispatch('click', { target: tapLeft });
-  assert.equal(videoEl.paused, true);
-  assert.equal(videoEl.currentTime, 60);
+  exportsObj.state.player.epFilterQuery = '125';
+  const filteredHtml = exportsObj.PlayerEngine.renderEpisodeTilesHtml(exportsObj.state.player.data.episodes, 105, null);
+  assert.ok(filteredHtml.includes('data-watch-ep="125"'));
+  assert.ok(filteredHtml.includes('ep-highlight'));
 
-  advanceTimers(150);
-  tapLeft.dispatch('click', { target: tapLeft });
-  assert.equal(videoEl.currentTime, 50);
-  assert.equal(videoEl.paused, true);
-
-  advanceTimers(850);
-  tapRight.dispatch('click', { target: tapRight });
-  advanceTimers(120);
-  tapRight.dispatch('click', { target: tapRight });
-  assert.equal(videoEl.currentTime, 60);
-  assert.equal(videoEl.paused, true);
-
-  // 8. Recent swipe-back blocks accidental center tap
+  // 10. Recent swipe-back blocks accidental center tap & goHome resets to Dashboard top
   exportsObj.setLastSwipe(fakeNow);
   advanceTimers(100);
-  tapCenter.dispatch('click', { target: tapCenter });
+  centerPlayBtn.dispatch('click', { target: centerPlayBtn });
   assert.equal(videoEl.paused, true);
+
+  exportsObj.state.tab = 'watchlist';
+  exportsObj.state.dashboardQuery = 'naruto';
+  exportsObj.goHome();
+  assert.equal(exportsObj.state.tab, 'dashboard');
+  assert.equal(exportsObj.state.dashboardQuery, '');
+  assert.equal(exportsObj.state.player.open, false);
+  assert.equal(scrolledTop, true);
 });
