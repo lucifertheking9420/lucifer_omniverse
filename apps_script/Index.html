@@ -51,7 +51,7 @@
         top: 0;
         left: 0;
         right: 0;
-        z-index: 60;
+        z-index: 9400;
         display: flex;
         align-items: center;
         justify-content: center;
@@ -83,7 +83,7 @@
       .swipe-back-indicator {
         position: fixed;
         left: 0;
-        z-index: 70;
+        z-index: 9600;
         display: inline-flex;
         align-items: center;
         gap: 6px;
@@ -1043,7 +1043,7 @@
         position: fixed;
         top: 66px;
         right: 14px;
-        z-index: 65;
+        z-index: 9500;
         display: flex;
         flex-direction: column;
         gap: 8px;
@@ -1074,7 +1074,7 @@
       .modal-backdrop {
         position: fixed;
         inset: 0;
-        z-index: 55;
+        z-index: 9300;
         background: rgba(0, 0, 0, 0.72);
         backdrop-filter: blur(4px);
         display: flex;
@@ -1271,7 +1271,7 @@
       .watch-drawer {
         position: fixed;
         inset: 0;
-        z-index: 54;
+        z-index: 9200;
         background: rgba(5, 8, 15, 0.98);
         overflow-y: auto;
         padding-bottom: calc(28px + env(safe-area-inset-bottom));
@@ -2254,7 +2254,7 @@
 
       /* Anime Detail Popup Modal & Vertical Episode List */
       .detail-backdrop {
-        z-index: 52;
+        z-index: 9100;
         background: rgba(2, 6, 23, 0.8);
         backdrop-filter: blur(10px);
         padding: 0;
@@ -3093,7 +3093,7 @@
       .search-overlay {
         position: fixed;
         inset: 0;
-        z-index: 48;
+        z-index: 9000;
         background: rgba(7, 10, 18, 0.99);
         backdrop-filter: blur(18px);
         display: flex;
@@ -3836,6 +3836,9 @@
             void loadHealth();
           }
           render();
+          try {
+            window.scrollTo(0, 0);
+          } catch {}
         }
 
         function goHome() {
@@ -5021,9 +5024,9 @@
                     </div>
                   </div>
                   <div class="search-filter-chips" role="tablist" aria-label="Search Scope">
-                    <button type="button" class="search-filter-chip ${mode === "unwatched" ? "active" : ""}" data-search-filter="unwatched">New &amp; Unwatched</button>
-                    <button type="button" class="search-filter-chip ${mode === "plan" ? "active" : ""}" data-search-filter="plan">Plan to Watch</button>
-                    <button type="button" class="search-filter-chip ${mode === "all" ? "active" : ""}" data-search-filter="all">All / Include Watched</button>
+                    <button type="button" class="search-filter-chip ${mode === "unwatched" ? "active" : ""}" data-search-filter="unwatched">Unwatched</button>
+                    <button type="button" class="search-filter-chip ${mode === "plan" ? "active" : ""}" data-search-filter="plan">Watch Later</button>
+                    <button type="button" class="search-filter-chip ${mode === "all" ? "active" : ""}" data-search-filter="all">All</button>
                   </div>
                 </div>
               </div>

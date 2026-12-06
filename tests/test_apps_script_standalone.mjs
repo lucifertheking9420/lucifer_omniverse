@@ -1070,11 +1070,12 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
     return api;
   };
 
+  const scrollCalls = [];
   const sandbox = {
     window: {
       history: { pushState: () => {}, back: () => {}, state: null },
       addEventListener: () => {},
-      scrollTo: () => {},
+      scrollTo: (...args) => { scrollCalls.push(args); },
     },
     google: { script: { run: makeRunner() } },
     HTMLElement: class {},
@@ -1200,6 +1201,9 @@ test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and
   assert.ok(html.includes('.ott-carousel'));
   assert.ok(html.includes('.spotlight-card'));
   assert.ok(html.includes('.search-overlay'));
+  assert.ok(html.includes('z-index: 9000;'));
+  assert.equal(html.includes('scrollIntoView'), false);
+  assert.equal(html.includes('STANDALONE APPS SCRIPT'), false);
 
   const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
   assert.ok(scriptMatch);
@@ -1250,6 +1254,7 @@ test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and
   const inputEl = makeEl('overlay-search-input');
   const clearBtnEl = makeEl('overlay-search-clear', { classes: ['hidden'] });
   const continuePillEl = makeEl('pill-continue-watching');
+  const searchBtnEl = makeEl('header-search-btn');
   const detailModalEl = makeEl('anime-detail-modal', { classes: ['hidden'] });
   makeEl('toast-stack');
 
@@ -1398,11 +1403,12 @@ test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and
     return api;
   };
 
+  const scrollCalls = [];
   const sandbox = {
     window: {
       history: { pushState: () => {}, back: () => {}, state: null },
       addEventListener: () => {},
-      scrollTo: () => {},
+      scrollTo: (...args) => { scrollCalls.push(args); },
     },
     google: { script: { run: makeRunner() } },
     HTMLElement: class {},
@@ -1459,19 +1465,27 @@ test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and
   assert.equal(cardHtml.includes('data-enrich-row'), false);
   assert.equal(cardHtml.includes('data-edit-row'), false);
 
-  // 3. Dedicated ContinueWatchingView lists all ongoing shows
-  ex.navigateTo({ domain: 'anime', tab: 'continue', watchlistFilter: 'Ongoing' });
+  // 3. Dedicated ContinueWatchingView lists all ongoing shows at scroll 0 when Continue Watching pill is tapped
+  ex.HeaderNav.bind();
+  scrollCalls.length = 0;
+  continuePillEl.onclick();
+  assert.equal(ex.state.tab, 'continue');
+  assert.deepEqual(scrollCalls[scrollCalls.length - 1], [0, 0]);
   assert.ok(mainEl.innerHTML.includes('Continue Watching (2)'));
   assert.ok(mainEl.innerHTML.includes("Frieren: Beyond Journey&#39;s End"));
   assert.ok(mainEl.innerHTML.includes('Solo Leveling'));
   assert.equal(mainEl.innerHTML.includes('Jujutsu Kaisen'), false);
 
-  // 4. Dedicated SearchOverlay opens immediately at top, autofocuses input, and excludes Completed/Ongoing by default
-  ex.SearchOverlay.open();
+  // 4. Clicking top-bar Search button opens fixed SearchOverlay immediately without scrolling page down
+  scrollCalls.length = 0;
+  searchBtnEl.dispatch('click');
   assert.equal(ex.state.search.open, true);
   assert.equal(overlayEl.classList.contains('hidden'), false);
   assert.equal(focusedId, 'overlay-search-input');
   assert.equal(ex.state.search.filterMode, 'unwatched');
+  assert.equal(scrollCalls.length, 0);
+  assert.ok(overlayEl.innerHTML.includes('Unwatched'));
+  assert.ok(overlayEl.innerHTML.includes('Watch Later'));
 
   ex.state.search.query = 'anime';
   ex.SearchOverlay.triggerSearch('anime');
