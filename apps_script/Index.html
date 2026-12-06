@@ -3520,7 +3520,7 @@
           search: {
             open: false,
             query: "",
-            filterMode: "unwatched",
+            filterMode: "all",
             results: [],
             loading: false,
             error: null,
@@ -3695,54 +3695,25 @@
             }
             return key;
           },
-          findMatchingRecord(item, records = state.bootstrap?.records || []) {
+          findExactRecord(item, records = state.bootstrap?.records || []) {
             if (!item || !Array.isArray(records) || records.length === 0) return null;
             const titleKey = this.normalizeKey(item.title);
             const subKey = item.subtitle ? this.normalizeKey(item.subtitle) : "";
-            const titleBase = this.stripSeasonKey(item.title);
-            const subBase = item.subtitle ? this.stripSeasonKey(item.subtitle) : "";
-
-            // 1. Exact source URL or exact normalized title/subtitle match
-            const exact = records.find((r) => {
-              if (item.source_url && r.catalogue_source_url === item.source_url) return true;
-              const recKey = this.normalizeKey(r.name);
-              if (!recKey) return false;
-              return recKey === titleKey || (subKey && recKey === subKey);
-            });
-            if (exact) return exact;
-
-            // 2. Smart season-stripped title & franchise match
             return (
               records.find((r) => {
-                const recBase = this.stripSeasonKey(r.name);
-                if (recBase.length >= 4) {
-                  if (recBase === titleBase || (subBase && recBase === subBase)) return true;
-                  const seasonPrefixes = [" season ", " part ", " final ", " 2nd ", " 3rd ", " cour "];
-                  if (
-                    seasonPrefixes.some(
-                      (p) => titleKey.startsWith(recBase + p) || (subKey && subKey.startsWith(recBase + p))
-                    )
-                  ) {
-                    return true;
-                  }
-                }
-                const franchiseKey = this.normalizeKey(r.franchise);
-                if (franchiseKey.length >= 4) {
-                  if (
-                    titleKey === franchiseKey ||
-                    titleKey.startsWith(franchiseKey + " ") ||
-                    (subKey && (subKey === franchiseKey || subKey.startsWith(franchiseKey + " ")))
-                  ) {
-                    return true;
-                  }
-                }
-                return false;
+                if (item.source_url && r.catalogue_source_url === item.source_url) return true;
+                if (item.watch_url && r.catalogue_source_url === item.watch_url) return true;
+                const recKey = this.normalizeKey(r.name);
+                if (!recKey) return false;
+                return recKey === titleKey || (subKey && recKey === subKey);
               }) || null
             );
           },
-          isExcludedByUnwatchedDefault(item, records = state.bootstrap?.records || []) {
-            const match = this.findMatchingRecord(item, records);
-            return Boolean(match && (match.status === "Completed" || match.status === "Ongoing"));
+          findMatchingRecord(item, records = state.bootstrap?.records || []) {
+            return this.findExactRecord(item, records);
+          },
+          isExcludedByUnwatchedDefault() {
+            return false;
           },
         };
 
@@ -4091,7 +4062,7 @@
           const seq = ++catalogSeq;
           catalogDebounceTimer = setTimeout(async () => {
             try {
-              const res = await gasCall("watchSearchAnime", [q, 10], "Searching Anikoto + Kitsu catalogue...");
+              const res = await gasCall("watchSearchAnime", [q, 0], "Searching Anikoto...");
               if (seq !== catalogSeq) return;
               state.catalogResults = res.results || [];
             } catch (err) {
@@ -4437,20 +4408,20 @@
               </section>
             `;
           }
-          const filtered = (state.catalogResults || []).filter((item) => !isInWatchlist(item));
+          const filtered = state.catalogResults || [];
           return `
             <section>
               <div class="section-header">
-                <h3 class="section-title indigo">Discover &amp; Watch Anywhere (${filtered.length})</h3>
-                <span class="hero-sub">Anikoto + Kitsu Catalogue</span>
+                <h3 class="section-title indigo">Anikoto Results (${filtered.length})</h3>
+                <span class="hero-sub">All Anikoto matches</span>
               </div>
               ${
                 state.catalogLoading
-                  ? `<div class="empty-box">Searching Anikoto &amp; Kitsu for "${esc(q)}"...</div>`
+                  ? `<div class="empty-box">Searching Anikoto for "${esc(q)}"...</div>`
                   : state.catalogError
                   ? `<div class="alert-error">${esc(state.catalogError)}</div>`
                   : filtered.length === 0
-                  ? `<div class="empty-box">No external titles found for "${esc(q)}".</div>`
+                  ? `<div class="empty-box">No Anikoto titles found for "${esc(q)}".</div>`
                   : `<div class="cards-grid">${filtered.map(renderUniversalCatalogCard).join("")}</div>`
               }
             </section>
@@ -4460,13 +4431,42 @@
         function renderUniversalCatalogCard(item) {
           const busyPrefix = `${item.external_id}:`;
           const isBusy = Boolean(state.addingCatalogKey && state.addingCatalogKey.startsWith(busyPrefix));
-          const matchedRec = SearchMatcher.findMatchingRecord(item, state.bootstrap?.records || []);
+          const matchedRec = SearchMatcher.findExactRecord(item, state.bootstrap?.records || []);
+          let sheetPillText = "";
+          if (matchedRec) {
+            if (matchedRec.status === "Plan to Watch") {
+              sheetPillText = "Watch Later";
+            } else if (matchedRec.status === "Ongoing" && matchedRec.episode_watching_now > 0) {
+              sheetPillText = `Ongoing • Ep ${matchedRec.episode_watching_now}`;
+            } else {
+              sheetPillText = matchedRec.status;
+            }
+          }
           const badgeHtml = matchedRec
-            ? `<span class="status-badge ${statusBadgeClass(matchedRec.status)}">${esc(matchedRec.status)}</span>`
+            ? `<span class="status-badge ${statusBadgeClass(matchedRec.status)}">${esc(sheetPillText)}</span>`
             : item.dub_available
             ? `<span class="status-badge status-ongoing">SUB/DUB</span>`
             : item.watch_available
             ? `<span class="status-badge status-plan">SUB</span>`
+            : "";
+
+          const audioParts = [];
+          if (item.sub_count !== null && item.sub_count !== undefined) {
+            audioParts.push(`SUB ${item.sub_count}`);
+          } else if (item.sub_available || item.watch_available) {
+            audioParts.push("SUB");
+          }
+          if (item.dub_count !== null && item.dub_count !== undefined && item.dub_count > 0) {
+            audioParts.push(`DUB ${item.dub_count}`);
+          } else if (item.dub_available) {
+            audioParts.push("DUB");
+          }
+          const audioTag = audioParts.length
+            ? `<span class="tag">${esc(audioParts.join(" • "))}</span>`
+            : "";
+          const watchHref = item.watch_url || (item.slug ? `https://anikoto.cz/watch/${item.slug}` : "");
+          const slugTag = item.slug
+            ? `<a class="tag" href="${esc(watchHref)}" target="_blank" rel="noopener noreferrer" title="Open on Anikoto" style="text-decoration:none;color:#93c5fd;">/${esc(item.slug)}</a>`
             : "";
 
           return `
@@ -4486,8 +4486,10 @@
                     ${badgeHtml}
                   </div>
                   <div class="meta-row">
-                    <span>${item.release_year ?? "TBA"}</span>
-                    <span>• ${item.episode_count !== null && item.episode_count !== undefined ? `${item.episode_count} eps` : "? eps"}</span>
+                    ${audioTag}
+                    <span>${item.episode_count !== null && item.episode_count !== undefined ? `${item.episode_count} eps` : "? eps"}</span>
+                    ${item.release_year ? `<span>• ${item.release_year}</span>` : ""}
+                    ${slugTag}
                     ${(item.genres || []).slice(0, 3).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}
                   </div>
                   ${item.synopsis ? `<p class="notes-line">${esc(item.synopsis)}</p>` : ""}
@@ -4865,7 +4867,7 @@
             const seq = ++overlaySearchSeq;
             overlaySearchDebounceTimer = setTimeout(async () => {
               try {
-                const res = await gasCall("watchSearchAnime", [q, 12], "Searching Anikoto + Kitsu catalogue...");
+                const res = await gasCall("watchSearchAnime", [q, 0], "Searching Anikoto...");
                 if (seq !== overlaySearchSeq) return;
                 state.search.results = res.results || [];
               } catch (err) {
@@ -4883,24 +4885,18 @@
           getFilteredViewData() {
             const q = state.search.query.trim();
             const records = state.bootstrap?.records || [];
-            const mode = state.search.filterMode || "unwatched";
+            const mode = state.search.filterMode || "all";
             const rawCatalog = state.search.results || [];
 
             if (mode === "plan") {
               const planMatches = filterRecords(records, q, "Plan to Watch");
               return { mode, q, planMatches, sheetMatches: [], visibleCatalog: [], hiddenCount: 0 };
             }
-            if (mode === "all") {
-              const sheetMatches = q ? filterRecords(records, q, "All") : [];
-              return { mode, q, planMatches: [], sheetMatches, visibleCatalog: rawCatalog, hiddenCount: 0 };
-            }
-            // Default: "unwatched" -> exclude Completed & Ongoing by smart normalized title/franchise match
-            const visibleCatalog = rawCatalog.filter((item) => !SearchMatcher.isExcludedByUnwatchedDefault(item, records));
-            const hiddenCount = Math.max(0, rawCatalog.length - visibleCatalog.length);
-            return { mode, q, planMatches: [], sheetMatches: [], visibleCatalog, hiddenCount };
+            // Direct Anikoto search: display all matching anime returned from Anikoto as-is
+            return { mode: "all", q, planMatches: [], sheetMatches: [], visibleCatalog: rawCatalog, hiddenCount: 0 };
           },
           renderResultsHtml() {
-            const { mode, q, planMatches, sheetMatches, visibleCatalog, hiddenCount } = this.getFilteredViewData();
+            const { mode, q, planMatches, visibleCatalog } = this.getFilteredViewData();
 
             if (mode === "plan") {
               return `
@@ -4917,18 +4913,13 @@
             }
 
             if (!q) {
-              const isAll = mode === "all";
               return `
                 <div class="empty-box">
                   <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:6px;">
-                    ${isAll ? "Search Your Library + External Catalogue" : "Discover New & Unwatched Anime"}
+                    Search Anikoto
                   </div>
                   <div>
-                    ${
-                      isAll
-                        ? "Shows matching anime from your Google Sheet plus live Anikoto &amp; Kitsu results."
-                        : "Live Anikoto &amp; Kitsu search with Completed &amp; Ongoing anime automatically hidden."
-                    }
+                    Live Anikoto search showing all matching anime in Anikoto&apos;s result order.
                   </div>
                   <div class="search-quick-chips">
                     <button type="button" class="pill-btn" data-search-suggest="Dandadan">Dandadan</button>
@@ -4941,52 +4932,21 @@
             }
 
             if (q.length < 2) {
-              if (mode === "all" && sheetMatches.length > 0) {
-                return `
-                  <section>
-                    <div class="section-header"><h3 class="section-title cyan">In Your Watchlist (${sheetMatches.length})</h3></div>
-                    <div class="cards-grid">${sheetMatches.map(renderAnimeCard).join("")}</div>
-                  </section>
-                  <div class="empty-box">Type at least 2 characters to search external Anikoto &amp; Kitsu results.</div>
-                `;
-              }
-              return `<div class="empty-box">Type at least 2 characters to search Anikoto &amp; Kitsu.</div>`;
+              return `<div class="empty-box">Type at least 2 characters to search Anikoto.</div>`;
             }
 
-            const statusHint =
-              mode === "unwatched" && hiddenCount > 0
-                ? `<div class="search-status-hint">
-                     <span>${hiddenCount} already watched / ongoing match${hiddenCount === 1 ? "" : "es"} hidden</span>
-                     <button type="button" class="link-btn" data-switch-search-filter="all">Show all →</button>
-                   </div>`
-                : "";
-
-            const sheetSection =
-              mode === "all" && sheetMatches.length > 0
-                ? `<section>
-                     <div class="section-header"><h3 class="section-title cyan">In Your Watchlist (${sheetMatches.length})</h3></div>
-                     <div class="cards-grid">${sheetMatches.map(renderAnimeCard).join("")}</div>
-                   </section>`
-                : "";
-
             const catalogBody = state.search.loading
-              ? `<div class="empty-box">Searching Anikoto &amp; Kitsu for "${esc(q)}"...</div>`
+              ? `<div class="empty-box">Searching Anikoto for "${esc(q)}"...</div>`
               : state.search.error
               ? `<div class="alert-error">${esc(state.search.error)}</div>`
               : visibleCatalog.length === 0
-              ? `<div class="empty-box">${
-                  hiddenCount > 0
-                    ? `All matches for "${esc(q)}" are already Completed or Ongoing in your Sheet.`
-                    : `No new anime found for "${esc(q)}".`
-                }</div>`
+              ? `<div class="empty-box">No anime found on Anikoto for "${esc(q)}".</div>`
               : `<div class="cards-grid">${visibleCatalog.map(renderUniversalCatalogCard).join("")}</div>`;
 
             return `
-              ${statusHint}
-              ${sheetSection}
               <section>
                 <div class="section-header">
-                  <h3 class="section-title indigo">${mode === "all" ? "Catalogue Results" : "New & Unwatched Results"} (${visibleCatalog.length})</h3>
+                  <h3 class="section-title indigo">Anikoto Results (${visibleCatalog.length})</h3>
                   <span class="hero-sub">Tap any card for episodes &amp; actions</span>
                 </div>
                 ${catalogBody}
@@ -4997,7 +4957,7 @@
             const overlay = document.getElementById("search-overlay");
             if (!overlay || !state.search.open) return;
             const q = state.search.query || "";
-            const mode = state.search.filterMode || "unwatched";
+            const mode = state.search.filterMode || "all";
             overlay.innerHTML = `
               <div class="search-overlay-header">
                 <div class="search-overlay-header-inner">
@@ -5018,15 +4978,14 @@
                         autocorrect="off"
                         spellcheck="false"
                         value="${esc(q)}"
-                        placeholder="Search new anime to watch or add..."
+                        placeholder="Search Anikoto anime to watch or add..."
                       />
                       <button id="overlay-search-clear" type="button" class="search-overlay-clear ${q ? "" : "hidden"}" aria-label="Clear search">×</button>
                     </div>
                   </div>
                   <div class="search-filter-chips" role="tablist" aria-label="Search Scope">
-                    <button type="button" class="search-filter-chip ${mode === "unwatched" ? "active" : ""}" data-search-filter="unwatched">Unwatched</button>
+                    <button type="button" class="search-filter-chip ${mode !== "plan" ? "active" : ""}" data-search-filter="all">All</button>
                     <button type="button" class="search-filter-chip ${mode === "plan" ? "active" : ""}" data-search-filter="plan">Watch Later</button>
-                    <button type="button" class="search-filter-chip ${mode === "all" ? "active" : ""}" data-search-filter="all">All</button>
                   </div>
                 </div>
               </div>
@@ -5619,14 +5578,7 @@
           },
           openFromCatalog(item) {
             if (!item) return;
-            const existing = (state.bootstrap?.records || []).find((r) => {
-              const n = normalizeTitle(r.name);
-              return (
-                n === normalizeTitle(item.title) ||
-                (item.subtitle && n === normalizeTitle(item.subtitle)) ||
-                (item.source_url && r.catalogue_source_url === item.source_url)
-              );
-            });
+            const existing = SearchMatcher.findExactRecord(item, state.bootstrap?.records || []);
             if (existing) {
               this.openFromRecord(existing.row_number);
               return;
@@ -6356,7 +6308,7 @@
               state.discoverError = null;
               render();
               try {
-                const res = await gasCall("watchSearchAnime", [q, 10], "Searching Anikoto + Kitsu catalogue...");
+                const res = await gasCall("watchSearchAnime", [q, 0], "Searching Anikoto...");
                 state.discoverResults = res.results || [];
               } catch (err) {
                 state.discoverError = err instanceof Error ? err.message : "Catalog search failed.";

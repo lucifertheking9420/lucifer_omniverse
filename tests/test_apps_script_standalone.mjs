@@ -268,11 +268,15 @@ test('Code.gs Anikoto search, episodes, encrypted Server 2 resolution, and cachi
     },
   });
 
-  // Search merges Anikoto + Kitsu
+  // Search returns Anikoto results enriched with Kitsu metadata
   const search1 = sandbox.watchSearchAnime('Sakamoto Days', 5);
   assert.equal(search1.ok, true);
   assert.equal(search1.provider, 'anikoto');
+  assert.equal(search1.results.length, 1);
   assert.equal(search1.results[0].slug, 'sakamoto-days-sfdxz');
+  assert.equal(search1.results[0].watch_url, 'https://anikoto.cz/watch/sakamoto-days-sfdxz');
+  assert.equal(search1.results[0].sub_count, 11);
+  assert.equal(search1.results[0].dub_count, 11);
   assert.ok(search1.results[0].synopsis.includes('convenience store'));
 
   // Search cache hit
@@ -280,6 +284,35 @@ test('Code.gs Anikoto search, episodes, encrypted Server 2 resolution, and cachi
   const searchCached = sandbox.watchSearchAnime('Sakamoto Days', 5);
   assert.equal(searchCached.results.length, 1);
   assert.equal(fetchedUrls.length, callsAfterSearch1);
+
+  // Full untruncated Anikoto result list (>20 items) is returned in Anikoto's exact order when limit is omitted/0
+  const manyItemsHtml = `<div id="list-items" class="ani items">${Array.from({ length: 24 }, (_, idx) => `
+    <div class="item">
+      <div class="inner">
+        <div class="ani poster tip" data-tip="${8000 + idx}">
+          <a href="https://anikoto.cz/watch/show-${idx + 1}/ep-1">
+            <img src="https://cdn.anipixcdn.co/thumbnail/show-${idx + 1}.jpg" alt="Show ${idx + 1}" />
+            <div class="meta"><div class="inner"><div class="left">
+              <span class="ep-status sub"><span>${idx + 1}</span></span>
+            </div></div></div>
+          </a>
+        </div>
+        <div class="info"><div class="b1"><a class="name d-title" href="https://anikoto.cz/watch/show-${idx + 1}/ep-1">Show ${idx + 1}</a></div></div>
+      </div>
+    </div>`).join('')}</div>`;
+  const manySandbox = createAppsScriptSandbox({
+    fetchHandler: (url) => {
+      if (url.includes('anikoto.cz/filter')) return { status: 200, text: manyItemsHtml };
+      if (url.startsWith('https://kitsu.io/')) return { status: 200, json: { data: [{ id: '999', attributes: { canonicalTitle: 'Unrelated Kitsu Show' } }], included: [] } };
+      return { status: 404, text: '' };
+    },
+  }).sandbox;
+  const fullSearch = manySandbox.watchSearchAnime('Show', 0);
+  assert.equal(fullSearch.provider, 'anikoto');
+  assert.equal(fullSearch.results.length, 24);
+  assert.equal(fullSearch.results[0].slug, 'show-1');
+  assert.equal(fullSearch.results[23].slug, 'show-24');
+  assert.equal(fullSearch.results.some((r) => r.provider === 'kitsu'), false);
 
   // Resolve episode promotes healthy HLS Server (Vidstream-2) over dead 410 server
   const res = sandbox.watchResolveEpisode('sakamoto-days-sfdxz', 1, 'sub');
@@ -1192,7 +1225,7 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
   assert.equal(ex.state.player.open, false);
 });
 
-test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and de-cluttered cards work', async () => {
+test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-cluttered cards work', async () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
 
   // Safe-area bottom padding & narrow-screen header rules exist in CSS
@@ -1436,7 +1469,7 @@ test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and
     scriptMatch[1]
       .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
       .replace(/\}\)\(\);\s*$/, '') +
-    '\n;this.__testExports = { state, HomeFeed, ContinueWatchingView, SearchOverlay, SearchMatcher, HeaderNav, DetailModal, render, renderAnimeCard, navigateTo, applyBack, goHome };';
+    '\n;this.__testExports = { state, HomeFeed, ContinueWatchingView, SearchOverlay, SearchMatcher, HeaderNav, DetailModal, render, renderAnimeCard, renderUniversalCatalogCard, navigateTo, applyBack, goHome };';
   vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
   const ex = sandbox.__testExports;
 
@@ -1482,26 +1515,70 @@ test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and
   assert.equal(ex.state.search.open, true);
   assert.equal(overlayEl.classList.contains('hidden'), false);
   assert.equal(focusedId, 'overlay-search-input');
-  assert.equal(ex.state.search.filterMode, 'unwatched');
+  assert.equal(ex.state.search.filterMode, 'all');
   assert.equal(scrollCalls.length, 0);
-  assert.ok(overlayEl.innerHTML.includes('Unwatched'));
+  assert.ok(overlayEl.innerHTML.includes('All'));
   assert.ok(overlayEl.innerHTML.includes('Watch Later'));
+  assert.equal(overlayEl.innerHTML.includes('data-search-filter="unwatched"'), false);
 
   ex.state.search.query = 'anime';
   ex.SearchOverlay.triggerSearch('anime');
   await new Promise((r) => setTimeout(r, 350));
 
-  const unwatchedData = ex.SearchOverlay.getFilteredViewData();
-  const unwatchedTitles = unwatchedData.visibleCatalog.map((i) => i.title);
-  // Frieren Season 2 (Ongoing franchise/season) & JJK Shibuya Incident (Completed franchise) are excluded!
-  assert.equal(unwatchedTitles.includes("Frieren: Beyond Journey's End Season 2"), false);
-  assert.equal(unwatchedTitles.includes('Jujutsu Kaisen: Shibuya Incident'), false);
-  // New unwatched & Plan to Watch shows remain visible
-  assert.ok(unwatchedTitles.includes('Dandadan'));
-  assert.ok(unwatchedTitles.includes('Sakamoto Days'));
-  assert.equal(unwatchedData.hiddenCount, 2);
+  const searchData = ex.SearchOverlay.getFilteredViewData();
+  const searchTitles = searchData.visibleCatalog.map((i) => i.title);
+  // All Anikoto results are returned as-is in exact order (no Completed/Ongoing hiding)
+  assert.deepEqual(searchTitles, [
+    "Frieren: Beyond Journey's End Season 2",
+    'Jujutsu Kaisen: Shibuya Incident',
+    'Dandadan',
+    'Sakamoto Days',
+  ]);
+  assert.equal(searchData.hiddenCount, 0);
 
-  // 5. Filter chips: Plan to Watch & All / Include Watched
+  // Subtle status pills attach to tracked Sheet entries while keeping Detail/Watch actions
+  const completedItem = {
+    external_id: 'anikoto:jjk',
+    title: 'Jujutsu Kaisen',
+    slug: 'jjk',
+    watch_url: 'https://anikoto.cz/watch/jjk',
+    episode_count: 24,
+    sub_count: 24,
+    dub_count: 24,
+    watch_available: true,
+    sub_available: true,
+    dub_available: true,
+  };
+  const ongoingItem = {
+    external_id: 'anikoto:frieren',
+    title: "Frieren: Beyond Journey's End",
+    slug: 'frieren',
+    watch_url: 'https://anikoto.cz/watch/frieren',
+    episode_count: 28,
+    sub_count: 28,
+    dub_count: 28,
+    watch_available: true,
+    sub_available: true,
+    dub_available: true,
+  };
+  const completedCardHtml = ex.renderUniversalCatalogCard(completedItem);
+  assert.ok(completedCardHtml.includes('Completed'));
+  assert.ok(completedCardHtml.includes('/jjk'));
+  assert.ok(completedCardHtml.includes('SUB 24 • DUB 24'));
+  assert.ok(completedCardHtml.includes('data-watch-ext-id="anikoto:jjk"'));
+  assert.ok(completedCardHtml.includes('data-detail-open-ext="anikoto:jjk"'));
+
+  const ongoingCardHtml = ex.renderUniversalCatalogCard(ongoingItem);
+  assert.ok(ongoingCardHtml.includes('Ongoing • Ep 12'));
+
+  const planCardHtml = ex.renderUniversalCatalogCard(ex.state.search.results[3]); // Sakamoto Days (Plan to Watch)
+  assert.ok(planCardHtml.includes('Watch Later'));
+
+  const newCardHtml = ex.renderUniversalCatalogCard(ex.state.search.results[2]); // Dandadan (not in Sheet)
+  assert.ok(newCardHtml.includes('SUB/DUB'));
+  assert.ok(newCardHtml.includes('+ Watch Later'));
+
+  // 5. Filter chips: Watch Later & All
   ex.SearchOverlay.setFilterMode('plan');
   const planData = ex.SearchOverlay.getFilteredViewData();
   assert.equal(planData.planMatches.length, 0); // query is 'anime'
@@ -1513,7 +1590,6 @@ test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and
   ex.state.search.query = 'frieren';
   ex.SearchOverlay.setFilterMode('all');
   const allData = ex.SearchOverlay.getFilteredViewData();
-  assert.equal(allData.sheetMatches.length, 1);
   assert.equal(allData.visibleCatalog.length, 4);
 
   // 6. Opening DetailModal from SearchOverlay, then Back returns to SearchOverlay, then Back closes SearchOverlay

@@ -1713,7 +1713,7 @@ function dispatchAction_(action, payload) {
     case 'searchKitsu':
       return handleSearchKitsu_(payload);
     case 'watchSearch':
-      return watchSearchAnime(payload.q || payload.query || '', payload.limit || 10);
+      return watchSearchAnime(payload.q || payload.query || '', payload.limit);
     case 'watchEpisodes':
       return watchGetEpisodes(payload.slug || '', payload.title || '');
     case 'watchResolve':
@@ -3312,22 +3312,25 @@ function watchTitleScore_(query, candidate) {
 }
 
 /**
- * Searches Anikoto.cz merged with Kitsu metadata (graceful Kitsu fallback).
+ * Searches Anikoto.cz directly (preserving all parsed results & order),
+ * enriching matched entries with Kitsu metadata (graceful Kitsu fallback on error).
  * Cached 5 minutes in CacheService.getScriptCache().
  */
 function watchSearchAnime(query, limit) {
   var cleaned = String(query || '').trim();
-  var maxItems = Math.max(1, Math.min(20, parseInt(limit || 10, 10) || 10));
+  var parsedLimit = limit === undefined || limit === null || limit === '' ? 0 : parseInt(limit, 10);
+  var maxItems = !isNaN(parsedLimit) && parsedLimit > 0 ? Math.min(100, parsedLimit) : 0;
   if (!cleaned) {
     return { success: true, ok: true, query: '', provider: 'anikoto', watch_provider_error: null, results: [] };
   }
 
-  var cacheKey = watchCacheKey_('ws:', cleaned.toLowerCase() + ':' + maxItems);
+  var cacheKey = watchCacheKey_('ws2:', cleaned.toLowerCase() + ':' + maxItems);
   var cached = watchCacheGet_(cacheKey);
   if (cached) return cached;
 
+  var kitsuLimit = maxItems > 0 ? Math.min(20, maxItems) : 20;
   var anikotoUrl = ANIKOTO_CONFIG.BASE_URL + '/filter?keyword=' + encodeURIComponent(cleaned);
-  var kitsuUrl = 'https://kitsu.io/api/edge/anime?filter[text]=' + encodeURIComponent(cleaned) + '&page[limit]=' + maxItems + '&include=genres';
+  var kitsuUrl = 'https://kitsu.io/api/edge/anime?filter[text]=' + encodeURIComponent(cleaned) + '&page[limit]=' + kitsuLimit + '&include=genres';
 
   var reqs = [
     {
@@ -3362,7 +3365,8 @@ function watchSearchAnime(query, limit) {
       watchErr = 'Anikoto returned HTTP ' + aCode + '.';
     } else {
       var parsedItems = parseAnikotoFilterHtml_(anikotoResp.getContentText(), ANIKOTO_CONFIG.BASE_URL);
-      watchItems = parsedItems.slice(0, maxItems).map(function (raw) {
+      var slicedItems = maxItems > 0 ? parsedItems.slice(0, maxItems) : parsedItems;
+      watchItems = slicedItems.map(function (raw) {
         var epTotal = raw.total_count || raw.sub_count || raw.dub_count || null;
         return {
           external_id: 'anikoto:' + raw.slug,
@@ -3377,6 +3381,9 @@ function watchSearchAnime(query, limit) {
           synopsis: '',
           release_year: null,
           episode_count: epTotal,
+          sub_count: raw.sub_count,
+          dub_count: raw.dub_count,
+          total_count: raw.total_count,
           rating: raw.rating,
           genres: (raw.genres || []).slice(0, 5),
           source_url: raw.watch_url,
@@ -3442,10 +3449,8 @@ function watchSearchAnime(query, limit) {
   });
 
   var merged = [];
-  var seenNorms = {};
   watchItems.forEach(function (w) {
     var k = normKey(w.title);
-    seenNorms[k] = true;
     var meta = metaByNorm[k] || (w.subtitle ? metaByNorm[normKey(w.subtitle)] : null);
     if (meta) {
       merged.push({
@@ -3461,6 +3466,9 @@ function watchSearchAnime(query, limit) {
         synopsis: w.synopsis || meta.synopsis,
         release_year: w.release_year || meta.release_year,
         episode_count: w.episode_count || meta.episode_count,
+        sub_count: w.sub_count,
+        dub_count: w.dub_count,
+        total_count: w.total_count,
         rating: w.rating !== null && w.rating !== undefined ? w.rating : meta.rating,
         genres: w.genres && w.genres.length ? w.genres : meta.genres,
         source_url: meta.source_url || w.source_url,
@@ -3473,24 +3481,17 @@ function watchSearchAnime(query, limit) {
     }
   });
 
-  if (merged.length < maxItems) {
-    for (var i = 0; i < metaItems.length; i++) {
-      var mItem = metaItems[i];
-      var mk = normKey(mItem.title);
-      if (seenNorms[mk]) continue;
-      seenNorms[mk] = true;
-      merged.push(mItem);
-      if (merged.length >= maxItems) break;
-    }
+  if (!watchItems.length && watchErr) {
+    merged = maxItems > 0 ? metaItems.slice(0, maxItems) : metaItems.slice();
   }
 
   var response = {
     success: true,
     ok: true,
     query: cleaned,
-    provider: watchItems.length ? 'anikoto' : 'kitsu',
+    provider: watchItems.length || !watchErr ? 'anikoto' : 'kitsu',
     watch_provider_error: watchErr,
-    results: merged.slice(0, maxItems),
+    results: maxItems > 0 ? merged.slice(0, maxItems) : merged,
   };
   if (!watchErr) {
     watchCachePut_(cacheKey, response, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
