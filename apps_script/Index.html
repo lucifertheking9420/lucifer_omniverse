@@ -43,7 +43,7 @@
 
       .app-shell {
         min-height: 100vh;
-        padding-bottom: 92px;
+        padding-bottom: calc(96px + env(safe-area-inset-bottom));
       }
 
       .sync-banner {
@@ -236,7 +236,7 @@
         flex-wrap: nowrap;
         scrollbar-width: none;
         -webkit-overflow-scrolling: touch;
-        padding-bottom: 1px;
+        padding: 1px 6px 2px 0;
       }
 
       .header-subbar::-webkit-scrollbar {
@@ -255,12 +255,57 @@
         align-items: center;
         gap: 6px;
         flex-shrink: 0;
+        padding-right: 4px;
       }
 
       .header-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
         padding: 5px 11px;
         font-size: 11.5px;
         white-space: nowrap;
+        flex-shrink: 0;
+      }
+
+      .pill-count {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        min-width: 18px;
+        height: 18px;
+        padding: 0 5px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+        background: rgba(34, 211, 238, 0.16);
+        color: #67e8f9;
+      }
+
+      @media (max-width: 430px) {
+        .header-inner {
+          padding: 8px 10px 7px;
+          gap: 7px;
+        }
+        .header-top-row {
+          gap: 8px;
+        }
+        .brand-group {
+          gap: 7px;
+        }
+        .brand-badge,
+        .icon-btn {
+          width: 34px;
+          height: 34px;
+          border-radius: 10px;
+        }
+        .header-actions {
+          gap: 5px;
+        }
+        .brand-text h1 {
+          font-size: 14px;
+        }
       }
 
       .domain-switcher {
@@ -2698,6 +2743,503 @@
         border-color: transparent;
         color: #020617;
       }
+
+      /* OTT Home Spotlight & Horizontal Poster Carousels */
+      .spotlight-card {
+        position: relative;
+        overflow: hidden;
+        border-radius: 20px;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        background: #0f172a;
+        box-shadow: 0 18px 40px rgba(2, 6, 23, 0.55);
+        cursor: pointer;
+        transition: border-color 0.16s ease, transform 0.16s ease;
+      }
+
+      @media (hover: hover) {
+        .spotlight-card:hover {
+          border-color: rgba(34, 211, 238, 0.45);
+        }
+      }
+
+      .spotlight-bg {
+        position: absolute;
+        inset: -12px;
+        background-size: cover;
+        background-position: center;
+        filter: blur(22px) saturate(1.25);
+        opacity: 0.36;
+        transform: scale(1.06);
+        pointer-events: none;
+      }
+
+      .spotlight-scrim {
+        position: absolute;
+        inset: 0;
+        background: linear-gradient(125deg, rgba(11, 15, 23, 0.96) 0%, rgba(11, 15, 23, 0.84) 55%, rgba(15, 23, 42, 0.62) 100%);
+        pointer-events: none;
+      }
+
+      .spotlight-content {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        padding: 14px;
+      }
+
+      @media (min-width: 640px) {
+        .spotlight-content {
+          gap: 18px;
+          padding: 18px 20px;
+        }
+      }
+
+      .spotlight-poster {
+        width: 86px;
+        height: 124px;
+        flex-shrink: 0;
+        border-radius: 14px;
+        overflow: hidden;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: #0b1220;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 12px 26px rgba(0, 0, 0, 0.55);
+      }
+
+      @media (min-width: 640px) {
+        .spotlight-poster {
+          width: 104px;
+          height: 150px;
+        }
+      }
+
+      .spotlight-poster img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+
+      .spotlight-info {
+        flex: 1 1 0%;
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+      }
+
+      .spotlight-eyebrow {
+        display: inline-flex;
+        align-items: center;
+        align-self: flex-start;
+        gap: 6px;
+        padding: 3px 9px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: #67e8f9;
+        background: rgba(34, 211, 238, 0.14);
+        border: 1px solid rgba(34, 211, 238, 0.36);
+      }
+
+      .spotlight-title {
+        margin: 0;
+        font-size: 17px;
+        font-weight: 800;
+        line-height: 1.24;
+        color: var(--text);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+      }
+
+      @media (min-width: 640px) {
+        .spotlight-title {
+          font-size: 21px;
+        }
+      }
+
+      .spotlight-meta {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 6px;
+        font-size: 11.5px;
+        color: #cbd5e1;
+      }
+
+      .spotlight-progress {
+        max-width: 340px;
+      }
+
+      .spotlight-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+        margin-top: 2px;
+      }
+
+      .ott-section {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .ott-carousel {
+        display: flex;
+        gap: 11px;
+        overflow-x: auto;
+        scroll-snap-type: x proximity;
+        -webkit-overflow-scrolling: touch;
+        scrollbar-width: none;
+        padding: 2px 2px 6px;
+      }
+
+      .ott-carousel::-webkit-scrollbar {
+        display: none;
+      }
+
+      .ott-poster-card {
+        flex: 0 0 122px;
+        width: 122px;
+        scroll-snap-align: start;
+        cursor: pointer;
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        transition: transform 0.14s ease;
+      }
+
+      @media (min-width: 640px) {
+        .ott-poster-card {
+          flex: 0 0 144px;
+          width: 144px;
+        }
+      }
+
+      .ott-poster-card:active {
+        transform: scale(0.97);
+      }
+
+      .ott-poster-frame {
+        position: relative;
+        width: 100%;
+        aspect-ratio: 2 / 3;
+        border-radius: 14px;
+        overflow: hidden;
+        border: 1px solid rgba(30, 41, 59, 0.95);
+        background: #0f172a;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        color: var(--muted);
+        box-shadow: 0 10px 20px rgba(2, 6, 23, 0.45);
+      }
+
+      .ott-poster-frame img {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+      }
+
+      .ott-poster-scrim {
+        position: absolute;
+        inset: auto 0 0 0;
+        height: 44%;
+        background: linear-gradient(to top, rgba(2, 6, 23, 0.92), transparent);
+        pointer-events: none;
+      }
+
+      .ott-ep-badge {
+        position: absolute;
+        bottom: 10px;
+        left: 6px;
+        z-index: 2;
+        font-size: 10px;
+        font-weight: 800;
+        color: #f1f5f9;
+        background: rgba(2, 6, 23, 0.8);
+        padding: 2px 6px;
+        border-radius: 6px;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .ott-rating-badge {
+        position: absolute;
+        top: 6px;
+        left: 6px;
+        z-index: 2;
+        font-size: 10px;
+        font-weight: 800;
+        color: var(--amber);
+        background: rgba(2, 6, 23, 0.84);
+        padding: 2px 6px;
+        border-radius: 6px;
+      }
+
+      .ott-play-pill {
+        position: absolute;
+        bottom: 10px;
+        right: 6px;
+        z-index: 2;
+        width: 26px;
+        height: 26px;
+        border-radius: 999px;
+        border: 0;
+        background: linear-gradient(135deg, var(--cyan), var(--indigo));
+        color: #020617;
+        font-size: 11px;
+        font-weight: 900;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.45);
+      }
+
+      .ott-poster-progress {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 4px;
+        background: rgba(30, 41, 59, 0.9);
+        z-index: 2;
+      }
+
+      .ott-poster-progress-fill {
+        height: 100%;
+        background: linear-gradient(90deg, var(--cyan), var(--indigo));
+      }
+
+      .ott-poster-title {
+        margin: 0;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1.28;
+        color: var(--text);
+        display: -webkit-box;
+        -webkit-line-clamp: 2;
+        -webkit-box-orient: vertical;
+        overflow: hidden;
+        word-break: break-word;
+      }
+
+      .ott-poster-sub {
+        font-size: 10.5px;
+        color: var(--muted);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .home-stats-strip {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 8px;
+      }
+
+      @media (min-width: 768px) {
+        .home-stats-strip {
+          grid-template-columns: repeat(6, minmax(0, 1fr));
+        }
+      }
+
+      .home-stat-pill {
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: rgba(17, 24, 39, 0.78);
+        padding: 9px 10px;
+      }
+
+      .home-stat-label {
+        font-size: 10px;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
+        color: var(--muted);
+      }
+
+      .home-stat-val {
+        margin-top: 3px;
+        font-size: 16px;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .home-meta-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.72);
+        padding: 10px 14px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      /* Full-Screen Dedicated OTT Search Overlay */
+      .search-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 48;
+        background: rgba(7, 10, 18, 0.99);
+        backdrop-filter: blur(18px);
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+
+      .search-overlay-header {
+        flex-shrink: 0;
+        border-bottom: 1px solid rgba(30, 41, 59, 0.9);
+        background: rgba(11, 15, 23, 0.96);
+        padding: calc(10px + env(safe-area-inset-top)) 12px 10px;
+      }
+
+      .search-overlay-header-inner {
+        max-width: 960px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+
+      .search-overlay-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+      }
+
+      .search-overlay-input-wrap {
+        position: relative;
+        flex: 1 1 auto;
+        min-width: 0;
+        display: flex;
+        align-items: center;
+      }
+
+      .search-overlay-icon {
+        position: absolute;
+        left: 12px;
+        color: var(--muted);
+        pointer-events: none;
+        display: inline-flex;
+      }
+
+      .search-overlay-input {
+        width: 100%;
+        border-radius: 14px;
+        border: 1px solid rgba(51, 65, 85, 0.95);
+        background: rgba(2, 6, 23, 0.92);
+        color: var(--text);
+        padding: 10px 38px 10px 36px;
+        font-size: 15px;
+        font-weight: 500;
+        outline: none;
+      }
+
+      .search-overlay-input:focus {
+        border-color: var(--cyan);
+        box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.16);
+      }
+
+      .search-overlay-clear {
+        position: absolute;
+        right: 6px;
+        width: 28px;
+        height: 28px;
+        border-radius: 999px;
+        border: 0;
+        background: rgba(51, 65, 85, 0.55);
+        color: #e2e8f0;
+        font-size: 14px;
+        font-weight: 700;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+      }
+
+      .search-filter-chips {
+        display: flex;
+        align-items: center;
+        gap: 7px;
+        overflow-x: auto;
+        scrollbar-width: none;
+        padding-bottom: 1px;
+      }
+
+      .search-filter-chips::-webkit-scrollbar {
+        display: none;
+      }
+
+      .search-filter-chip {
+        flex-shrink: 0;
+        border-radius: 999px;
+        border: 1px solid rgba(51, 65, 85, 0.9);
+        background: rgba(15, 23, 42, 0.85);
+        color: var(--muted);
+        font-size: 11.5px;
+        font-weight: 700;
+        padding: 5px 12px;
+        cursor: pointer;
+        white-space: nowrap;
+      }
+
+      .search-filter-chip.active {
+        border-color: rgba(34, 211, 238, 0.65);
+        background: rgba(34, 211, 238, 0.16);
+        color: #67e8f9;
+      }
+
+      .search-overlay-body {
+        flex: 1 1 auto;
+        overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        padding: 14px 14px calc(32px + env(safe-area-inset-bottom));
+      }
+
+      .search-overlay-inner {
+        max-width: 960px;
+        margin: 0 auto;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+
+      .search-status-hint {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        border-radius: 12px;
+        border: 1px solid rgba(30, 41, 59, 0.9);
+        background: rgba(15, 23, 42, 0.72);
+        padding: 8px 12px;
+        font-size: 11.5px;
+        color: var(--muted);
+      }
+
+      .search-quick-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: center;
+        margin-top: 12px;
+      }
     </style>
   </head>
   <body>
@@ -2757,7 +3299,7 @@
             <span id="header-subbar-sep" class="header-subbar-sep" aria-hidden="true"></span>
 
             <div id="header-quick-pills" class="header-quick-pills" role="navigation" aria-label="Quick Filters">
-              <button type="button" class="pill-btn header-pill" data-quick-filter="Ongoing">Continue Watching</button>
+              <button id="pill-continue-watching" type="button" class="pill-btn header-pill" data-quick-nav="continue" data-quick-filter="Ongoing">Continue Watching (0)</button>
               <button type="button" class="pill-btn header-pill" data-quick-filter="Plan to Watch">Plan to Watch</button>
               <button type="button" class="pill-btn header-pill" data-quick-filter="Completed">Completed</button>
             </div>
@@ -2768,6 +3310,9 @@
       <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
       <main id="main-content" class="main-container"></main>
+
+      <!-- Dedicated Full-Screen OTT Search Overlay -->
+      <section id="search-overlay" class="search-overlay hidden" role="dialog" aria-modal="true" aria-label="Search Anime"></section>
 
       <nav class="bottom-nav" aria-label="Primary Navigation">
         <div class="bottom-nav-inner">
@@ -2972,6 +3517,14 @@
           updatingRows: {},
           enrichingRows: {},
           syncCount: 0,
+          search: {
+            open: false,
+            query: "",
+            filterMode: "unwatched",
+            results: [],
+            loading: false,
+            error: null,
+          },
           detail: {
             open: false,
             rowNumber: null,
@@ -3040,6 +3593,8 @@
 
         let catalogDebounceTimer = null;
         let catalogSeq = 0;
+        let overlaySearchDebounceTimer = null;
+        let overlaySearchSeq = 0;
         let lastSwipeConsumedAt = 0;
         const detailEpisodeCache = new Map();
 
@@ -3121,6 +3676,86 @@
           return String(t || "").trim().toLowerCase().replace(/\s+/g, " ");
         }
 
+        const SearchMatcher = {
+          normalizeKey(t) {
+            return String(t || "")
+              .toLowerCase()
+              .replace(/['’]/g, "")
+              .replace(/[^a-z0-9]+/g, " ")
+              .trim();
+          },
+          stripSeasonKey(t) {
+            let key = this.normalizeKey(t);
+            if (!key) return "";
+            const suffixRe = /\s+(?:the final season|final season|season \d+|s\d+|part \d+|cour \d+|\d+(?:st|nd|rd|th) season|ova|specials?|movie \d*|(?:19|20)\d{2}|ii|iii|iv|v|[2-5])$/;
+            for (let i = 0; i < 3; i += 1) {
+              const next = key.replace(suffixRe, "").trim();
+              if (!next || next === key || next.length < 4) break;
+              key = next;
+            }
+            return key;
+          },
+          findMatchingRecord(item, records = state.bootstrap?.records || []) {
+            if (!item || !Array.isArray(records) || records.length === 0) return null;
+            const titleKey = this.normalizeKey(item.title);
+            const subKey = item.subtitle ? this.normalizeKey(item.subtitle) : "";
+            const titleBase = this.stripSeasonKey(item.title);
+            const subBase = item.subtitle ? this.stripSeasonKey(item.subtitle) : "";
+
+            // 1. Exact source URL or exact normalized title/subtitle match
+            const exact = records.find((r) => {
+              if (item.source_url && r.catalogue_source_url === item.source_url) return true;
+              const recKey = this.normalizeKey(r.name);
+              if (!recKey) return false;
+              return recKey === titleKey || (subKey && recKey === subKey);
+            });
+            if (exact) return exact;
+
+            // 2. Smart season-stripped title & franchise match
+            return (
+              records.find((r) => {
+                const recBase = this.stripSeasonKey(r.name);
+                if (recBase.length >= 4) {
+                  if (recBase === titleBase || (subBase && recBase === subBase)) return true;
+                  const seasonPrefixes = [" season ", " part ", " final ", " 2nd ", " 3rd ", " cour "];
+                  if (
+                    seasonPrefixes.some(
+                      (p) => titleKey.startsWith(recBase + p) || (subKey && subKey.startsWith(recBase + p))
+                    )
+                  ) {
+                    return true;
+                  }
+                }
+                const franchiseKey = this.normalizeKey(r.franchise);
+                if (franchiseKey.length >= 4) {
+                  if (
+                    titleKey === franchiseKey ||
+                    titleKey.startsWith(franchiseKey + " ") ||
+                    (subKey && (subKey === franchiseKey || subKey.startsWith(franchiseKey + " ")))
+                  ) {
+                    return true;
+                  }
+                }
+                return false;
+              }) || null
+            );
+          },
+          isExcludedByUnwatchedDefault(item, records = state.bootstrap?.records || []) {
+            const match = this.findMatchingRecord(item, records);
+            return Boolean(match && (match.status === "Completed" || match.status === "Ongoing"));
+          },
+        };
+
+        function findCatalogItemById(extId) {
+          const target = String(extId ?? "");
+          const pools = [state.search.results, state.discoverResults, state.catalogResults];
+          for (const pool of pools) {
+            const found = (pool || []).find((i) => String(i.external_id) === target);
+            if (found) return found;
+          }
+          return null;
+        }
+
         function isInWatchlist(item) {
           const records = state.bootstrap?.records || [];
           const tKey = normalizeTitle(item.title);
@@ -3170,7 +3805,7 @@
         let internalBrowserDepth = 0;
 
         function canGoBack() {
-          if (state.proxyModalOpen || state.player.open || state.formOpen || state.detail.open) return true;
+          if (state.proxyModalOpen || state.player.open || state.formOpen || state.detail.open || state.search.open) return true;
           if (state.domain === "anime" && state.tab === "dashboard" && state.dashboardQuery.trim()) return true;
           if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistQuery.trim()) return true;
           if (state.navStack.length > 0) return true;
@@ -3208,8 +3843,12 @@
           if (state.formOpen) closeAnimeModal();
           if (state.player.open) closeWatchPlayer(false);
           if (state.detail.open) DetailModal.close(false);
+          if (state.search.open) SearchOverlay.close(false);
           state.dashboardQuery = "";
           state.watchlistQuery = "";
+          state.search.query = "";
+          state.search.results = [];
+          state.search.error = null;
           state.catalogResults = [];
           state.catalogError = null;
           state.navStack = [];
@@ -3245,6 +3884,10 @@
           }
           if (state.detail.open) {
             DetailModal.close(fromPopState);
+            return;
+          }
+          if (state.search.open) {
+            SearchOverlay.close(fromPopState);
             return;
           }
           if (state.domain === "anime" && state.tab === "dashboard" && state.dashboardQuery.trim()) {
@@ -3486,6 +4129,7 @@
           }
           render();
           if (state.player.open) PlayerEngine.refreshSyncSlot();
+          if (state.search.open) SearchOverlay.renderResultsOnly();
         }
 
         async function incrementEpisode(rowNumber) {
@@ -3559,6 +4203,7 @@
           } finally {
             state.addingCatalogKey = null;
             render();
+            if (state.search.open) SearchOverlay.renderResultsOnly();
           }
         }
 
@@ -3725,10 +4370,11 @@
               .join("")
               .toUpperCase() || "?";
           const isUpdating = Boolean(state.updatingRows[rec.row_number]);
-          const isEnriching = Boolean(state.enrichingRows[rec.row_number]);
           const canInc = !isUpdating && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season;
-          const needsEnrich =
-            !rec.catalogue_poster_url || !rec.catalogue_synopsis || rec.catalogue_release_year === null || !rec.catalogue_source_url;
+          const watchLabel =
+            rec.status === "Ongoing" && rec.episode_watching_now > 0 && (!rec.episodes_in_season || rec.episode_watching_now < rec.episodes_in_season)
+              ? `▶ Resume Ep ${rec.episode_watching_now + 1}`
+              : "▶ Watch Now";
 
           return `
             <article class="anime-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(rec.name)}">
@@ -3763,20 +4409,10 @@
                   </div>
                   <div class="card-actions">
                     <div class="btn-group">
-                      <button type="button" class="btn-watch" data-watch-row="${rec.row_number}">▶ Watch Now</button>
+                      <button type="button" class="btn-watch" data-watch-row="${rec.row_number}">${watchLabel}</button>
                       <button type="button" class="btn-chip btn-chip-cyan" data-inc-row="${rec.row_number}" ${canInc ? "" : "disabled"}>
                         ${isUpdating ? "Saving..." : "+1 Ep"}
                       </button>
-                    </div>
-                    <div class="btn-group">
-                      ${
-                        needsEnrich
-                          ? `<button type="button" class="btn-ghost" data-enrich-row="${rec.row_number}" ${isEnriching ? "disabled" : ""}>${
-                              isEnriching ? "..." : "Enrich"
-                            }</button>`
-                          : ""
-                      }
-                      <button type="button" class="btn-ghost" data-edit-row="${rec.row_number}">Edit</button>
                     </div>
                   </div>
                 </div>
@@ -3821,6 +4457,15 @@
         function renderUniversalCatalogCard(item) {
           const busyPrefix = `${item.external_id}:`;
           const isBusy = Boolean(state.addingCatalogKey && state.addingCatalogKey.startsWith(busyPrefix));
+          const matchedRec = SearchMatcher.findMatchingRecord(item, state.bootstrap?.records || []);
+          const badgeHtml = matchedRec
+            ? `<span class="status-badge ${statusBadgeClass(matchedRec.status)}">${esc(matchedRec.status)}</span>`
+            : item.dub_available
+            ? `<span class="status-badge status-ongoing">SUB/DUB</span>`
+            : item.watch_available
+            ? `<span class="status-badge status-plan">SUB</span>`
+            : "";
+
           return `
             <article class="anime-card" data-detail-ext="${esc(item.external_id)}" role="button" tabindex="0" aria-label="View details for ${esc(item.title)}">
               <div class="poster-box">
@@ -3835,13 +4480,7 @@
                 <div>
                   <div class="card-top">
                     <h4 class="card-title">${esc(item.title)}</h4>
-                    ${
-                      item.dub_available
-                        ? `<span class="status-badge status-ongoing">SUB/DUB</span>`
-                        : item.watch_available
-                        ? `<span class="status-badge status-plan">SUB</span>`
-                        : ""
-                    }
+                    ${badgeHtml}
                   </div>
                   <div class="meta-row">
                     <span>${item.release_year ?? "TBA"}</span>
@@ -3853,12 +4492,13 @@
                 <div class="card-actions">
                   <div class="btn-group">
                     <button type="button" class="btn-watch" data-watch-ext-id="${esc(item.external_id)}">▶ Watch Now</button>
-                    <button type="button" class="btn-chip btn-chip-indigo" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Plan to Watch" ${isBusy ? "disabled" : ""}>
-                      ${state.addingCatalogKey === `${item.external_id}:Plan to Watch` ? "Adding..." : "Watch Later"}
-                    </button>
-                    <button type="button" class="btn-chip btn-chip-emerald" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Completed" ${isBusy ? "disabled" : ""}>
-                      ${state.addingCatalogKey === `${item.external_id}:Completed` ? "Adding..." : "Already Watched"}
-                    </button>
+                    ${
+                      matchedRec
+                        ? `<button type="button" class="btn-chip btn-chip-indigo" data-detail-open-ext="${esc(item.external_id)}">Details</button>`
+                        : `<button type="button" class="btn-chip btn-chip-indigo" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Plan to Watch" ${isBusy ? "disabled" : ""}>
+                             ${state.addingCatalogKey === `${item.external_id}:Plan to Watch` ? "Adding..." : "+ Watch Later"}
+                           </button>`
+                    }
                   </div>
                 </div>
               </div>
@@ -3881,106 +4521,572 @@
           });
         }
 
-        function renderDashboard(boot) {
-          const q = state.dashboardQuery;
-          const matches = q.trim() ? filterRecords(boot.records, q) : [];
-          const ongoing = boot.records.filter((r) => r.status === "Ongoing");
-          const watchLater = boot.records.filter((r) => r.status === "Plan to Watch");
-
-          return `
-            <section>
-              <div class="section-header">
-                <h3 class="section-title">Continue Watching (${ongoing.length})</h3>
-                ${ongoing.length ? `<button id="view-all-ongoing-btn" class="link-btn" type="button">View all →</button>` : ""}
-              </div>
-              ${
-                ongoing.length === 0
-                  ? `<div class="empty-box">No ongoing anime right now. Tap <strong>+</strong> to start tracking.</div>`
-                  : `<div class="cards-grid">${ongoing.slice(0, 4).map(renderAnimeCard).join("")}</div>`
+        /* ============================================================================
+         * MODULAR OTT HOME, CONTINUE WATCHING & DEDICATED SEARCH OVERLAY
+         * ============================================================================ */
+        const HomeFeed = {
+          pickSpotlightRecord(records) {
+            if (!Array.isArray(records) || records.length === 0) return null;
+            const ongoing = records.filter((r) => r.status === "Ongoing");
+            if (ongoing.length > 0) {
+              const started = ongoing.filter((r) => (Number(r.episode_watching_now) || 0) > 0);
+              if (started.length > 0) {
+                return [...started].sort((a, b) => (b.progress_percent || 0) - (a.progress_percent || 0))[0];
               }
-            </section>
+              return ongoing[0];
+            }
+            const plan = records.filter((r) => r.status === "Plan to Watch");
+            if (plan.length > 0) return plan[0];
+            const completed = records.filter((r) => r.status === "Completed");
+            if (completed.length > 0) {
+              return [...completed].sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1))[0];
+            }
+            return records[0];
+          },
+          renderSpotlight(rec) {
+            if (!rec) {
+              return `
+                <section class="spotlight-card" style="padding:20px;">
+                  <div class="spotlight-scrim"></div>
+                  <div class="spotlight-info" style="position:relative;z-index:1;">
+                    <span class="spotlight-eyebrow">LUCIFER OMNIVERSE</span>
+                    <h2 class="spotlight-title">Your Anime Universe Awaits</h2>
+                    <p class="hero-sub">Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.</p>
+                    <div class="spotlight-actions">
+                      <button id="home-empty-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>
+                      <button id="home-empty-add-btn" type="button" class="btn-ghost">+ Add Anime</button>
+                    </div>
+                  </div>
+                </section>
+              `;
+            }
+            const initials =
+              rec.name
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((w) => w[0] || "")
+                .join("")
+                .toUpperCase() || "?";
+            const poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
+            const epNow = Number(rec.episode_watching_now) || 0;
+            const epTotal = Number(rec.episodes_in_season) || 0;
+            const pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
+            const nextEp = epTotal > 0 && epNow < epTotal ? epNow + 1 : Math.max(1, epNow || 1);
+            const eyebrow =
+              rec.status === "Ongoing" && epNow > 0
+                ? "▶ Resume Watching"
+                : rec.status === "Ongoing"
+                ? "▶ Continue Series"
+                : rec.status === "Plan to Watch"
+                ? "★ Up Next"
+                : "★ Top Pick";
+            const primaryLabel =
+              rec.status === "Ongoing" && epNow > 0 && (!epTotal || epNow < epTotal)
+                ? `▶ Resume Ep ${nextEp}`
+                : rec.status === "Completed"
+                ? "▶ Rewatch Ep 1"
+                : `▶ Watch Ep ${nextEp}`;
 
-            <section class="hero-card">
-              <div>
-                <span class="hero-badge">STANDALONE APPS SCRIPT • ${isProxyConfigured() ? "AD-FREE HLS READY" : "IFRAME FALLBACK"}</span>
-                <h2>Every story. One place.</h2>
-                <p class="hero-sub">Bound directly to ${esc(ANIME_TAB)} • Rows 9–77 protected • No laptop server needed</p>
-              </div>
-              <div class="search-wrap hero-search-wrap">
-                <input id="dashboard-search-input" class="search-input" type="search" value="${esc(q)}" placeholder="Search sheet or any anime on Anikoto/Kitsu..." />
-                ${q ? `<button id="dashboard-search-clear" class="search-clear" type="button">✕</button>` : ""}
-              </div>
-            </section>
-
-            <div id="universal-search-container" class="${q.trim() ? "" : "hidden"}">
-              ${renderDashboardSearchSections(matches, q)}
-            </div>
-
-            <section>
-              <div class="section-header">
-                <h3 class="section-title">Watch Later (${watchLater.length})</h3>
-              </div>
-              ${
-                watchLater.length === 0
-                  ? `<div class="empty-box">Plan to Watch queue is empty.</div>`
-                  : `<div class="cards-grid">${watchLater.slice(0, 4).map(renderAnimeCard).join("")}</div>`
-              }
-            </section>
-
-            <section class="kpi-grid">
-              <div class="kpi-card"><div class="kpi-label">Total Seasons</div><div class="kpi-value">${boot.kpis.total_seasons}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Completed</div><div class="kpi-value">${boot.kpis.completed_anime}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Episodes</div><div class="kpi-value">${boot.kpis.episodes_watched}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Hours</div><div class="kpi-value">${boot.kpis.hours_watched}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Active Series</div><div class="kpi-value">${boot.kpis.active_series}</div></div>
-              <div class="kpi-card"><div class="kpi-label">Avg Rating</div><div class="kpi-value">${boot.kpis.average_rating}</div></div>
-            </section>
-
-            <section class="panels-grid">
-              <div class="panel-card">
-                <h3>Sheet Row Capacity</h3>
-                <div class="kpi-value">${boot.capacity.used_slots} / ${boot.capacity.total_slots}</div>
-                <p class="hero-sub" style="margin-top:6px;">
-                  Primary (9–58): ${boot.capacity.primary_used} used • ${boot.capacity.primary_remaining} free<br />
-                  Reserved (59–77): ${boot.capacity.reserved_used} used • ${boot.capacity.reserved_remaining} free
-                </p>
-              </div>
-              <div class="panel-card">
-                <h3>Status Mix</h3>
-                ${STATUSES.map((st) => {
-                  const cnt = boot.records.filter((r) => r.status === st).length;
-                  return `<div class="diag-row" style="margin-bottom:4px;"><span style="color:#cbd5e1">${esc(st)}</span><strong>${cnt}</strong></div>`;
-                }).join("")}
-              </div>
-              <div class="panel-card">
-                <h3>Playback Mode</h3>
-                <div class="diag-dl">
-                  <div class="diag-row"><dt>Runtime</dt><dd>Apps Script /exec</dd></div>
-                  <div class="diag-row"><dt>HLS Proxy</dt><dd>${isProxyConfigured() ? "Configured (Mode A)" : "Not Set (Mode B Iframe)"}</dd></div>
-                  <div class="diag-row"><dt>Action</dt><dd><button id="dash-open-proxy-btn" type="button" class="link-btn">Configure ⚙</button></dd></div>
+            return `
+              <section class="spotlight-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="Spotlight: ${esc(rec.name)}">
+                ${poster ? `<div class="spotlight-bg" style="background-image:url('${esc(poster)}')"></div>` : ""}
+                <div class="spotlight-scrim"></div>
+                <div class="spotlight-content">
+                  <div class="spotlight-poster">
+                    ${
+                      poster
+                        ? `<img src="${esc(poster)}" alt="${esc(rec.name)}" />`
+                        : `<span class="poster-initials">${esc(initials)}</span>`
+                    }
+                  </div>
+                  <div class="spotlight-info">
+                    <span class="spotlight-eyebrow">${eyebrow}</span>
+                    <h2 class="spotlight-title">${esc(rec.name)}</h2>
+                    <div class="spotlight-meta">
+                      ${rec.rating !== null ? `<span style="color:var(--amber);font-weight:800;">★ ${rec.rating.toFixed(1)}</span>` : ""}
+                      ${rec.catalogue_release_year ? `<span>${rec.catalogue_release_year}</span>` : ""}
+                      ${rec.genre ? `<span>• ${esc(rec.genre)}</span>` : ""}
+                    </div>
+                    <div class="spotlight-progress">
+                      <div class="progress-row" style="margin-top:0;">
+                        <span>Ep ${epNow} / ${epTotal || "?"}</span>
+                        <span>${pct}%</span>
+                      </div>
+                      <div class="progress-track">
+                        <div class="progress-fill" style="width:${pct}%"></div>
+                      </div>
+                    </div>
+                    <div class="spotlight-actions">
+                      <button type="button" class="btn-watch" data-watch-row="${rec.row_number}">${primaryLabel}</button>
+                      <button type="button" class="btn-ghost" data-detail-row-btn="${rec.row_number}">Details</button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </section>
-          `;
-        }
+              </section>
+            `;
+          },
+          renderPosterCard(rec, { showProgress = false } = {}) {
+            const initials =
+              rec.name
+                .split(/\s+/)
+                .slice(0, 2)
+                .map((w) => w[0] || "")
+                .join("")
+                .toUpperCase() || "?";
+            const poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
+            const epNow = Number(rec.episode_watching_now) || 0;
+            const epTotal = Number(rec.episodes_in_season) || 0;
+            const pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
+            const epLabel = showProgress || rec.status === "Ongoing"
+              ? `Ep ${epNow}/${epTotal || "?"}`
+              : epTotal > 0
+              ? `${epTotal} eps`
+              : esc(rec.status);
+            const subLine = rec.genre
+              ? rec.genre.split(",")[0].trim()
+              : rec.catalogue_release_year
+              ? String(rec.catalogue_release_year)
+              : rec.status;
 
-        function renderDashboardSearchSections(matches, q) {
-          return `
-            <div class="form-stack">
-              <section>
-                <div class="section-header">
-                  <h3 class="section-title cyan">In Your Watchlist (${matches.length})</h3>
-                  <button id="clear-dash-search-link" class="link-btn" type="button">Clear search</button>
+            return `
+              <article class="ott-poster-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(rec.name)}">
+                <div class="ott-poster-frame">
+                  ${
+                    poster
+                      ? `<img src="${esc(poster)}" alt="${esc(rec.name)}" loading="lazy" />`
+                      : `<span class="poster-initials">${esc(initials)}</span>`
+                  }
+                  <div class="ott-poster-scrim"></div>
+                  ${rec.rating !== null ? `<span class="ott-rating-badge">★ ${rec.rating.toFixed(1)}</span>` : ""}
+                  <span class="ott-ep-badge">${epLabel}</span>
+                  <button type="button" class="ott-play-pill" data-watch-row="${rec.row_number}" aria-label="Play ${esc(rec.name)}">▶</button>
+                  ${
+                    showProgress || rec.status === "Ongoing"
+                      ? `<div class="ott-poster-progress"><div class="ott-poster-progress-fill" style="width:${pct}%"></div></div>`
+                      : ""
+                  }
+                </div>
+                <h4 class="ott-poster-title">${esc(rec.name)}</h4>
+                <span class="ott-poster-sub">${esc(subLine)}</span>
+              </article>
+            `;
+          },
+          renderCarouselSection(title, recs, { actionId = "", actionLabel = "", showProgress = false, emptyHtml = "" } = {}) {
+            return `
+              <section class="ott-section">
+                <div class="section-header" style="margin-bottom:2px;">
+                  <h3 class="section-title">${esc(title)} (${recs.length})</h3>
+                  ${actionId && recs.length ? `<button id="${esc(actionId)}" class="link-btn" type="button">${esc(actionLabel)}</button>` : ""}
                 </div>
                 ${
-                  matches.length === 0
-                    ? `<div class="empty-box">Not in your Anime Watchlist yet for "${esc(q.trim())}".</div>`
-                    : `<div class="cards-grid">${matches.map(renderAnimeCard).join("")}</div>`
+                  recs.length === 0
+                    ? emptyHtml || `<div class="empty-box">Nothing here yet.</div>`
+                    : `<div class="ott-carousel">${recs.map((r) => this.renderPosterCard(r, { showProgress })).join("")}</div>`
                 }
               </section>
-              ${renderUniversalDiscoverSection(q)}
-            </div>
-          `;
+            `;
+          },
+          render(boot) {
+            const records = boot.records || [];
+            const ongoing = records.filter((r) => r.status === "Ongoing");
+            const watchLater = records.filter((r) => r.status === "Plan to Watch");
+            const topRatedCompleted = records
+              .filter((r) => r.status === "Completed")
+              .sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || a.row_number - b.row_number);
+            const spotlight = this.pickSpotlightRecord(records);
+
+            return `
+              ${this.renderSpotlight(spotlight)}
+
+              ${
+                ongoing.length > 0
+                  ? this.renderCarouselSection("Up Next", ongoing, {
+                      actionId: "home-see-continue-btn",
+                      actionLabel: `Continue Watching (${ongoing.length}) →`,
+                      showProgress: true,
+                    })
+                  : ""
+              }
+
+              ${this.renderCarouselSection("Plan to Watch", watchLater, {
+                actionId: "home-see-plan-btn",
+                actionLabel: "See all →",
+                emptyHtml: `<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new anime.</div>`,
+              })}
+
+              ${
+                topRatedCompleted.length > 0
+                  ? this.renderCarouselSection("Top Rated & Completed", topRatedCompleted, {
+                      actionId: "home-see-completed-btn",
+                      actionLabel: "See all →",
+                    })
+                  : ""
+              }
+
+              <section class="home-stats-strip" aria-label="Watchlist Summary">
+                <div class="home-stat-pill"><div class="home-stat-label">Seasons</div><div class="home-stat-val">${boot.kpis.total_seasons}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Completed</div><div class="home-stat-val">${boot.kpis.completed_anime}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Episodes</div><div class="home-stat-val">${boot.kpis.episodes_watched}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Hours</div><div class="home-stat-val">${boot.kpis.hours_watched}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Ongoing</div><div class="home-stat-val">${boot.kpis.active_series}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Avg ★</div><div class="home-stat-val">${boot.kpis.average_rating}</div></div>
+              </section>
+
+              <section class="home-meta-bar">
+                <span>Sheet Slots: <strong>${boot.capacity.used_slots}/${boot.capacity.total_slots}</strong> (Reserved ${boot.capacity.reserved_remaining} free)</span>
+                <span>${isProxyConfigured() ? "HLS Proxy: Mode A Ready" : "Mode B Iframe"} • <button id="dash-open-proxy-btn" type="button" class="link-btn">Configure ⚙</button></span>
+              </section>
+            `;
+          },
+        };
+
+        const ContinueWatchingView = {
+          render(boot) {
+            const ongoing = (boot.records || []).filter((r) => r.status === "Ongoing");
+            return `
+              <section>
+                <div class="section-header">
+                  <div>
+                    <h3 class="section-title cyan">Continue Watching (${ongoing.length})</h3>
+                    <p class="hero-sub" style="margin-top:3px;">All ongoing shows • Tap any card for episodes &amp; details</p>
+                  </div>
+                  <button id="continue-see-watchlist-btn" class="link-btn" type="button">All Watchlist →</button>
+                </div>
+                ${
+                  ongoing.length === 0
+                    ? `<div class="empty-box">
+                         No ongoing anime right now.
+                         <div class="search-quick-chips">
+                           <button id="continue-open-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>
+                           <button id="continue-open-add-btn" type="button" class="btn-ghost">+ Add Anime</button>
+                         </div>
+                       </div>`
+                    : `<div class="cards-grid">${ongoing.map(renderAnimeCard).join("")}</div>`
+                }
+              </section>
+            `;
+          },
+        };
+
+        const SearchOverlay = {
+          open(initialQuery = null) {
+            if (state.detail.open) DetailModal.close(false);
+            if (state.formOpen) closeAnimeModal();
+            if (state.proxyModalOpen) closeProxyModal();
+            if (state.player.open) closeWatchPlayer(false);
+            try {
+              if (!state.search.open && window.history?.pushState) {
+                internalBrowserDepth += 1;
+                window.history.pushState({ omniverseInternal: true, searchOverlay: true }, "");
+              }
+            } catch {}
+            state.search.open = true;
+            if (initialQuery !== null) {
+              state.search.query = String(initialQuery);
+            }
+            const overlay = document.getElementById("search-overlay");
+            if (overlay) overlay.classList.remove("hidden");
+            document.body?.classList?.add("watch-fs-lock");
+            this.render();
+            updateHeaderAndNavChrome();
+            const focusNow = () => {
+              const input = document.getElementById("overlay-search-input");
+              if (input && typeof input.focus === "function") {
+                input.focus();
+                if (typeof input.setSelectionRange === "function" && input.value) {
+                  const len = input.value.length;
+                  input.setSelectionRange(len, len);
+                }
+              }
+            };
+            focusNow();
+            setTimeout(focusNow, 20);
+            if (state.search.query.trim().length >= 2 && state.search.results.length === 0 && !state.search.loading) {
+              this.triggerSearch(state.search.query);
+            }
+          },
+          close(fromPopState = false) {
+            if (overlaySearchDebounceTimer) clearTimeout(overlaySearchDebounceTimer);
+            state.search.open = false;
+            const overlay = document.getElementById("search-overlay");
+            if (overlay) {
+              overlay.classList.add("hidden");
+              overlay.innerHTML = "";
+            }
+            if (!state.player.open) {
+              document.body?.classList?.remove("watch-fs-lock");
+            }
+            updateHeaderAndNavChrome();
+            try {
+              if (!fromPopState && internalBrowserDepth > 0 && window.history.state?.searchOverlay) {
+                internalBrowserDepth -= 1;
+                window.history.back();
+              }
+            } catch {}
+          },
+          setFilterMode(mode) {
+            if (!mode) return;
+            state.search.filterMode = mode;
+            document.querySelectorAll("[data-search-filter]").forEach((btn) => {
+              btn.classList.toggle("active", btn.getAttribute("data-search-filter") === mode);
+            });
+            this.renderResultsOnly();
+            const q = state.search.query.trim();
+            if (mode !== "plan" && q.length >= 2 && state.search.results.length === 0 && !state.search.loading) {
+              this.triggerSearch(q);
+            }
+          },
+          triggerSearch(rawQuery) {
+            const q = String(rawQuery || "").trim();
+            if (overlaySearchDebounceTimer) clearTimeout(overlaySearchDebounceTimer);
+            const clearBtn = document.getElementById("overlay-search-clear");
+            if (clearBtn) clearBtn.classList.toggle("hidden", !String(rawQuery || "").length);
+
+            if (state.search.filterMode === "plan") {
+              state.search.loading = false;
+              state.search.error = null;
+              this.renderResultsOnly();
+              return;
+            }
+            if (q.length < 2) {
+              state.search.results = [];
+              state.search.loading = false;
+              state.search.error = null;
+              this.renderResultsOnly();
+              return;
+            }
+            state.search.loading = true;
+            state.search.error = null;
+            this.renderResultsOnly();
+
+            const seq = ++overlaySearchSeq;
+            overlaySearchDebounceTimer = setTimeout(async () => {
+              try {
+                const res = await gasCall("watchSearchAnime", [q, 12], "Searching Anikoto + Kitsu catalogue...");
+                if (seq !== overlaySearchSeq) return;
+                state.search.results = res.results || [];
+              } catch (err) {
+                if (seq !== overlaySearchSeq) return;
+                state.search.results = [];
+                state.search.error = err instanceof Error ? err.message : "Catalog search failed.";
+              } finally {
+                if (seq === overlaySearchSeq) {
+                  state.search.loading = false;
+                  this.renderResultsOnly();
+                }
+              }
+            }, 300);
+          },
+          getFilteredViewData() {
+            const q = state.search.query.trim();
+            const records = state.bootstrap?.records || [];
+            const mode = state.search.filterMode || "unwatched";
+            const rawCatalog = state.search.results || [];
+
+            if (mode === "plan") {
+              const planMatches = filterRecords(records, q, "Plan to Watch");
+              return { mode, q, planMatches, sheetMatches: [], visibleCatalog: [], hiddenCount: 0 };
+            }
+            if (mode === "all") {
+              const sheetMatches = q ? filterRecords(records, q, "All") : [];
+              return { mode, q, planMatches: [], sheetMatches, visibleCatalog: rawCatalog, hiddenCount: 0 };
+            }
+            // Default: "unwatched" -> exclude Completed & Ongoing by smart normalized title/franchise match
+            const visibleCatalog = rawCatalog.filter((item) => !SearchMatcher.isExcludedByUnwatchedDefault(item, records));
+            const hiddenCount = Math.max(0, rawCatalog.length - visibleCatalog.length);
+            return { mode, q, planMatches: [], sheetMatches: [], visibleCatalog, hiddenCount };
+          },
+          renderResultsHtml() {
+            const { mode, q, planMatches, sheetMatches, visibleCatalog, hiddenCount } = this.getFilteredViewData();
+
+            if (mode === "plan") {
+              return `
+                <div class="section-header" style="margin-bottom:2px;">
+                  <h3 class="section-title indigo">Plan to Watch (${planMatches.length})</h3>
+                  ${q ? `<span class="hero-sub">Filtered by "${esc(q)}"</span>` : ""}
+                </div>
+                ${
+                  planMatches.length === 0
+                    ? `<div class="empty-box">${q ? `No Plan to Watch shows matching "${esc(q)}".` : "Your Plan to Watch queue is empty."}</div>`
+                    : `<div class="cards-grid">${planMatches.map(renderAnimeCard).join("")}</div>`
+                }
+              `;
+            }
+
+            if (!q) {
+              const isAll = mode === "all";
+              return `
+                <div class="empty-box">
+                  <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:6px;">
+                    ${isAll ? "Search Your Library + External Catalogue" : "Discover New & Unwatched Anime"}
+                  </div>
+                  <div>
+                    ${
+                      isAll
+                        ? "Shows matching anime from your Google Sheet plus live Anikoto &amp; Kitsu results."
+                        : "Live Anikoto &amp; Kitsu search with Completed &amp; Ongoing anime automatically hidden."
+                    }
+                  </div>
+                  <div class="search-quick-chips">
+                    <button type="button" class="pill-btn" data-search-suggest="Dandadan">Dandadan</button>
+                    <button type="button" class="pill-btn" data-search-suggest="Solo Leveling">Solo Leveling</button>
+                    <button type="button" class="pill-btn" data-search-suggest="Sakamoto Days">Sakamoto Days</button>
+                    <button type="button" class="pill-btn" data-search-suggest="Kaiju No. 8">Kaiju No. 8</button>
+                  </div>
+                </div>
+              `;
+            }
+
+            if (q.length < 2) {
+              if (mode === "all" && sheetMatches.length > 0) {
+                return `
+                  <section>
+                    <div class="section-header"><h3 class="section-title cyan">In Your Watchlist (${sheetMatches.length})</h3></div>
+                    <div class="cards-grid">${sheetMatches.map(renderAnimeCard).join("")}</div>
+                  </section>
+                  <div class="empty-box">Type at least 2 characters to search external Anikoto &amp; Kitsu results.</div>
+                `;
+              }
+              return `<div class="empty-box">Type at least 2 characters to search Anikoto &amp; Kitsu.</div>`;
+            }
+
+            const statusHint =
+              mode === "unwatched" && hiddenCount > 0
+                ? `<div class="search-status-hint">
+                     <span>${hiddenCount} already watched / ongoing match${hiddenCount === 1 ? "" : "es"} hidden</span>
+                     <button type="button" class="link-btn" data-switch-search-filter="all">Show all →</button>
+                   </div>`
+                : "";
+
+            const sheetSection =
+              mode === "all" && sheetMatches.length > 0
+                ? `<section>
+                     <div class="section-header"><h3 class="section-title cyan">In Your Watchlist (${sheetMatches.length})</h3></div>
+                     <div class="cards-grid">${sheetMatches.map(renderAnimeCard).join("")}</div>
+                   </section>`
+                : "";
+
+            const catalogBody = state.search.loading
+              ? `<div class="empty-box">Searching Anikoto &amp; Kitsu for "${esc(q)}"...</div>`
+              : state.search.error
+              ? `<div class="alert-error">${esc(state.search.error)}</div>`
+              : visibleCatalog.length === 0
+              ? `<div class="empty-box">${
+                  hiddenCount > 0
+                    ? `All matches for "${esc(q)}" are already Completed or Ongoing in your Sheet.`
+                    : `No new anime found for "${esc(q)}".`
+                }</div>`
+              : `<div class="cards-grid">${visibleCatalog.map(renderUniversalCatalogCard).join("")}</div>`;
+
+            return `
+              ${statusHint}
+              ${sheetSection}
+              <section>
+                <div class="section-header">
+                  <h3 class="section-title indigo">${mode === "all" ? "Catalogue Results" : "New & Unwatched Results"} (${visibleCatalog.length})</h3>
+                  <span class="hero-sub">Tap any card for episodes &amp; actions</span>
+                </div>
+                ${catalogBody}
+              </section>
+            `;
+          },
+          render() {
+            const overlay = document.getElementById("search-overlay");
+            if (!overlay || !state.search.open) return;
+            const q = state.search.query || "";
+            const mode = state.search.filterMode || "unwatched";
+            overlay.innerHTML = `
+              <div class="search-overlay-header">
+                <div class="search-overlay-header-inner">
+                  <div class="search-overlay-bar">
+                    <button id="search-overlay-back" type="button" class="icon-btn" aria-label="Back">←</button>
+                    <div class="search-overlay-input-wrap">
+                      <span class="search-overlay-icon" aria-hidden="true">
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                          <circle cx="11" cy="11" r="7"></circle>
+                          <path d="m20 20-3.5-3.5"></path>
+                        </svg>
+                      </span>
+                      <input
+                        id="overlay-search-input"
+                        class="search-overlay-input"
+                        type="search"
+                        autocomplete="off"
+                        autocorrect="off"
+                        spellcheck="false"
+                        value="${esc(q)}"
+                        placeholder="Search new anime to watch or add..."
+                      />
+                      <button id="overlay-search-clear" type="button" class="search-overlay-clear ${q ? "" : "hidden"}" aria-label="Clear search">×</button>
+                    </div>
+                  </div>
+                  <div class="search-filter-chips" role="tablist" aria-label="Search Scope">
+                    <button type="button" class="search-filter-chip ${mode === "unwatched" ? "active" : ""}" data-search-filter="unwatched">New &amp; Unwatched</button>
+                    <button type="button" class="search-filter-chip ${mode === "plan" ? "active" : ""}" data-search-filter="plan">Plan to Watch</button>
+                    <button type="button" class="search-filter-chip ${mode === "all" ? "active" : ""}" data-search-filter="all">All / Include Watched</button>
+                  </div>
+                </div>
+              </div>
+              <div class="search-overlay-body">
+                <div id="search-overlay-results" class="search-overlay-inner">
+                  ${this.renderResultsHtml()}
+                </div>
+              </div>
+            `;
+            this.bindHeaderEvents(overlay);
+            this.bindResultsEvents(overlay);
+          },
+          renderResultsOnly() {
+            const resultsEl = document.getElementById("search-overlay-results");
+            if (!resultsEl || !state.search.open) return;
+            resultsEl.innerHTML = this.renderResultsHtml();
+            this.bindResultsEvents(resultsEl);
+          },
+          bindHeaderEvents(overlay) {
+            overlay.querySelector("#search-overlay-back")?.addEventListener("click", () => this.close(false));
+            const input = overlay.querySelector("#overlay-search-input");
+            if (input) {
+              input.oninput = (e) => {
+                state.search.query = e.target.value;
+                this.triggerSearch(state.search.query);
+              };
+            }
+            overlay.querySelector("#overlay-search-clear")?.addEventListener("click", () => {
+              state.search.query = "";
+              state.search.results = [];
+              state.search.error = null;
+              const inp = document.getElementById("overlay-search-input");
+              if (inp) {
+                inp.value = "";
+                inp.focus();
+              }
+              document.getElementById("overlay-search-clear")?.classList.add("hidden");
+              this.renderResultsOnly();
+            });
+            overlay.querySelectorAll("[data-search-filter]").forEach((btn) => {
+              btn.onclick = () => this.setFilterMode(btn.getAttribute("data-search-filter"));
+            });
+          },
+          bindResultsEvents(root) {
+            bindCardActionEvents(root);
+            root.querySelectorAll("[data-switch-search-filter]").forEach((btn) => {
+              btn.onclick = () => this.setFilterMode(btn.getAttribute("data-switch-search-filter"));
+            });
+            root.querySelectorAll("[data-search-suggest]").forEach((btn) => {
+              btn.onclick = () => {
+                const term = btn.getAttribute("data-search-suggest") || "";
+                state.search.query = term;
+                const inp = document.getElementById("overlay-search-input");
+                if (inp) inp.value = term;
+                document.getElementById("overlay-search-clear")?.classList.toggle("hidden", !term);
+                this.triggerSearch(term);
+              };
+            });
+          },
+        };
+
+        function renderDashboard(boot) {
+          return HomeFeed.render(boot);
         }
 
         function renderWatchlist(boot) {
@@ -4145,20 +5251,12 @@
         }
 
         function renderSearchSectionsOnly() {
+          if (state.search.open) {
+            SearchOverlay.renderResultsOnly();
+            return;
+          }
           if (state.domain !== "anime") return;
-          if (state.tab === "dashboard" && state.bootstrap) {
-            const container = document.getElementById("universal-search-container");
-            if (!container) return;
-            const q = state.dashboardQuery;
-            container.classList.toggle("hidden", !q.trim());
-            if (q.trim()) {
-              const matches = filterRecords(state.bootstrap.records, q);
-              container.innerHTML = renderDashboardSearchSections(matches, q);
-            } else {
-              container.innerHTML = "";
-            }
-            bindDynamicContentEvents();
-          } else if (state.tab === "watchlist" && state.bootstrap) {
+          if (state.tab === "watchlist" && state.bootstrap) {
             const container = document.getElementById("watchlist-search-container");
             if (!container) return;
             const filtered = filterRecords(state.bootstrap.records, state.watchlistQuery, state.watchlistFilter);
@@ -4184,7 +5282,16 @@
             const subSep = document.getElementById("header-subbar-sep");
             if (quickWrap) quickWrap.classList.toggle("hidden", state.domain !== "anime");
             if (subSep) subSep.classList.toggle("hidden", state.domain !== "anime");
+
+            const ongoingCount = (state.bootstrap?.records || []).filter((r) => r.status === "Ongoing").length;
+            const continuePill = document.getElementById("pill-continue-watching");
+            if (continuePill) {
+              continuePill.textContent = `Continue Watching (${ongoingCount})`;
+              continuePill.classList.toggle("active", state.domain === "anime" && state.tab === "continue");
+            }
+
             document.querySelectorAll("[data-quick-filter]").forEach((btn) => {
+              if (btn.getAttribute("data-quick-nav") === "continue") return;
               const targetStatus = btn.getAttribute("data-quick-filter");
               const isActive =
                 state.domain === "anime" &&
@@ -4198,39 +5305,41 @@
             if (proxyBtn) proxyBtn.classList.toggle("proxy-active", isProxyConfigured());
           },
           focusSearch() {
-            if (state.detail.open) DetailModal.close(false);
-            if (state.formOpen) closeAnimeModal();
-            if (state.proxyModalOpen) closeProxyModal();
-            if (state.player.open) closeWatchPlayer(false);
-            if (state.domain !== "anime" || state.tab === "health") {
-              navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: state.watchlistFilter });
-            }
-            setTimeout(() => {
-              const input =
-                document.getElementById("dashboard-search-input") ||
-                document.getElementById("watchlist-search-input") ||
-                document.getElementById("discover-query-input");
-              if (input) {
-                try {
-                  input.scrollIntoView({ behavior: "smooth", block: "center" });
-                } catch {}
-                input.focus();
-              }
-            }, 30);
+            SearchOverlay.open();
           },
           bind() {
             document.querySelectorAll("[data-domain-btn]").forEach((btn) => {
-              btn.onclick = () =>
+              btn.onclick = () => {
+                const targetDomain = btn.getAttribute("data-domain-btn") || "anime";
+                const nextTab =
+                  targetDomain === "anime" && (state.domain !== "anime" || state.tab === "continue")
+                    ? "dashboard"
+                    : state.tab;
                 navigateTo({
-                  domain: btn.getAttribute("data-domain-btn") || "anime",
-                  tab: state.tab,
-                  watchlistFilter: state.watchlistFilter,
+                  domain: targetDomain,
+                  tab: nextTab,
+                  watchlistFilter: targetDomain === "anime" && nextTab === "dashboard" ? "All" : state.watchlistFilter,
                 });
+              };
             });
+            const continueBtn = document.getElementById("pill-continue-watching");
+            if (continueBtn) {
+              continueBtn.onclick = () => {
+                if (state.detail.open) DetailModal.close(false);
+                if (state.search.open) SearchOverlay.close(false);
+                if (state.domain === "anime" && state.tab === "continue") {
+                  navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" });
+                } else {
+                  navigateTo({ domain: "anime", tab: "continue", watchlistFilter: "Ongoing" });
+                }
+              };
+            }
             document.querySelectorAll("[data-quick-filter]").forEach((btn) => {
+              if (btn.getAttribute("data-quick-nav") === "continue") return;
               btn.onclick = () => {
                 const targetFilter = btn.getAttribute("data-quick-filter") || "All";
                 if (state.detail.open) DetailModal.close(false);
+                if (state.search.open) SearchOverlay.close(false);
                 if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistFilter === targetFilter) {
                   navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "All" });
                 } else {
@@ -4238,7 +5347,7 @@
                 }
               };
             });
-            document.getElementById("header-search-btn")?.addEventListener("click", () => this.focusSearch());
+            document.getElementById("header-search-btn")?.addEventListener("click", () => SearchOverlay.open());
           },
         };
 
@@ -4985,9 +6094,14 @@
               if (e.target === modal) this.close(false);
             });
             window.addEventListener("keydown", (e) => {
-              if (e.key === "Escape" && state.detail.open && !state.player.open && !state.formOpen && !state.proxyModalOpen) {
-                e.preventDefault();
-                this.close(false);
+              if (e.key === "Escape" && !state.player.open && !state.formOpen && !state.proxyModalOpen) {
+                if (state.detail.open) {
+                  e.preventDefault();
+                  this.close(false);
+                } else if (state.search.open) {
+                  e.preventDefault();
+                  SearchOverlay.close(false);
+                }
               }
             });
           },
@@ -5028,11 +6142,14 @@
               </div>
             `;
           } else if (state.bootstrap) {
-            main.innerHTML = state.tab === "dashboard" ? renderDashboard(state.bootstrap) : renderWatchlist(state.bootstrap);
+            if (state.tab === "dashboard") main.innerHTML = HomeFeed.render(state.bootstrap);
+            else if (state.tab === "continue") main.innerHTML = ContinueWatchingView.render(state.bootstrap);
+            else main.innerHTML = renderWatchlist(state.bootstrap);
           }
 
           bindDynamicContentEvents();
           if (state.detail.open) DetailModal.refreshIfOpen();
+          if (state.search.open) SearchOverlay.renderResultsOnly();
 
           if (activeElId) {
             const restored = document.getElementById(activeElId);
@@ -5045,26 +6162,118 @@
           }
         }
 
-        function bindDynamicContentEvents() {
-          const dashInput = document.getElementById("dashboard-search-input");
-          if (dashInput) {
-            dashInput.oninput = (e) => {
-              state.dashboardQuery = e.target.value;
-              updateHeaderAndNavChrome();
-              triggerUniversalCatalogSearch(state.dashboardQuery);
+        function bindCardActionEvents(root = document) {
+          root.querySelectorAll("[data-detail-row]").forEach((card) => {
+            const openRowDetail = () => {
+              const row = Number(card.getAttribute("data-detail-row"));
+              if (row) DetailModal.openFromRecord(row);
             };
-          }
-          document.getElementById("dashboard-search-clear")?.addEventListener("click", () => {
-            state.dashboardQuery = "";
-            triggerUniversalCatalogSearch("");
-            render();
-          });
-          document.getElementById("clear-dash-search-link")?.addEventListener("click", () => {
-            state.dashboardQuery = "";
-            triggerUniversalCatalogSearch("");
-            render();
+            card.onclick = (e) => {
+              if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select")) return;
+              openRowDetail();
+            };
+            card.onkeydown = (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                if (e.target !== card) return;
+                e.preventDefault();
+                openRowDetail();
+              }
+            };
           });
 
+          root.querySelectorAll("[data-detail-row-btn]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              const row = Number(btn.getAttribute("data-detail-row-btn"));
+              if (row) DetailModal.openFromRecord(row);
+            };
+          });
+
+          root.querySelectorAll("[data-detail-ext]").forEach((card) => {
+            const openCatalogDetail = () => {
+              const extId = card.getAttribute("data-detail-ext");
+              const item = findCatalogItemById(extId);
+              if (item) DetailModal.openFromCatalog(item);
+            };
+            card.onclick = (e) => {
+              if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select")) return;
+              openCatalogDetail();
+            };
+            card.onkeydown = (e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                if (e.target !== card) return;
+                e.preventDefault();
+                openCatalogDetail();
+              }
+            };
+          });
+
+          root.querySelectorAll("[data-detail-open-ext]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              const item = findCatalogItemById(btn.getAttribute("data-detail-open-ext"));
+              if (item) DetailModal.openFromCatalog(item);
+            };
+          });
+
+          root.querySelectorAll("[data-watch-row]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              const row = Number(btn.getAttribute("data-watch-row"));
+              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
+              if (!rec) return;
+              const nextEp =
+                rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season
+                  ? rec.episode_watching_now + 1
+                  : Math.max(1, rec.episode_watching_now);
+              void openWatchPlayer({ title: rec.name, episode: nextEp, slug: "", metaItem: null });
+            };
+          });
+
+          root.querySelectorAll("[data-watch-ext-id]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              const item = findCatalogItemById(btn.getAttribute("data-watch-ext-id"));
+              if (!item) return;
+              void openWatchPlayer({ title: item.title, episode: 1, slug: item.slug || "", metaItem: item });
+            };
+          });
+
+          root.querySelectorAll("[data-inc-row]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              void incrementEpisode(Number(btn.getAttribute("data-inc-row")));
+            };
+          });
+          root.querySelectorAll("[data-edit-row]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              const row = Number(btn.getAttribute("data-edit-row"));
+              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
+              if (rec) openAnimeModal(rec);
+            };
+          });
+          root.querySelectorAll("[data-enrich-row]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              const row = Number(btn.getAttribute("data-enrich-row"));
+              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
+              if (rec) void enrichRow(row, rec.name);
+            };
+          });
+          root.querySelectorAll("[data-qadd-id]").forEach((btn) => {
+            btn.onclick = (e) => {
+              e.stopPropagation();
+              const extId = btn.getAttribute("data-qadd-id");
+              const status = btn.getAttribute("data-qadd-status");
+              const item = findCatalogItemById(extId);
+              if (item && status) void quickAddFromCatalog(item, status);
+            };
+          });
+        }
+
+        function bindDynamicContentEvents() {
+          const mainRoot = document.getElementById("main-content") || document;
           const wlInput = document.getElementById("watchlist-search-input");
           if (wlInput) {
             wlInput.oninput = (e) => {
@@ -5084,9 +6293,22 @@
             render();
           });
 
-          document.getElementById("view-all-ongoing-btn")?.addEventListener("click", () => {
-            navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "Ongoing" });
+          document.getElementById("home-see-continue-btn")?.addEventListener("click", () => {
+            navigateTo({ domain: "anime", tab: "continue", watchlistFilter: "Ongoing" });
           });
+          document.getElementById("home-see-plan-btn")?.addEventListener("click", () => {
+            navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "Plan to Watch" });
+          });
+          document.getElementById("home-see-completed-btn")?.addEventListener("click", () => {
+            navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "Completed" });
+          });
+          document.getElementById("home-empty-search-btn")?.addEventListener("click", () => SearchOverlay.open());
+          document.getElementById("home-empty-add-btn")?.addEventListener("click", () => openAnimeModal(null, null));
+          document.getElementById("continue-see-watchlist-btn")?.addEventListener("click", () => {
+            navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "All" });
+          });
+          document.getElementById("continue-open-search-btn")?.addEventListener("click", () => SearchOverlay.open());
+          document.getElementById("continue-open-add-btn")?.addEventListener("click", () => openAnimeModal(null, null));
           document.getElementById("dash-open-proxy-btn")?.addEventListener("click", () => void openProxyModal());
 
           document.querySelectorAll("[data-status-pill]").forEach((btn) => {
@@ -5108,101 +6330,7 @@
             };
           }
 
-          document.querySelectorAll("[data-detail-row]").forEach((card) => {
-            const openRowDetail = () => {
-              const row = Number(card.getAttribute("data-detail-row"));
-              if (row) DetailModal.openFromRecord(row);
-            };
-            card.onclick = (e) => {
-              if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select")) return;
-              openRowDetail();
-            };
-            card.onkeydown = (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                if (e.target !== card) return;
-                e.preventDefault();
-                openRowDetail();
-              }
-            };
-          });
-
-          document.querySelectorAll("[data-detail-ext]").forEach((card) => {
-            const openCatalogDetail = () => {
-              const extId = card.getAttribute("data-detail-ext");
-              const pool = state.tab === "discover" ? state.discoverResults : state.catalogResults;
-              const item = (pool || []).find((i) => String(i.external_id) === String(extId));
-              if (item) DetailModal.openFromCatalog(item);
-            };
-            card.onclick = (e) => {
-              if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select")) return;
-              openCatalogDetail();
-            };
-            card.onkeydown = (e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                if (e.target !== card) return;
-                e.preventDefault();
-                openCatalogDetail();
-              }
-            };
-          });
-
-          document.querySelectorAll("[data-watch-row]").forEach((btn) => {
-            btn.onclick = (e) => {
-              e.stopPropagation();
-              const row = Number(btn.getAttribute("data-watch-row"));
-              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
-              if (!rec) return;
-              const nextEp =
-                rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season
-                  ? rec.episode_watching_now + 1
-                  : Math.max(1, rec.episode_watching_now);
-              void openWatchPlayer({ title: rec.name, episode: nextEp, slug: "", metaItem: null });
-            };
-          });
-
-          document.querySelectorAll("[data-watch-ext-id]").forEach((btn) => {
-            btn.onclick = (e) => {
-              e.stopPropagation();
-              const extId = btn.getAttribute("data-watch-ext-id");
-              const pool = state.tab === "discover" ? state.discoverResults : state.catalogResults;
-              const item = (pool || []).find((i) => String(i.external_id) === String(extId));
-              if (!item) return;
-              void openWatchPlayer({ title: item.title, episode: 1, slug: item.slug || "", metaItem: item });
-            };
-          });
-
-          document.querySelectorAll("[data-inc-row]").forEach((btn) => {
-            btn.onclick = (e) => {
-              e.stopPropagation();
-              void incrementEpisode(Number(btn.getAttribute("data-inc-row")));
-            };
-          });
-          document.querySelectorAll("[data-edit-row]").forEach((btn) => {
-            btn.onclick = (e) => {
-              e.stopPropagation();
-              const row = Number(btn.getAttribute("data-edit-row"));
-              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
-              if (rec) openAnimeModal(rec);
-            };
-          });
-          document.querySelectorAll("[data-enrich-row]").forEach((btn) => {
-            btn.onclick = (e) => {
-              e.stopPropagation();
-              const row = Number(btn.getAttribute("data-enrich-row"));
-              const rec = state.bootstrap?.records.find((r) => r.row_number === row);
-              if (rec) void enrichRow(row, rec.name);
-            };
-          });
-          document.querySelectorAll("[data-qadd-id]").forEach((btn) => {
-            btn.onclick = (e) => {
-              e.stopPropagation();
-              const extId = btn.getAttribute("data-qadd-id");
-              const status = btn.getAttribute("data-qadd-status");
-              const pool = state.tab === "discover" ? state.discoverResults : state.catalogResults;
-              const item = (pool || []).find((i) => String(i.external_id) === String(extId));
-              if (item && status) void quickAddFromCatalog(item, status);
-            };
-          });
+          bindCardActionEvents(mainRoot);
 
           document.getElementById("retry-boot-btn")?.addEventListener("click", () => void loadBootstrap(true));
           document.getElementById("open-diag-btn")?.addEventListener("click", () =>

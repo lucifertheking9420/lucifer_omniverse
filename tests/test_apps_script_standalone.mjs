@@ -369,12 +369,20 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     assert.equal(src.includes('allow-top-navigation'), false);
   }
 
-  // Continue Watching appears before KPI summary cards on Home dashboard
-  for (const src of [html, appJs]) {
-    const dashBody = src.slice(src.indexOf('function renderDashboard('), src.indexOf('function renderDashboardSearchSections('));
-    assert.ok(dashBody.indexOf('Continue Watching') < dashBody.indexOf('kpi-grid'));
-    assert.ok(dashBody.indexOf('Continue Watching') < dashBody.indexOf('hero-card'));
-  }
+  // Continue Watching appears before KPI summary cards on backend app.js dashboard
+  const appDashBody = appJs.slice(appJs.indexOf('function renderDashboard('), appJs.indexOf('function renderDashboardSearchSections('));
+  assert.ok(appDashBody.indexOf('Continue Watching') < appDashBody.indexOf('kpi-grid'));
+  assert.ok(appDashBody.indexOf('Continue Watching') < appDashBody.indexOf('hero-card'));
+
+  // Standalone Index.html uses modular OTT HomeFeed, ContinueWatchingView, and SearchOverlay
+  assert.ok(html.includes('const HomeFeed ='));
+  assert.ok(html.includes('const ContinueWatchingView ='));
+  assert.ok(html.includes('const SearchOverlay ='));
+  assert.ok(html.includes('const SearchMatcher ='));
+  assert.ok(html.includes('id="search-overlay"'));
+  assert.ok(html.includes('id="pill-continue-watching"'));
+  assert.equal(html.includes('Every story. One place.'), false);
+  assert.equal(html.includes('id="dashboard-search-input"'), false);
 
   for (const cssSrc of [html, stylesCss]) {
     assert.ok(cssSrc.includes('.player-stage.controls-hidden'));
@@ -1181,5 +1189,336 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
   ex.goHome();
   assert.equal(ex.state.detail.open, false);
   assert.equal(ex.state.player.open, false);
+});
+
+test('OTT HomeFeed, ContinueWatchingView, SearchOverlay unwatched filtering, and de-cluttered cards work', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+
+  // Safe-area bottom padding & narrow-screen header rules exist in CSS
+  assert.ok(html.includes('padding-bottom: calc(96px + env(safe-area-inset-bottom))'));
+  assert.ok(html.includes('@media (max-width: 430px)'));
+  assert.ok(html.includes('.ott-carousel'));
+  assert.ok(html.includes('.spotlight-card'));
+  assert.ok(html.includes('.search-overlay'));
+
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch);
+
+  const makeClassList = (initial = []) => {
+    const classes = new Set(initial);
+    return {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    };
+  };
+
+  let focusedId = null;
+  const elements = {};
+  const makeEl = (id = '', extra = {}) => {
+    const attrs = { id };
+    const listeners = {};
+    const el = {
+      id,
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      scrollTop: 0,
+      style: {},
+      classList: makeClassList(extra.classes || []),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+      dispatch: (t, ev = {}) => { (listeners[t] || []).forEach((fn) => fn({ stopPropagation: () => {}, preventDefault: () => {}, target: el, currentTarget: el, ...ev })); },
+      querySelector: (sel) => (sel.startsWith('#') ? elements[sel.slice(1)] || null : null),
+      querySelectorAll: () => [],
+      appendChild: () => {},
+      remove: () => {},
+      closest: () => null,
+      focus: () => { focusedId = id; },
+      setSelectionRange: () => {},
+      ...extra,
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  const mainEl = makeEl('main-content');
+  const overlayEl = makeEl('search-overlay', { classes: ['hidden'] });
+  const resultsEl = makeEl('search-overlay-results');
+  const inputEl = makeEl('overlay-search-input');
+  const clearBtnEl = makeEl('overlay-search-clear', { classes: ['hidden'] });
+  const continuePillEl = makeEl('pill-continue-watching');
+  const detailModalEl = makeEl('anime-detail-modal', { classes: ['hidden'] });
+  makeEl('toast-stack');
+
+  const records = [
+    {
+      row_number: 9,
+      name: "Frieren: Beyond Journey's End",
+      status: 'Ongoing',
+      episode_watching_now: 12,
+      episodes_in_season: 28,
+      progress_percent: 42.9,
+      genre: 'Adventure, Fantasy',
+      platform: 'Crunchyroll',
+      rating: 9.2,
+      notes: 'Aura arc',
+      franchise: 'Frieren',
+      resolved_poster_url: 'https://media.kitsu.app/frieren.jpg',
+      catalogue_poster_url: 'https://media.kitsu.app/frieren.jpg',
+      catalogue_synopsis: 'Elven mage journey.',
+      catalogue_release_year: 2023,
+      catalogue_source_url: 'https://kitsu.io/anime/frieren',
+    },
+    {
+      row_number: 10,
+      name: 'Solo Leveling',
+      status: 'Ongoing',
+      episode_watching_now: 0,
+      episodes_in_season: 12,
+      progress_percent: 0,
+      genre: 'Action, Fantasy',
+      platform: 'Crunchyroll',
+      rating: 8.6,
+      notes: '',
+      franchise: 'Solo Leveling',
+      resolved_poster_url: 'https://media.kitsu.app/solo.jpg',
+      catalogue_poster_url: 'https://media.kitsu.app/solo.jpg',
+      catalogue_synopsis: 'E-rank hunter levels up.',
+      catalogue_release_year: 2024,
+      catalogue_source_url: 'https://kitsu.io/anime/solo-leveling',
+    },
+    {
+      row_number: 11,
+      name: 'Jujutsu Kaisen',
+      status: 'Completed',
+      episode_watching_now: 24,
+      episodes_in_season: 24,
+      progress_percent: 100,
+      genre: 'Action, Supernatural',
+      platform: 'Netflix',
+      rating: 8.9,
+      notes: '',
+      franchise: 'Jujutsu Kaisen',
+      resolved_poster_url: 'https://media.kitsu.app/jjk.jpg',
+      catalogue_poster_url: 'https://media.kitsu.app/jjk.jpg',
+      catalogue_synopsis: 'Curses and sorcerers.',
+      catalogue_release_year: 2020,
+      catalogue_source_url: 'https://kitsu.io/anime/jujutsu-kaisen',
+    },
+    {
+      row_number: 12,
+      name: 'Sakamoto Days',
+      status: 'Plan to Watch',
+      episode_watching_now: 0,
+      episodes_in_season: 11,
+      progress_percent: 0,
+      genre: 'Action, Comedy',
+      platform: 'Netflix',
+      rating: 8.1,
+      notes: '',
+      franchise: '',
+      resolved_poster_url: 'https://media.kitsu.app/sakamoto.jpg',
+      catalogue_poster_url: 'https://media.kitsu.app/sakamoto.jpg',
+      catalogue_synopsis: 'Retired hitman runs a shop.',
+      catalogue_release_year: 2025,
+      catalogue_source_url: 'https://kitsu.io/anime/sakamoto-days',
+    },
+  ];
+
+  const makeRunner = () => {
+    let okCb = () => {};
+    let errCb = () => {};
+    const api = {
+      withSuccessHandler(fn) { okCb = fn; return api; },
+      withFailureHandler(fn) { errCb = fn; return api; },
+      watchSearchAnime(query) {
+        okCb({
+          ok: true,
+          query,
+          results: [
+            {
+              external_id: 'anikoto:frieren-2',
+              title: "Frieren: Beyond Journey's End Season 2",
+              slug: 'frieren-2',
+              release_year: 2026,
+              episode_count: 12,
+              genres: ['Adventure', 'Fantasy'],
+              rating: 9.0,
+              watch_available: true,
+              dub_available: false,
+              poster_url: 'https://media.kitsu.app/frieren2.jpg',
+            },
+            {
+              external_id: 'anikoto:jjk-s2',
+              title: 'Jujutsu Kaisen: Shibuya Incident',
+              subtitle: 'Jujutsu Kaisen Season 2',
+              slug: 'jjk-s2',
+              release_year: 2023,
+              episode_count: 23,
+              genres: ['Action'],
+              rating: 9.1,
+              watch_available: true,
+              dub_available: true,
+              poster_url: 'https://media.kitsu.app/jjk2.jpg',
+            },
+            {
+              external_id: 'anikoto:dandadan',
+              title: 'Dandadan',
+              slug: 'dandadan',
+              release_year: 2024,
+              episode_count: 12,
+              genres: ['Action', 'Sci-Fi'],
+              rating: 8.8,
+              watch_available: true,
+              dub_available: true,
+              poster_url: 'https://media.kitsu.app/dandadan.jpg',
+            },
+            {
+              external_id: 'anikoto:sakamoto',
+              title: 'Sakamoto Days',
+              slug: 'sakamoto-days',
+              release_year: 2025,
+              episode_count: 11,
+              genres: ['Action', 'Comedy'],
+              rating: 8.1,
+              watch_available: true,
+              dub_available: true,
+              poster_url: 'https://media.kitsu.app/sakamoto.jpg',
+            },
+          ],
+        });
+      },
+      watchGetEpisodes(_slug, title) {
+        okCb({ ok: true, slug: 'dandadan', title, total_episodes: 12, episodes: [{ episode_number: 1, sub_available: true, dub_available: true }] });
+      },
+    };
+    return api;
+  };
+
+  const sandbox = {
+    window: {
+      history: { pushState: () => {}, back: () => {}, state: null },
+      addEventListener: () => {},
+      scrollTo: () => {},
+    },
+    google: { script: { run: makeRunner() } },
+    HTMLElement: class {},
+    Date,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    URL,
+    URLSearchParams,
+    navigator: { maxTouchPoints: 0 },
+    document: {
+      activeElement: null,
+      body: { classList: makeClassList(), style: {} },
+      documentElement: { classList: makeClassList(), style: {} },
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+
+  const exposed =
+    scriptMatch[1]
+      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+      .replace(/\}\)\(\);\s*$/, '') +
+    '\n;this.__testExports = { state, HomeFeed, ContinueWatchingView, SearchOverlay, SearchMatcher, HeaderNav, DetailModal, render, renderAnimeCard, navigateTo, applyBack, goHome };';
+  vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
+  const ex = sandbox.__testExports;
+
+  ex.state.bootstrap = {
+    records: records.map((r) => ({ ...r })),
+    kpis: { total_seasons: 4, completed_anime: 1, episodes_watched: 36, hours_watched: 14.4, active_series: 2, average_rating: 8.7 },
+    capacity: { used_slots: 4, total_slots: 69, primary_used: 4, primary_remaining: 46, reserved_used: 0, reserved_remaining: 19 },
+  };
+  ex.state.loading = false;
+
+  // 1. Home renders OTT Spotlight + horizontal carousels, NO duplicate hero search box
+  ex.render();
+  assert.ok(mainEl.innerHTML.includes('spotlight-card'));
+  assert.ok(mainEl.innerHTML.includes('▶ Resume Ep 13'));
+  assert.ok(mainEl.innerHTML.includes('ott-carousel'));
+  assert.ok(mainEl.innerHTML.includes('Up Next (2)'));
+  assert.ok(mainEl.innerHTML.includes('Plan to Watch (1)'));
+  assert.ok(mainEl.innerHTML.includes('Top Rated &amp; Completed (1)') || mainEl.innerHTML.includes('Top Rated & Completed (1)'));
+  assert.equal(mainEl.innerHTML.includes('Every story. One place.'), false);
+  assert.equal(continuePillEl.textContent, 'Continue Watching (2)');
+
+  // 2. De-cluttered cards omit Enrich and Edit buttons on the front
+  const cardHtml = ex.renderAnimeCard(records[0]);
+  assert.ok(cardHtml.includes('data-watch-row="9"'));
+  assert.ok(cardHtml.includes('data-inc-row="9"'));
+  assert.equal(cardHtml.includes('data-enrich-row'), false);
+  assert.equal(cardHtml.includes('data-edit-row'), false);
+
+  // 3. Dedicated ContinueWatchingView lists all ongoing shows
+  ex.navigateTo({ domain: 'anime', tab: 'continue', watchlistFilter: 'Ongoing' });
+  assert.ok(mainEl.innerHTML.includes('Continue Watching (2)'));
+  assert.ok(mainEl.innerHTML.includes("Frieren: Beyond Journey&#39;s End"));
+  assert.ok(mainEl.innerHTML.includes('Solo Leveling'));
+  assert.equal(mainEl.innerHTML.includes('Jujutsu Kaisen'), false);
+
+  // 4. Dedicated SearchOverlay opens immediately at top, autofocuses input, and excludes Completed/Ongoing by default
+  ex.SearchOverlay.open();
+  assert.equal(ex.state.search.open, true);
+  assert.equal(overlayEl.classList.contains('hidden'), false);
+  assert.equal(focusedId, 'overlay-search-input');
+  assert.equal(ex.state.search.filterMode, 'unwatched');
+
+  ex.state.search.query = 'anime';
+  ex.SearchOverlay.triggerSearch('anime');
+  await new Promise((r) => setTimeout(r, 350));
+
+  const unwatchedData = ex.SearchOverlay.getFilteredViewData();
+  const unwatchedTitles = unwatchedData.visibleCatalog.map((i) => i.title);
+  // Frieren Season 2 (Ongoing franchise/season) & JJK Shibuya Incident (Completed franchise) are excluded!
+  assert.equal(unwatchedTitles.includes("Frieren: Beyond Journey's End Season 2"), false);
+  assert.equal(unwatchedTitles.includes('Jujutsu Kaisen: Shibuya Incident'), false);
+  // New unwatched & Plan to Watch shows remain visible
+  assert.ok(unwatchedTitles.includes('Dandadan'));
+  assert.ok(unwatchedTitles.includes('Sakamoto Days'));
+  assert.equal(unwatchedData.hiddenCount, 2);
+
+  // 5. Filter chips: Plan to Watch & All / Include Watched
+  ex.SearchOverlay.setFilterMode('plan');
+  const planData = ex.SearchOverlay.getFilteredViewData();
+  assert.equal(planData.planMatches.length, 0); // query is 'anime'
+  ex.state.search.query = '';
+  const allPlanData = ex.SearchOverlay.getFilteredViewData();
+  assert.equal(allPlanData.planMatches.length, 1);
+  assert.equal(allPlanData.planMatches[0].name, 'Sakamoto Days');
+
+  ex.state.search.query = 'frieren';
+  ex.SearchOverlay.setFilterMode('all');
+  const allData = ex.SearchOverlay.getFilteredViewData();
+  assert.equal(allData.sheetMatches.length, 1);
+  assert.equal(allData.visibleCatalog.length, 4);
+
+  // 6. Opening DetailModal from SearchOverlay, then Back returns to SearchOverlay, then Back closes SearchOverlay
+  ex.DetailModal.openFromCatalog(ex.state.search.results[2]); // Dandadan
+  assert.equal(ex.state.detail.open, true);
+  assert.equal(ex.state.search.open, true);
+  ex.applyBack(false);
+  assert.equal(ex.state.detail.open, false);
+  assert.equal(ex.state.search.open, true);
+  ex.applyBack(false);
+  assert.equal(ex.state.search.open, false);
+  assert.equal(overlayEl.classList.contains('hidden'), true);
+
+  // 7. goHome closes SearchOverlay and returns straight to Home dashboard
+  ex.SearchOverlay.open('dandadan');
+  assert.equal(ex.state.search.open, true);
+  ex.goHome();
+  assert.equal(ex.state.search.open, false);
+  assert.equal(ex.state.tab, 'dashboard');
+  assert.equal(ex.state.domain, 'anime');
 });
 
