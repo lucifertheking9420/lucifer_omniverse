@@ -1045,18 +1045,20 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
       },
       omniverseUpdateAnime(payload) {
         gasCalls.push({ fn: 'omniverseUpdateAnime', args: [payload] });
-        const cur = sheetRecords[0];
+        const idx = sheetRecords.findIndex((r) => r.row_number === payload.rowNumber);
+        const targetIdx = idx >= 0 ? idx : 0;
+        const cur = sheetRecords[targetIdx];
         const nextNow = payload.episode_watching_now ?? (payload.episode_delta ? cur.episode_watching_now + payload.episode_delta : cur.episode_watching_now);
         const nextTotal = payload.episodes_in_season ?? cur.episodes_in_season;
         const nextStatus = payload.status ?? cur.status;
-        sheetRecords[0] = {
+        sheetRecords[targetIdx] = {
           ...cur,
           status: nextStatus,
           episode_watching_now: nextNow,
           episodes_in_season: nextTotal,
           progress_percent: nextTotal > 0 ? Math.round((nextNow / nextTotal) * 100) : 0,
         };
-        okCb({ ok: true, record: sheetRecords[0] });
+        okCb({ ok: true, record: sheetRecords[targetIdx] });
       },
       omniverseAddAnime(payload) {
         gasCalls.push({ fn: 'omniverseAddAnime', args: [payload] });
@@ -1181,7 +1183,7 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
   assert.equal(ex.state.bootstrap.records[0].episode_watching_now, 28);
   assert.equal(ex.state.bootstrap.kpis.completed_anime, 1);
 
-  // Open DetailModal from Catalog item & add as Plan to Watch preserving episodes_in_season = 0 when unknown
+  // Open DetailModal from Catalog item -> verify identical Detail Popup structure & tracking buttons as Continue Watching
   ex.DetailModal.openFromCatalog({
     external_id: 'kitsu-88',
     title: 'Dandadan Season 2',
@@ -1193,11 +1195,31 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
     release_year: 2025,
     source_url: 'https://kitsu.io/anime/dandadan-2',
   });
+  await new Promise((r) => setTimeout(r, 20));
+  for (const btnId of [
+    'detail-watch-primary-btn',
+    'detail-complete-btn',
+    'detail-watch-later-btn',
+    'detail-inc-ep-btn',
+    'detail-edit-btn',
+    'detail-ep-list',
+  ]) {
+    assert.ok(detailModalEl.innerHTML.includes(btnId), `Expected Search DetailModal to include ${btnId}`);
+  }
+  assert.ok(detailModalEl.innerHTML.includes('Progress: Ep 0 /'));
+
+  // Clicking +1 Ep on non-Sheet Search DetailModal auto-adds to Sheet as Ongoing Ep 1
+  await ex.DetailModal.incrementCurrentOrAdd();
+  const incAddedRow = ex.state.bootstrap.records.find((r) => r.name === 'Dandadan Season 2');
+  assert.ok(incAddedRow);
+  assert.equal(incAddedRow.status, 'Ongoing');
+  assert.equal(incAddedRow.episode_watching_now, 1);
+
+  // Moving to Plan to Watch via DetailModal updates the same Sheet row
   await ex.DetailModal.markWatchLater();
   const addedRow = ex.state.bootstrap.records.find((r) => r.name === 'Dandadan Season 2');
   assert.ok(addedRow);
   assert.equal(addedRow.status, 'Plan to Watch');
-  assert.equal(addedRow.episodes_in_season, 0);
 
   // SmartWatchTrackerPlugin: at 85% shows prompt when autoTrack85Enabled=false, and auto-syncs when true
   sheetRecords[0].status = 'Ongoing';
@@ -1610,5 +1632,263 @@ test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-c
   assert.equal(ex.state.search.open, false);
   assert.equal(ex.state.tab, 'dashboard');
   assert.equal(ex.state.domain, 'anime');
+});
+
+test('Search -> DetailModal -> Watch auto-persists to Google Sheet & updates Continue Watching without regressing progress', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch);
+
+  const makeClassList = (initial = []) => {
+    const classes = new Set(initial);
+    return {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    };
+  };
+
+  const elements = {};
+  const makeEl = (id = '', extra = {}) => {
+    const attrs = { id };
+    const el = {
+      id,
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      scrollTop: 0,
+      style: {},
+      classList: makeClassList(extra.classes || []),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: () => {},
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      appendChild: () => {},
+      insertAdjacentHTML: () => {},
+      remove: () => {},
+      closest: () => null,
+      ...extra,
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  const mainEl = makeEl('main-content');
+  const detailModalEl = makeEl('anime-detail-modal', { classes: ['hidden'] });
+  const continuePillEl = makeEl('pill-continue-watching');
+  makeEl('watch-player-drawer', { classes: ['hidden'] });
+  makeEl('watch-player-content');
+  makeEl('search-overlay', { classes: ['hidden'] });
+  makeEl('toast-stack');
+
+  const sheetRecords = [
+    {
+      row_number: 9,
+      name: "Frieren: Beyond Journey's End",
+      status: 'Ongoing',
+      episode_watching_now: 12,
+      episodes_in_season: 28,
+      progress_percent: 42.9,
+      genre: 'Adventure, Fantasy',
+      platform: 'Crunchyroll',
+      rating: 9.2,
+      notes: '',
+      franchise: 'Frieren',
+      resolved_poster_url: 'https://media.kitsu.app/frieren.jpg',
+      catalogue_poster_url: 'https://media.kitsu.app/frieren.jpg',
+      catalogue_synopsis: 'Elven mage.',
+      catalogue_release_year: 2023,
+      catalogue_source_url: 'https://kitsu.io/anime/frieren',
+    },
+  ];
+  const gasCalls = [];
+
+  const makeRunner = () => {
+    let okCb = () => {};
+    let errCb = () => {};
+    const api = {
+      withSuccessHandler(fn) { okCb = fn; return api; },
+      withFailureHandler(fn) { errCb = fn; return api; },
+      watchGetEpisodes(slug, title) {
+        gasCalls.push({ fn: 'watchGetEpisodes', args: [slug, title] });
+        okCb({
+          ok: true,
+          slug: slug || 'dandadan',
+          title,
+          total_episodes: 12,
+          poster_url: 'https://media.kitsu.app/dandadan.jpg',
+          episodes: Array.from({ length: 12 }, (_, i) => ({ episode_number: i + 1, sub_available: true, dub_available: true })),
+        });
+      },
+      watchResolveEpisode(slug, episode, audio, title) {
+        gasCalls.push({ fn: 'watchResolveEpisode', args: [slug, episode, audio, title] });
+        okCb({
+          ok: true,
+          slug: slug || 'dandadan',
+          title,
+          episode,
+          audio_type: audio,
+          total_episodes: title === "Frieren: Beyond Journey's End" ? 28 : 12,
+          poster_url: 'https://media.kitsu.app/dandadan.jpg',
+          source_page_url: `https://anikoto.cz/watch/${slug || 'dandadan'}`,
+          episodes: Array.from({ length: title === "Frieren: Beyond Journey's End" ? 28 : 12 }, (_, i) => ({ episode_number: i + 1 })),
+          servers: [{ server_label: 'Server 2', provider_server_name: 'Vidstream-2', playback_mode: 'embed', embed_url: 'https://example.com/embed', healthy: true }],
+          available_audio_types: ['sub', 'dub'],
+        });
+      },
+      omniverseAddAnime(payload) {
+        gasCalls.push({ fn: 'omniverseAddAnime', args: [payload] });
+        const created = {
+          row_number: 59,
+          name: payload.name,
+          status: payload.status,
+          episode_watching_now: payload.episode_watching_now,
+          episodes_in_season: payload.episodes_in_season,
+          progress_percent: payload.episodes_in_season > 0 ? Math.round((payload.episode_watching_now / payload.episodes_in_season) * 1000) / 10 : 0,
+          genre: payload.genre || '',
+          platform: payload.platform || '',
+          rating: payload.rating ?? null,
+          notes: payload.notes || '',
+          franchise: payload.franchise || '',
+          resolved_poster_url: payload.catalogue_poster_url || null,
+          catalogue_poster_url: payload.catalogue_poster_url || null,
+          catalogue_synopsis: payload.catalogue_synopsis || '',
+          catalogue_release_year: payload.catalogue_release_year || null,
+          catalogue_source_url: payload.catalogue_source_url || null,
+        };
+        sheetRecords.push(created);
+        okCb({ ok: true, record: created });
+      },
+      omniverseUpdateAnime(payload) {
+        gasCalls.push({ fn: 'omniverseUpdateAnime', args: [payload] });
+        const idx = sheetRecords.findIndex((r) => r.row_number === payload.rowNumber);
+        assert.ok(idx >= 0);
+        const cur = sheetRecords[idx];
+        assert.equal(payload.expectedName, cur.name);
+        const nextNow = payload.episode_watching_now ?? cur.episode_watching_now;
+        const nextTotal = payload.episodes_in_season ?? cur.episodes_in_season;
+        const nextStatus = payload.status ?? cur.status;
+        sheetRecords[idx] = {
+          ...cur,
+          status: nextStatus,
+          episode_watching_now: nextNow,
+          episodes_in_season: nextTotal,
+          progress_percent: nextTotal > 0 ? Math.round((nextNow / nextTotal) * 1000) / 10 : 0,
+        };
+        okCb({ ok: true, record: sheetRecords[idx] });
+      },
+      getOmniverseWebAppBootstrap() {
+        okCb({
+          ok: true,
+          records: sheetRecords.map((r) => ({ ...r })),
+          kpis: { total_seasons: sheetRecords.length, completed_anime: 0, episodes_watched: 12, hours_watched: 4.8, active_series: sheetRecords.length, average_rating: 9.2 },
+          capacity: { used_slots: sheetRecords.length, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+        });
+      },
+    };
+    return api;
+  };
+
+  const sandbox = {
+    window: { history: { pushState: () => {}, back: () => {}, state: null }, addEventListener: () => {}, scrollTo: () => {} },
+    google: { script: { run: makeRunner() } },
+    HTMLElement: class {},
+    Date,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    URL,
+    URLSearchParams,
+    navigator: { maxTouchPoints: 0 },
+    document: {
+      activeElement: null,
+      body: { classList: makeClassList(), style: {} },
+      documentElement: { classList: makeClassList(), style: {} },
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+
+  const exposed =
+    scriptMatch[1]
+      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+      .replace(/\}\)\(\);\s*$/, '') +
+    '\n;this.__testExports = { state, DetailModal, PlayerEngine, ContinueWatchingView, HeaderNav, render, navigateTo };';
+  vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
+  const ex = sandbox.__testExports;
+  ex.state.bootstrap = {
+    records: sheetRecords.map((r) => ({ ...r })),
+    kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 12, hours_watched: 4.8, active_series: 1, average_rating: 9.2 },
+    capacity: { used_slots: 1, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+  };
+  ex.state.loading = false;
+  ex.render();
+
+  // 1. Open non-Sheet anime from Anikoto search -> Detail Popup -> select Ep 3 to watch
+  ex.DetailModal.openFromCatalog({
+    external_id: 'anikoto:dandadan',
+    title: 'Dandadan',
+    slug: 'dandadan',
+    watch_url: 'https://anikoto.cz/watch/dandadan',
+    episode_count: 12,
+    genres: ['Action', 'Sci-Fi'],
+    rating: 8.8,
+    poster_url: 'https://media.kitsu.app/dandadan.jpg',
+    sub_available: true,
+    dub_available: true,
+    watch_available: true,
+  });
+  await new Promise((r) => setTimeout(r, 20));
+  ex.DetailModal.playEpisode(3);
+  await new Promise((r) => setTimeout(r, 30));
+
+  // Automatically added to Google Sheet (row 59) as Ongoing at Ep 3/12
+  const addCall = gasCalls.find((c) => c.fn === 'omniverseAddAnime');
+  assert.ok(addCall);
+  assert.equal(addCall.args[0].name, 'Dandadan');
+  assert.equal(addCall.args[0].status, 'Ongoing');
+  assert.equal(addCall.args[0].episode_watching_now, 3);
+  assert.equal(addCall.args[0].episodes_in_season, 12);
+  const dandadanRec = ex.state.bootstrap.records.find((r) => r.name === 'Dandadan');
+  assert.ok(dandadanRec);
+  assert.equal(dandadanRec.row_number, 59);
+  assert.equal(dandadanRec.episode_watching_now, 3);
+  assert.equal(ex.state.detail.rowNumber, 59);
+  assert.equal(continuePillEl.textContent, 'Continue Watching (2)');
+
+  // 2. Playing Ep 12 (final ep) stays Ongoing until marked completed; playing Ep 99 clamps to 12; playing Ep 2 never regresses backward
+  await ex.PlayerEngine.loadEpisode(99, 'sub', false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ex.state.bootstrap.records.find((r) => r.name === 'Dandadan').episode_watching_now, 12);
+  assert.equal(ex.state.bootstrap.records.find((r) => r.name === 'Dandadan').status, 'Ongoing');
+
+  const updateCountBeforeRegress = gasCalls.filter((c) => c.fn === 'omniverseUpdateAnime').length;
+  await ex.PlayerEngine.loadEpisode(2, 'sub', false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(gasCalls.filter((c) => c.fn === 'omniverseUpdateAnime').length, updateCountBeforeRegress);
+  assert.equal(ex.state.bootstrap.records.find((r) => r.name === 'Dandadan').episode_watching_now, 12);
+
+  // 3. Closing player & popup and opening Continue Watching shows Dandadan right there ready to resume
+  ex.PlayerEngine.close(false);
+  ex.DetailModal.close(false);
+  ex.navigateTo({ domain: 'anime', tab: 'continue', watchlistFilter: 'Ongoing' });
+  assert.ok(mainEl.innerHTML.includes('Continue Watching (2)'));
+  assert.ok(mainEl.innerHTML.includes('Dandadan'));
+  assert.ok(mainEl.innerHTML.includes('Ep 12 / 12'));
+
+  // 4. Watching Ep 15 from Continue Watching updates existing Frieren row via expectedName
+  ex.DetailModal.openFromRecord(9);
+  await new Promise((r) => setTimeout(r, 20));
+  ex.DetailModal.playEpisode(15);
+  await new Promise((r) => setTimeout(r, 30));
+  const frierenRec = ex.state.bootstrap.records.find((r) => r.row_number === 9);
+  assert.equal(frierenRec.episode_watching_now, 15);
+  assert.equal(frierenRec.status, 'Ongoing');
 });
 

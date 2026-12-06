@@ -4101,8 +4101,20 @@
             state.bootstrap.kpis.active_series = active;
             state.bootstrap.kpis.average_rating = avgRating;
           }
+          if (state.bootstrap.capacity) {
+            const primaryUsed = recs.filter((r) => r.row_number >= 9 && r.row_number <= 58).length;
+            const reservedUsed = recs.filter((r) => r.row_number >= 59 && r.row_number <= 77).length;
+            state.bootstrap.capacity.used_slots = recs.length;
+            state.bootstrap.capacity.primary_used = primaryUsed;
+            state.bootstrap.capacity.primary_remaining = Math.max(0, 50 - primaryUsed);
+            state.bootstrap.capacity.reserved_used = reservedUsed;
+            state.bootstrap.capacity.reserved_remaining = Math.max(0, 19 - reservedUsed);
+          }
           render();
-          if (state.player.open) PlayerEngine.refreshSyncSlot();
+          if (state.player.open) {
+            PlayerEngine.refreshSyncSlot();
+            PlayerEngine.refreshEpisodeTiles();
+          }
           if (state.search.open) SearchOverlay.renderResultsOnly();
         }
 
@@ -5508,32 +5520,37 @@
               const byRow = records.find((r) => r.row_number === d.rowNumber);
               if (byRow) return byRow;
             }
-            const tKey = normalizeTitle(d.title);
-            const srcUrl = d.catalogItem?.source_url || "";
-            return (
-              records.find((r) => {
-                const n = normalizeTitle(r.name);
-                return (tKey && n === tKey) || (srcUrl && r.catalogue_source_url === srcUrl);
-              }) || null
+            return SearchMatcher.findExactRecord(
+              {
+                title: d.title,
+                subtitle: d.catalogItem?.subtitle || null,
+                source_url: d.catalogItem?.source_url || null,
+                watch_url: d.catalogItem?.watch_url || null,
+              },
+              records
             );
           },
           buildMetaItem(rec) {
             const d = state.detail;
-            if (d.catalogItem) return d.catalogItem;
-            if (!rec) return null;
+            const cat = d.catalogItem;
+            if (!rec && !cat) return null;
             return {
-              title: rec.name,
-              poster_url: rec.resolved_poster_url || rec.catalogue_poster_url || d.episodesData?.poster_url || null,
-              synopsis: rec.catalogue_synopsis || "",
-              release_year: rec.catalogue_release_year || null,
-              source_url: rec.catalogue_source_url || null,
-              episode_count: rec.episodes_in_season || d.episodesData?.total_episodes || null,
-              genres: rec.genre ? rec.genre.split(",").map((g) => g.trim()).filter(Boolean) : [],
-              rating: rec.rating,
-              slug: d.slug || "",
+              title: rec?.name || cat?.title || d.title,
+              subtitle: cat?.subtitle || null,
+              poster_url: rec?.resolved_poster_url || rec?.catalogue_poster_url || cat?.poster_url || d.episodesData?.poster_url || null,
+              synopsis: rec?.catalogue_synopsis || cat?.synopsis || "",
+              release_year: rec?.catalogue_release_year ?? cat?.release_year ?? null,
+              source_url: rec?.catalogue_source_url || cat?.source_url || cat?.watch_url || null,
+              watch_url: cat?.watch_url || null,
+              episode_count: rec?.episodes_in_season || cat?.episode_count || d.episodesData?.total_episodes || null,
+              genres: rec?.genre
+                ? rec.genre.split(",").map((g) => g.trim()).filter(Boolean)
+                : (cat?.genres || []),
+              rating: rec?.rating ?? cat?.rating ?? null,
+              slug: d.slug || cat?.slug || "",
             };
           },
-          openFromRecord(rowNumber) {
+          openFromRecord(rowNumber, catalogItem = null) {
             const rec = state.bootstrap?.records.find((r) => r.row_number === rowNumber);
             if (!rec) return;
             const nextEp =
@@ -5549,8 +5566,8 @@
             Object.assign(state.detail, {
               open: true,
               rowNumber: rec.row_number,
-              catalogItem: null,
-              slug: "",
+              catalogItem: catalogItem || null,
+              slug: catalogItem?.slug || "",
               title: rec.name,
               mediaType: "anime",
               episodesLoading: false,
@@ -5580,7 +5597,7 @@
             if (!item) return;
             const existing = SearchMatcher.findExactRecord(item, state.bootstrap?.records || []);
             if (existing) {
-              this.openFromRecord(existing.row_number);
+              this.openFromRecord(existing.row_number, item);
               return;
             }
             try {
@@ -5779,6 +5796,43 @@
               if (state.detail.open) this.render();
             }
           },
+          async incrementCurrentOrAdd() {
+            const d = state.detail;
+            if (d.savingAction) return;
+            const rec = this.findActiveRecord();
+            if (rec) {
+              await incrementEpisode(rec.row_number);
+              return;
+            }
+            const meta = this.buildMetaItem(null);
+            if (!meta) return;
+            d.savingAction = "inc";
+            this.render();
+            try {
+              const knownTotal = Number(meta.episode_count || d.episodesData?.total_episodes || 0);
+              const epTotal = knownTotal > 0 ? knownTotal : 1;
+              const targetStatus = knownTotal === 1 ? "Completed" : "Ongoing";
+              const payload = {
+                ...buildQuickAddPayload({ ...meta, episode_count: epTotal }, targetStatus),
+                episode_watching_now: 1,
+                episodes_in_season: epTotal,
+                platform: "Anikoto",
+              };
+              const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' (Ep 1)...`);
+              const created = res.record || res;
+              if (created && created.row_number) {
+                d.rowNumber = created.row_number;
+                applyRecordLocally(created);
+              }
+              pushToast("success", `Added '${created.name}' (${created.status} • Ep 1/${created.episodes_in_season})`);
+              await loadBootstrap(true);
+            } catch (err) {
+              pushToast("error", err instanceof Error ? err.message : "Failed to save +1 Ep.");
+            } finally {
+              state.detail.savingAction = null;
+              if (state.detail.open) this.render();
+            }
+          },
           refreshEpisodeListOnly() {
             const listEl = document.getElementById("detail-ep-list");
             if (!listEl) return;
@@ -5845,12 +5899,12 @@
                 ? `▶ Resume Ep ${nextEp}`
                 : curEp > 0 && totalEp > 0 && curEp >= totalEp
                 ? `▶ Rewatch Ep 1`
-                : `▶ Watch Ep ${nextEp}`;
-            const canInc = Boolean(rec && !state.updatingRows[rec.row_number] && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season);
+                : `▶ Watch Now`;
+            const isSavingAny = Boolean(d.savingAction || (rec && state.updatingRows[rec.row_number]));
+            const canInc = Boolean(!isSavingAny && (!rec || !totalEp || curEp < totalEp));
             const needsEnrich = Boolean(
               rec && (!rec.catalogue_poster_url || !rec.catalogue_synopsis || rec.catalogue_release_year === null)
             );
-            const isSavingAny = Boolean(d.savingAction || (rec && state.updatingRows[rec.row_number]));
             const initials =
               String(title || "?")
                 .split(/\s+/)
@@ -5914,8 +5968,8 @@
                           }
                           <div class="detail-progress-box">
                             <div class="progress-row" style="margin-top:0;">
-                              <span>${rec ? `Progress: Ep ${curEp} / ${totalEp || "?"}` : `Episodes: ${totalEp || "?"}`}</span>
-                              <span>${rec ? `${pct}%` : (epData?.episodes?.some((e) => e.dub_available) ? "SUB • DUB" : "Ready")}</span>
+                              <span>Progress: Ep ${curEp} / ${totalEp || "?"}</span>
+                              <span>${pct}%</span>
                             </div>
                             <div class="progress-track">
                               <div class="progress-fill" style="width:${pct}%"></div>
@@ -5965,14 +6019,10 @@
                     >
                       ${d.savingAction === "watch-later" ? "Saving..." : rec?.status === "Plan to Watch" ? "✓ Plan to Watch" : "+ Watch Later"}
                     </button>
-                    ${
-                      rec
-                        ? `<button id="detail-inc-ep-btn" type="button" class="btn-action-pill btn-chip-cyan" ${canInc ? "" : "disabled"}>
-                            ${state.updatingRows[rec.row_number] ? "Saving..." : "+1 Ep"}
-                          </button>
-                          <button id="detail-edit-btn" type="button" class="btn-action-pill btn-ghost">Edit Details</button>`
-                        : `<button id="detail-edit-btn" type="button" class="btn-action-pill btn-ghost">Add &amp; Edit</button>`
-                    }
+                    <button id="detail-inc-ep-btn" type="button" class="btn-action-pill btn-chip-cyan" ${canInc ? "" : "disabled"}>
+                      ${d.savingAction === "inc" || (rec && state.updatingRows[rec.row_number]) ? "Saving..." : "+1 Ep"}
+                    </button>
+                    <button id="detail-edit-btn" type="button" class="btn-action-pill btn-ghost">Edit Details</button>
                     ${
                       rec && needsEnrich && !d.enriching && synopsis
                         ? `<button id="detail-enrich-btn" type="button" class="btn-action-pill btn-ghost">✨ Enrich</button>`
@@ -6009,11 +6059,14 @@
             modal.querySelector("#detail-complete-btn")?.addEventListener("click", () => void this.markCompleted());
             modal.querySelector("#detail-watch-later-btn")?.addEventListener("click", () => void this.markWatchLater());
             modal.querySelector("#detail-inc-ep-btn")?.addEventListener("click", () => {
-              if (rec) void incrementEpisode(rec.row_number);
+              void this.incrementCurrentOrAdd();
             });
             modal.querySelector("#detail-edit-btn")?.addEventListener("click", () => {
               if (rec) openAnimeModal(rec);
-              else if (cat) openAnimeModal(null, cat);
+              else {
+                const meta = this.buildMetaItem(null);
+                if (meta) openAnimeModal(null, meta);
+              }
             });
 
             EpisodeListView.bind(modal, {
@@ -6672,16 +6725,23 @@
             if (srv.requires_proxy && !isProxyConfigured() && srv.embed_url) return false;
             return true;
           },
-          findSheetRecord() {
+          findSheetRecord(overrideMeta = null) {
             const records = state.bootstrap?.records || [];
-            const targetTitle = state.player.data?.title || state.player.title;
-            const tKey = normalizeTitle(targetTitle);
-            const origKey = normalizeTitle(state.player.title);
-            const srcUrl = state.player.metaItem?.source_url || "";
-            return records.find((r) => {
-              const n = normalizeTitle(r.name);
-              return n === tKey || n === origKey || (srcUrl && r.catalogue_source_url === srcUrl);
-            });
+            const meta = overrideMeta || state.player.metaItem || {};
+            const targetTitle = meta.title || state.player.data?.title || state.player.title;
+            const exact = SearchMatcher.findExactRecord(
+              {
+                title: targetTitle,
+                subtitle: meta.subtitle || null,
+                source_url: meta.source_url || state.player.data?.source_page_url || null,
+                watch_url: meta.watch_url || null,
+              },
+              records
+            );
+            if (exact) return exact;
+            const origKey = SearchMatcher.normalizeKey(state.player.title);
+            if (!origKey) return null;
+            return records.find((r) => SearchMatcher.normalizeKey(r.name) === origKey) || null;
           },
         };
 
@@ -8023,6 +8083,7 @@
 
         const PlayerEngine = {
           _loadSeq: 0,
+          _sheetSyncQueue: Promise.resolve(),
           cleanupMedia() {
             PlayerOverlayTimer.cleanup();
             PlayerControls.cleanup();
@@ -8105,6 +8166,28 @@
             state.player.epFilterQuery = "";
             this.render();
 
+            const epSnapshot = {
+              title: state.player.title,
+              metaItem: state.player.metaItem ? { ...state.player.metaItem } : null,
+              resolvedData: state.player.data ? { ...state.player.data } : null,
+            };
+            const existingBeforeResolve = PlayerState.findSheetRecord(epSnapshot.metaItem);
+            const knownTotalBeforeResolve = Number(
+              existingBeforeResolve?.episodes_in_season ||
+                epSnapshot.metaItem?.episode_count ||
+                state.detail?.episodesData?.total_episodes ||
+                epSnapshot.resolvedData?.total_episodes ||
+                0
+            );
+            let persistedOnStart = false;
+            if (!preserveTime && knownTotalBeforeResolve > 0) {
+              persistedOnStart = true;
+              void this.persistEpisodeProgress(state.player.episode, {
+                autoPlay: true,
+                snapshot: epSnapshot,
+              });
+            }
+
             try {
               const resolved = await gasCall(
                 "watchResolveEpisode",
@@ -8125,7 +8208,23 @@
               state.player.loading = false;
               this.render();
               this.mountMedia();
+              if (!preserveTime && !persistedOnStart) {
+                void this.persistEpisodeProgress(state.player.episode, {
+                  autoPlay: true,
+                  snapshot: {
+                    title: resolved.title || epSnapshot.title,
+                    metaItem: epSnapshot.metaItem,
+                    resolvedData: resolved,
+                  },
+                });
+              }
             } catch (err) {
+              if (!preserveTime && !persistedOnStart) {
+                void this.persistEpisodeProgress(state.player.episode, {
+                  autoPlay: true,
+                  snapshot: epSnapshot,
+                });
+              }
               if (!state.player.open || seq !== this._loadSeq) return;
               state.player.loading = false;
               state.player.error = err instanceof Error ? err.message : "Failed to load episode streams.";
@@ -8190,95 +8289,194 @@
               });
             }
           },
-          async syncEpisodeToSheet({ autoTriggered = false } = {}) {
-            const rec = PlayerState.findSheetRecord();
-            const ep = state.player.episode;
-            if (!rec) {
-              await this.addAnimeToSheet();
-              return;
-            }
-            if (autoTriggered && ep <= rec.episode_watching_now) return;
-            if (state.player.savingToSheet) return;
-            state.player.savingToSheet = true;
-            this.refreshSyncSlot();
-            try {
-              const patchBody = { rowNumber: rec.row_number, expectedName: rec.name };
-              if (rec.episodes_in_season > 0 && ep <= rec.episodes_in_season && ep > rec.episode_watching_now) {
-                patchBody.episode_watching_now = ep;
-              } else if (rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season) {
-                patchBody.episode_delta = 1;
-              } else if (rec.episodes_in_season === 0) {
-                patchBody.status = "Ongoing";
-                patchBody.episodes_in_season = state.player.data?.total_episodes || ep;
-                patchBody.episode_watching_now = ep;
-              } else {
-                pushToast("success", `${rec.name} is already at Ep ${rec.episode_watching_now} / ${rec.episodes_in_season}`);
-                state.player.savingToSheet = false;
-                this.refreshSyncSlot();
-                return;
-              }
+          persistEpisodeProgress(
+            episode,
+            { autoPlay = false, forceComplete = false, allowManualIncrement = false, autoTriggered = false, refreshBoot = false, snapshot = null } = {}
+          ) {
+            const snap = snapshot || {
+              title: state.player.title,
+              metaItem: state.player.metaItem ? { ...state.player.metaItem } : null,
+              resolvedData: state.player.data ? { ...state.player.data } : null,
+            };
+            const targetEp = Math.max(1, Number(episode) || 1);
 
-              if (rec.episodes_in_season > 0 && (patchBody.episode_watching_now || rec.episode_watching_now + 1) >= rec.episodes_in_season) {
-                patchBody.status = "Completed";
-              } else if (rec.status === "Plan to Watch") {
-                patchBody.status = "Ongoing";
-              }
+            const run = async () => {
+              const meta = snap.metaItem || {};
+              const resolved = snap.resolvedData || {};
+              const records = state.bootstrap?.records || [];
+              const rec =
+                SearchMatcher.findExactRecord(
+                  {
+                    title: meta.title || resolved.title || snap.title,
+                    subtitle: meta.subtitle || null,
+                    source_url: meta.source_url || resolved.source_page_url || null,
+                    watch_url: meta.watch_url || null,
+                  },
+                  records
+                ) ||
+                records.find((r) => SearchMatcher.normalizeKey(r.name) === SearchMatcher.normalizeKey(snap.title)) ||
+                null;
 
-              const res = await gasCall("omniverseUpdateAnime", [patchBody], `Syncing ${rec.name} Ep ${ep} to Sheet...`);
-              const updated = res.record || res;
-              if (updated && updated.row_number) applyRecordLocally(updated);
-              pushToast(
-                "success",
-                `${autoTriggered ? "Auto-tracked: " : "Synced "}'${updated.name}' Ep ${updated.episode_watching_now} / ${updated.episodes_in_season}`
+              const detailTotal =
+                state.detail?.open && SearchMatcher.normalizeKey(state.detail.title) === SearchMatcher.normalizeKey(snap.title)
+                  ? Number(state.detail.episodesData?.total_episodes || 0)
+                  : 0;
+              const rawKnownTotal = Number(
+                (rec && rec.episodes_in_season > 0 ? rec.episodes_in_season : 0) ||
+                  resolved.total_episodes ||
+                  meta.episode_count ||
+                  detailTotal ||
+                  0
               );
-              await loadBootstrap(true);
-            } catch (err) {
-              pushToast("error", err instanceof Error ? err.message : "Failed to sync episode to Sheet.");
-            } finally {
-              state.player.savingToSheet = false;
+              const nextTotal =
+                rec && rec.episodes_in_season > 0
+                  ? Math.max(rec.episodes_in_season, targetEp <= Number(resolved.total_episodes || 0) ? Number(resolved.total_episodes || 0) : 0)
+                  : rawKnownTotal > 0
+                  ? rawKnownTotal
+                  : Math.max(1, targetEp);
+              const clampedEp = Math.max(0, Math.min(nextTotal, targetEp));
+
+              state.player.savingToSheet = true;
               if (state.player.open) this.refreshSyncSlot();
-            }
+              try {
+                if (rec) {
+                  // Never regress watched progress backward
+                  if (clampedEp < rec.episode_watching_now) {
+                    if (allowManualIncrement && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season) {
+                      const incNext = rec.episode_watching_now + 1;
+                      const patchInc = {
+                        rowNumber: rec.row_number,
+                        expectedName: rec.name,
+                        episode_delta: 1,
+                        status: forceComplete && incNext >= rec.episodes_in_season ? "Completed" : rec.status === "Completed" ? "Completed" : "Ongoing",
+                      };
+                      const resInc = await gasCall("omniverseUpdateAnime", [patchInc], `Syncing ${rec.name} Ep ${incNext} to Sheet...`);
+                      const updatedInc = resInc.record || resInc;
+                      if (updatedInc && updatedInc.row_number) applyRecordLocally(updatedInc);
+                      pushToast("success", `Synced '${updatedInc.name}' Ep ${updatedInc.episode_watching_now} / ${updatedInc.episodes_in_season}`);
+                      if (refreshBoot) await loadBootstrap(true);
+                      return updatedInc;
+                    }
+                    if (allowManualIncrement) {
+                      pushToast("success", `${rec.name} is already at Ep ${rec.episode_watching_now} / ${rec.episodes_in_season}`);
+                    }
+                    return rec;
+                  }
+
+                  const patchBody = { rowNumber: rec.row_number, expectedName: rec.name };
+                  let changed = false;
+
+                  if (clampedEp > rec.episode_watching_now) {
+                    patchBody.episode_watching_now = clampedEp;
+                    changed = true;
+                  } else if (allowManualIncrement && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season) {
+                    patchBody.episode_watching_now = rec.episode_watching_now + 1;
+                    changed = true;
+                  }
+
+                  if (nextTotal > 0 && nextTotal !== rec.episodes_in_season) {
+                    patchBody.episodes_in_season = nextTotal;
+                    changed = true;
+                  }
+
+                  const finalEp = patchBody.episode_watching_now !== undefined ? patchBody.episode_watching_now : rec.episode_watching_now;
+                  const finalTotal = patchBody.episodes_in_season !== undefined ? patchBody.episodes_in_season : nextTotal;
+                  const shouldComplete = Boolean(forceComplete && rawKnownTotal > 0 && finalEp >= finalTotal);
+                  const targetStatus =
+                    rec.status === "Completed"
+                      ? "Completed"
+                      : shouldComplete
+                      ? "Completed"
+                      : "Ongoing";
+
+                  if (targetStatus !== rec.status) {
+                    patchBody.status = targetStatus;
+                    changed = true;
+                  }
+
+                  if (!changed) {
+                    if (allowManualIncrement) {
+                      pushToast("success", `${rec.name} is already at Ep ${rec.episode_watching_now} / ${rec.episodes_in_season}`);
+                    }
+                    return rec;
+                  }
+
+                  const res = await gasCall(
+                    "omniverseUpdateAnime",
+                    [patchBody],
+                    `Syncing ${rec.name} Ep ${finalEp} to Sheet...`
+                  );
+                  const updated = res.record || res;
+                  if (updated && updated.row_number) applyRecordLocally(updated);
+                  if (!autoPlay || autoTriggered) {
+                    pushToast(
+                      "success",
+                      `${autoTriggered ? "Auto-tracked: " : "Synced "}'${updated.name}' Ep ${updated.episode_watching_now} / ${updated.episodes_in_season}`
+                    );
+                  }
+                  if (refreshBoot) await loadBootstrap(true);
+                  return updated;
+                }
+
+                // Anime not yet in Sheet -> addAnime into Rows 59-77 or 9-58
+                const payload = {
+                  name: String(resolved.title || meta.title || snap.title).trim(),
+                  status: forceComplete && rawKnownTotal > 0 && clampedEp >= nextTotal ? "Completed" : "Ongoing",
+                  episode_watching_now: clampedEp,
+                  episodes_in_season: nextTotal,
+                  genre: (meta.genres || []).slice(0, 3).join(", "),
+                  platform: "Anikoto",
+                  rating: meta.rating ?? null,
+                  notes: "",
+                  franchise: "",
+                  catalogue_poster_url: resolved.poster_url || meta.poster_url || null,
+                  catalogue_synopsis: String(meta.synopsis || "").trim(),
+                  catalogue_release_year: meta.release_year || null,
+                  catalogue_source_url: meta.source_url || meta.watch_url || resolved.source_page_url || null,
+                };
+                const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' to Google Sheet...`);
+                const created = res.record || res;
+                if (created && created.row_number) {
+                  if (state.detail.open && SearchMatcher.normalizeKey(created.name) === SearchMatcher.normalizeKey(state.detail.title)) {
+                    state.detail.rowNumber = created.row_number;
+                  }
+                  applyRecordLocally(created);
+                }
+                pushToast("success", `Added '${created.name}' (Row ${created.row_number}, Ep ${created.episode_watching_now})`);
+                if (refreshBoot) await loadBootstrap(true);
+                return created;
+              } catch (err) {
+                pushToast("error", err instanceof Error ? err.message : "Failed to save episode progress to Sheet.");
+                return null;
+              } finally {
+                state.player.savingToSheet = false;
+                if (state.player.open) {
+                  this.refreshSyncSlot();
+                  this.refreshEpisodeTiles();
+                }
+              }
+            };
+
+            const next = this._sheetSyncQueue.then(run, run);
+            this._sheetSyncQueue = next.catch(() => null);
+            return next;
+          },
+          async syncEpisodeToSheet({ autoTriggered = false } = {}) {
+            return this.persistEpisodeProgress(state.player.episode, {
+              autoPlay: false,
+              forceComplete: true,
+              allowManualIncrement: !autoTriggered,
+              autoTriggered,
+              refreshBoot: true,
+            });
           },
           async addAnimeToSheet() {
-            if (state.player.savingToSheet) return;
-            state.player.savingToSheet = true;
-            this.refreshSyncSlot();
-            try {
-              const meta = state.player.metaItem || {};
-              const resolved = state.player.data || {};
-              const totalEps = resolved.total_episodes || meta.episode_count || state.player.episode || 1;
-              const epNow = Math.min(state.player.episode, totalEps);
-              const payload = {
-                name: String(resolved.title || meta.title || state.player.title).trim(),
-                status: epNow >= totalEps && totalEps > 0 ? "Completed" : "Ongoing",
-                episode_watching_now: epNow,
-                episodes_in_season: totalEps,
-                genre: (meta.genres || []).slice(0, 3).join(", "),
-                platform: "Anikoto",
-                rating: meta.rating ?? null,
-                notes: "",
-                franchise: "",
-                catalogue_poster_url: resolved.poster_url || meta.poster_url || null,
-                catalogue_synopsis: String(meta.synopsis || "").trim(),
-                catalogue_release_year: meta.release_year || null,
-                catalogue_source_url: meta.source_url || resolved.source_page_url || null,
-              };
-              const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' to Google Sheet...`);
-              const created = res.record || res;
-              if (created && created.row_number) {
-                if (state.detail.open && normalizeTitle(created.name) === normalizeTitle(state.detail.title)) {
-                  state.detail.rowNumber = created.row_number;
-                }
-                applyRecordLocally(created);
-              }
-              pushToast("success", `Added '${created.name}' (Row ${created.row_number}, Ep ${created.episode_watching_now})`);
-              await loadBootstrap(true);
-            } catch (err) {
-              pushToast("error", err instanceof Error ? err.message : "Failed to add anime to Sheet.");
-            } finally {
-              state.player.savingToSheet = false;
-              if (state.player.open) this.refreshSyncSlot();
-            }
+            return this.persistEpisodeProgress(state.player.episode, {
+              autoPlay: false,
+              forceComplete: false,
+              allowManualIncrement: false,
+              refreshBoot: true,
+            });
           },
           renderEpisodeTilesHtml(episodes, curEp, rec) {
             const p = state.player;
