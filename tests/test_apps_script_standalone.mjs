@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
 import path from 'node:path';
+import { spawn } from 'node:child_process';
 import vm from 'node:vm';
 
 const ROOT = path.resolve(import.meta.dirname, '..');
@@ -2354,6 +2357,225 @@ test('Index.html initializes when readyState !== loading, binds all chrome butto
 
   brandHomeEl.dispatch('click');
   assert.equal(ex.state.tab, 'dashboard');
+});
+
+test('Real Chrome browser E2E: initial render, all top/bottom buttons, DetailModal, and global error banner work with 0 page errors', async (t) => {
+  const chromeBin = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => fs.existsSync(p));
+  if (!chromeBin) {
+    t.skip('No headless Chrome/Chromium binary available');
+    return;
+  }
+
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omniverse-chrome-'));
+
+  const chrome = spawn(
+    chromeBin,
+    ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank'],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  let ws;
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 10000);
+      const onData = (buf) => {
+        const m = buf.toString().match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      };
+      chrome.stderr.on('data', onData);
+      chrome.stdout.on('data', onData);
+    });
+
+    const targets = await (await fetch(wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*/, '/json/list'))).json();
+    ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+    await new Promise((r) => ws.addEventListener('open', r));
+
+    let idSeq = 0;
+    const pending = new Map();
+    const exceptions = [];
+    const consoleErrors = [];
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        exceptions.push(msg.params);
+      } else if (msg.method === 'Runtime.consoleAPICalled' && msg.params.type === 'error') {
+        consoleErrors.push(msg.params);
+      }
+    });
+    const send = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = ++idSeq;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        window.__pageErrors = [];
+        window.__bootCalls = 0;
+        window.addEventListener('error', (e) => window.__pageErrors.push(e.message + ' (line ' + e.lineno + ')'));
+        window.addEventListener('unhandledrejection', (e) => window.__pageErrors.push(String(e.reason)));
+        window.google = {
+          script: {
+            run: (() => {
+              const makeRunner = (okCb = () => {}, failCb = () => {}) => ({
+                withSuccessHandler(fn) { return makeRunner(fn, failCb); },
+                withFailureHandler(fn) { return makeRunner(okCb, fn); },
+                getOmniverseWebAppBootstrap() {
+                  window.__bootCalls += 1;
+                  setTimeout(() => okCb({
+                    ok: true,
+                    records: [
+                      { row_number: 9, name: 'Naruto: Shippuden', status: 'Ongoing', episode_watching_now: 79, episodes_in_season: 500, progress_percent: 15.8, genre: 'Action', platform: 'Anikoto', rating: 8.7, notes: '', franchise: 'Naruto', resolved_poster_url: '', catalogue_poster_url: '', catalogue_synopsis: 'Ninja journey.', catalogue_release_year: 2007, catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-g83' },
+                      { row_number: 10, name: 'Jujutsu Kaisen', status: 'Completed', episode_watching_now: 24, episodes_in_season: 24, progress_percent: 100, genre: 'Action', platform: 'Crunchyroll', rating: 8.9, notes: '', franchise: '', resolved_poster_url: '', catalogue_poster_url: '', catalogue_synopsis: 'Curses.', catalogue_release_year: 2020, catalogue_source_url: 'https://anikoto.cz/watch/jjk' }
+                    ],
+                    kpis: { total_seasons: 2, completed_anime: 1, episodes_watched: 103, hours_watched: 41.2, active_series: 1, average_rating: 8.8 },
+                    capacity: { used_slots: 2, total_slots: 69, primary_used: 2, primary_remaining: 48, reserved_used: 0, reserved_remaining: 19 }
+                  }), 5);
+                },
+                getWatchProxyConfig() {
+                  setTimeout(() => okCb({ configured: false, proxyUrl: '', proxyToken: '', hasToken: false }), 5);
+                },
+                omniverseDiagnostics() {
+                  setTimeout(() => okCb({ status: 'ok', sheet: { connected: true, spreadsheet_id: 'sheet-1', tab_name: 'Anime Watchlist', latency_ms: 12 }, watch_proxy: { configured: false }, formulas: { b9_valid: true, b9_regex_rules_count: 1, fg_healthy: true, rows_missing_fg: [] }, kpis: { valid: true, missing_or_invalid: [] } }), 5);
+                },
+                omniverseEnrichAnime(payload) {
+                  setTimeout(() => okCb({ ok: true, enriched_fields: [] }), 5);
+                },
+                watchSearchAnime(q) {
+                  setTimeout(() => okCb({ ok: true, query: q, results: [{ external_id: 'anikoto:dandadan', title: 'Dandadan', slug: 'dandadan', watch_url: 'https://anikoto.cz/watch/dandadan', source_url: 'https://anikoto.cz/watch/dandadan', episode_count: 12, sub_available: true, dub_available: true, watch_available: true, genres: ['Action'] }] }), 5);
+                },
+                watchGetEpisodes(slug, title) {
+                  setTimeout(() => okCb({ ok: true, slug: slug || 'naruto-shippuden-g83', title, total_episodes: 500, episodes: [{ episode_number: 79, sub_available: true, dub_available: true }, { episode_number: 80, sub_available: true, dub_available: true }] }), 5);
+                }
+              });
+              return makeRunner();
+            })()
+          }
+        };
+      `,
+    });
+
+    await send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const evalRes = await send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const out = {};
+        // 1. Initial Home load
+        out.pillText = document.getElementById('pill-continue-watching')?.textContent;
+        out.homeHasNaruto = document.getElementById('main-content')?.innerHTML.includes('Naruto: Shippuden');
+        out.noBootErrBanner = !document.getElementById('omniverse-boot-error-banner');
+
+        // 2. Click Search icon -> SearchOverlay opens at top
+        document.getElementById('header-search-btn')?.click();
+        out.searchOpened = !document.getElementById('search-overlay')?.classList.contains('hidden');
+        document.getElementById('search-overlay-back')?.click();
+        await wait(50);
+        out.searchClosed = document.getElementById('search-overlay')?.classList.contains('hidden');
+
+        // 3. Click Continue Watching pill -> ongoing anime cards render
+        document.getElementById('pill-continue-watching')?.click();
+        out.continueView = document.getElementById('main-content')?.innerHTML.includes('Continue Watching (1)');
+
+        // 4. Click anime card -> Anime Detail Popup opens with episodes & buttons
+        document.querySelector('[data-detail-row="9"]')?.click();
+        await wait(60);
+        const modal = document.getElementById('anime-detail-modal');
+        out.detailOpened = !modal?.classList.contains('hidden');
+        out.detailHasResume = modal?.innerHTML.includes('▶ Resume Ep 79');
+        out.detailHasEps = modal?.innerHTML.includes('detail-ep-list');
+        document.getElementById('detail-close-btn')?.click();
+        await wait(50);
+
+        // 5. Click LO home button -> returns to Home; click bottom nav tabs + fab + proxy + refresh
+        document.getElementById('brand-home-btn')?.click();
+        out.homeReturned = document.getElementById('main-content')?.innerHTML.includes('Up Next');
+
+        document.querySelector('[data-tab-btn="watchlist"]')?.click();
+        out.tabWatchlist = document.getElementById('main-content')?.innerHTML.includes('Jujutsu Kaisen');
+
+        document.querySelector('[data-tab-btn="discover"]')?.click();
+        out.tabDiscover = Boolean(document.getElementById('discover-form'));
+
+        document.querySelector('[data-tab-btn="health"]')?.click();
+        await wait(40);
+        out.tabHealth = document.getElementById('main-content')?.innerHTML.includes('System Diagnostics');
+
+        document.querySelector('[data-tab-btn="dashboard"]')?.click();
+        out.tabDashboard = document.getElementById('main-content')?.innerHTML.includes('Up Next');
+
+        document.getElementById('fab-add-btn')?.click();
+        out.addModalOpened = !document.getElementById('anime-modal')?.classList.contains('hidden');
+        document.getElementById('anime-modal-close')?.click();
+
+        document.getElementById('proxy-settings-btn')?.click();
+        await wait(20);
+        out.proxyOpened = !document.getElementById('proxy-modal')?.classList.contains('hidden');
+        document.getElementById('proxy-modal-close')?.click();
+
+        const bootsBefore = window.__bootCalls;
+        document.getElementById('refresh-btn')?.click();
+        await wait(40);
+        out.refreshTriggered = window.__bootCalls > bootsBefore;
+
+        // 6. Capture zero pageErrors from real interactions, then verify global error banner on simulated error
+        out.pageErrors = [...window.__pageErrors];
+        window.dispatchEvent(new ErrorEvent('error', { message: 'Simulated boom', lineno: 42 }));
+        out.errorBannerText = document.getElementById('omniverse-boot-error-banner')?.textContent || '';
+        return out;
+      })()`,
+    });
+
+    const v = evalRes.result.value;
+    assert.deepEqual(exceptions, []);
+    assert.deepEqual(consoleErrors, []);
+    assert.deepEqual(v.pageErrors, []);
+    assert.equal(v.pillText, 'Continue Watching (1)');
+    assert.equal(v.homeHasNaruto, true);
+    assert.equal(v.noBootErrBanner, true);
+    assert.equal(v.searchOpened, true);
+    assert.equal(v.searchClosed, true);
+    assert.equal(v.continueView, true);
+    assert.equal(v.detailOpened, true);
+    assert.equal(v.detailHasResume, true);
+    assert.equal(v.detailHasEps, true);
+    assert.equal(v.homeReturned, true);
+    assert.equal(v.tabWatchlist, true);
+    assert.equal(v.tabDiscover, true);
+    assert.equal(v.tabHealth, true);
+    assert.equal(v.tabDashboard, true);
+    assert.equal(v.addModalOpened, true);
+    assert.equal(v.proxyOpened, true);
+    assert.equal(v.refreshTriggered, true);
+    assert.ok(v.errorBannerText.includes('Simulated boom'));
+    assert.ok(v.errorBannerText.includes('line 42'));
+  } finally {
+    try { ws?.close(); } catch {}
+    try { chrome.kill(); } catch {}
+    try { server.close(); } catch {}
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  }
 });
 
 

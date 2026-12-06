@@ -3243,7 +3243,7 @@
     </style>
   </head>
   <body>
-    <div class="app-shell">
+    <div id="app" class="app-shell">
       <div id="sync-banner" class="sync-banner hidden" role="status" aria-live="polite">
         <span class="sync-spinner"></span>
         <span id="sync-banner-text">Syncing with Google Sheet...</span>
@@ -3483,6 +3483,44 @@
     <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
     <script>
       (() => {
+        function showGlobalErrorBanner(message, sourceLine = "") {
+          try {
+            const host = document.getElementById("app") || document.body;
+            if (!host) return;
+            let banner = document.getElementById("omniverse-boot-error-banner");
+            if (!banner) {
+              banner = document.createElement("div");
+              banner.id = "omniverse-boot-error-banner";
+              banner.className = "alert-error";
+              banner.style.cssText = "margin:10px 14px;position:relative;z-index:9500;";
+              const main = document.getElementById("main-content");
+              if (main && main.parentNode === host) {
+                host.insertBefore(banner, main);
+              } else if (typeof host.prepend === "function") {
+                host.prepend(banner);
+              } else if (typeof host.appendChild === "function") {
+                host.appendChild(banner);
+              }
+            }
+            const safeMsg = String(message || "Unexpected runtime error")
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;");
+            const lineInfo = sourceLine ? ` (${String(sourceLine).replace(/</g, "&lt;")})` : "";
+            banner.innerHTML = `<strong>App Error${lineInfo}:</strong> ${safeMsg}`;
+          } catch {}
+        }
+        if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+          window.addEventListener("error", (ev) => {
+            const lineInfo = ev?.lineno ? `line ${ev.lineno}` : "";
+            showGlobalErrorBanner(ev?.message || ev?.error?.message || "Uncaught script error", lineInfo);
+          });
+          window.addEventListener("unhandledrejection", (ev) => {
+            const msg = ev?.reason instanceof Error ? ev.reason.message : String(ev?.reason || "Unhandled promise rejection");
+            showGlobalErrorBanner(msg, "async");
+          });
+        }
+
         const STATUSES = ["Ongoing", "Completed", "Plan to Watch", "On Hold", "Dropped"];
         const ANIME_TAB = "Anime Watchlist";
 
@@ -4255,70 +4293,85 @@
           const errEl = document.getElementById("anime-modal-error");
           const delBtn = document.getElementById("form-delete-btn");
           const lookupBox = document.getElementById("modal-kitsu-lookup");
-          errEl.classList.add("hidden");
-          document.getElementById("modal-kitsu-results").innerHTML = "";
-          document.getElementById("modal-kitsu-query").value = "";
+          const setVal = (id, val) => {
+            const el = document.getElementById(id);
+            if (el) el.value = val;
+          };
+          const setText = (id, val) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = val;
+          };
+          if (errEl) errEl.classList.add("hidden");
+          const kitsuResEl = document.getElementById("modal-kitsu-results");
+          if (kitsuResEl) kitsuResEl.innerHTML = "";
+          setVal("modal-kitsu-query", "");
 
           if (record) {
-            document.getElementById("anime-modal-title").textContent = `Edit Row ${record.row_number}`;
-            document.getElementById("anime-modal-subtitle").textContent = "Optimistic row lock • Protected B/F/G formulas";
-            document.getElementById("form-row-number").value = String(record.row_number);
-            document.getElementById("form-expected-name").value = record.name;
-            document.getElementById("form-name").value = record.name;
-            document.getElementById("form-status").value = record.status;
-            document.getElementById("form-ep-now").value = String(record.episode_watching_now);
-            document.getElementById("form-ep-total").value = String(record.episodes_in_season);
-            document.getElementById("form-genre").value = record.genre || "";
-            document.getElementById("form-platform").value = record.platform || "";
-            document.getElementById("form-rating").value = record.rating !== null ? String(record.rating) : "";
-            document.getElementById("form-franchise").value = record.franchise || "";
-            document.getElementById("form-notes").value = record.notes || "";
-            document.getElementById("form-cat-poster").value = record.catalogue_poster_url || "";
-            document.getElementById("form-cat-year").value = record.catalogue_release_year || "";
-            document.getElementById("form-cat-source").value = record.catalogue_source_url || "";
-            document.getElementById("form-cat-synopsis").value = record.catalogue_synopsis || "";
-            delBtn.classList.remove("hidden");
-            lookupBox.classList.add("hidden");
+            setText("anime-modal-title", `Edit Row ${record.row_number}`);
+            setText("anime-modal-subtitle", "Optimistic row lock • Protected B/F/G formulas");
+            setVal("form-row-number", String(record.row_number));
+            setVal("form-expected-name", record.name || "");
+            setVal("form-name", record.name || "");
+            setVal("form-status", record.status || "Ongoing");
+            setVal("form-ep-now", String(record.episode_watching_now ?? 0));
+            setVal("form-ep-total", String(record.episodes_in_season ?? 0));
+            setVal("form-genre", record.genre || "");
+            setVal("form-platform", record.platform || "");
+            setVal("form-rating", record.rating !== null && record.rating !== undefined ? String(record.rating) : "");
+            setVal("form-franchise", record.franchise || "");
+            setVal("form-notes", record.notes || "");
+            setVal("form-cat-poster", record.catalogue_poster_url || "");
+            setVal("form-cat-year", record.catalogue_release_year || "");
+            setVal("form-cat-source", record.catalogue_source_url || "");
+            setVal("form-cat-synopsis", record.catalogue_synopsis || "");
+            if (delBtn) delBtn.classList.remove("hidden");
+            if (lookupBox) lookupBox.classList.add("hidden");
           } else {
-            document.getElementById("anime-modal-title").textContent = "Add Anime to Watchlist";
-            document.getElementById("anime-modal-subtitle").textContent = "Prioritizes reserved rows 59–77 • Formula-safe";
-            document.getElementById("form-row-number").value = "";
-            document.getElementById("form-expected-name").value = "";
-            document.getElementById("form-name").value = prefill ? prefill.title : "";
-            document.getElementById("form-status").value = prefill ? "Plan to Watch" : "Ongoing";
-            document.getElementById("form-ep-now").value = "0";
-            document.getElementById("form-ep-total").value = prefill ? String(prefill.episode_count ?? 0) : "12";
-            document.getElementById("form-genre").value = prefill ? (prefill.genres || []).slice(0, 3).join(", ") : "";
-            document.getElementById("form-platform").value = "";
-            document.getElementById("form-rating").value = "";
-            document.getElementById("form-franchise").value = "";
-            document.getElementById("form-notes").value = "";
-            document.getElementById("form-cat-poster").value = prefill?.poster_url || "";
-            document.getElementById("form-cat-year").value = prefill?.release_year || "";
-            document.getElementById("form-cat-source").value = prefill?.source_url || "";
-            document.getElementById("form-cat-synopsis").value = prefill?.synopsis || "";
-            delBtn.classList.add("hidden");
-            lookupBox.classList.remove("hidden");
+            setText("anime-modal-title", "Add Anime to Watchlist");
+            setText("anime-modal-subtitle", "Prioritizes reserved rows 59–77 • Formula-safe");
+            setVal("form-row-number", "");
+            setVal("form-expected-name", "");
+            setVal("form-name", prefill ? prefill.title : "");
+            setVal("form-status", prefill ? "Plan to Watch" : "Ongoing");
+            setVal("form-ep-now", "0");
+            setVal("form-ep-total", prefill ? String(prefill.episode_count ?? 0) : "12");
+            setVal("form-genre", prefill ? (prefill.genres || []).slice(0, 3).join(", ") : "");
+            setVal("form-platform", "");
+            setVal("form-rating", "");
+            setVal("form-franchise", "");
+            setVal("form-notes", "");
+            setVal("form-cat-poster", prefill?.poster_url || "");
+            setVal("form-cat-year", prefill?.release_year || "");
+            setVal("form-cat-source", prefill?.source_url || "");
+            setVal("form-cat-synopsis", prefill?.synopsis || "");
+            if (delBtn) delBtn.classList.add("hidden");
+            if (lookupBox) lookupBox.classList.remove("hidden");
           }
-          modal.classList.remove("hidden");
+          if (modal) modal.classList.remove("hidden");
           updateHeaderAndNavChrome();
         }
 
         function closeAnimeModal() {
           state.formOpen = false;
           state.editingRecord = null;
-          document.getElementById("anime-modal").classList.add("hidden");
+          const modal = document.getElementById("anime-modal");
+          if (modal) modal.classList.add("hidden");
           updateHeaderAndNavChrome();
         }
 
         async function openProxyModal() {
           state.proxyModalOpen = true;
           const feedback = document.getElementById("proxy-test-feedback");
-          feedback.className = "hidden";
-          feedback.textContent = "";
-          document.getElementById("proxy-url-input").value = state.proxyConfig.proxyUrl || "";
-          document.getElementById("proxy-token-input").value = state.proxyConfig.proxyToken || "";
-          document.getElementById("proxy-modal").classList.remove("hidden");
+          if (feedback) {
+            feedback.className = "hidden";
+            feedback.textContent = "";
+          }
+          const urlInp = document.getElementById("proxy-url-input");
+          const tokInp = document.getElementById("proxy-token-input");
+          if (urlInp) urlInp.value = state.proxyConfig.proxyUrl || "";
+          if (tokInp) tokInp.value = state.proxyConfig.proxyToken || "";
+          const proxyModal = document.getElementById("proxy-modal");
+          if (proxyModal) proxyModal.classList.remove("hidden");
           updateHeaderAndNavChrome();
           if (!state.proxyConfigLoaded) {
             try {
@@ -4327,8 +4380,8 @@
                 state.proxyConfig = cfg;
                 state.proxyConfigLoaded = true;
                 if (state.proxyModalOpen) {
-                  document.getElementById("proxy-url-input").value = state.proxyConfig.proxyUrl || "";
-                  document.getElementById("proxy-token-input").value = state.proxyConfig.proxyToken || "";
+                  if (urlInp) urlInp.value = state.proxyConfig.proxyUrl || "";
+                  if (tokInp) tokInp.value = state.proxyConfig.proxyToken || "";
                 }
               }
             } catch {}
@@ -4337,16 +4390,18 @@
 
         function closeProxyModal() {
           state.proxyModalOpen = false;
-          document.getElementById("proxy-modal").classList.add("hidden");
+          const proxyModal = document.getElementById("proxy-modal");
+          if (proxyModal) proxyModal.classList.add("hidden");
           updateHeaderAndNavChrome();
         }
 
         async function testProxyConnection() {
           const feedback = document.getElementById("proxy-test-feedback");
-          const rawUrl = document.getElementById("proxy-url-input").value.trim().replace(/\/+$/, "");
-          const token = document.getElementById("proxy-token-input").value.trim();
-
-          feedback.className = "alert-error";
+          const urlInp = document.getElementById("proxy-url-input");
+          const tokInp = document.getElementById("proxy-token-input");
+          const rawUrl = (urlInp?.value || "").trim().replace(/\/+$/, "");
+          const token = (tokInp?.value || "").trim();
+          if (!feedback) return;
           if (!/^https:\/\/[^/?#]+/i.test(rawUrl)) {
             feedback.textContent = "Enter a valid HTTPS Cloudflare Worker URL first.";
             return;
@@ -5391,7 +5446,11 @@
                 }
               };
             });
-            document.getElementById("header-search-btn")?.addEventListener("click", () => SearchOverlay.open());
+            const searchBtn = document.getElementById("header-search-btn");
+            if (searchBtn && !searchBtn._omniverseBound) {
+              searchBtn._omniverseBound = true;
+              searchBtn.addEventListener("click", () => SearchOverlay.open());
+            }
           },
         };
 
@@ -6517,11 +6576,6 @@
           } catch (err) {
             console.error("HeaderNav bind failed:", err);
           }
-          try {
-            DetailModal.bindGlobal();
-          } catch (err) {
-            console.error("DetailModal bind failed:", err);
-          }
 
           document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
             btn.onclick = () => {
@@ -6534,7 +6588,11 @@
             };
           });
 
-          document.getElementById("brand-home-btn")?.addEventListener("click", () => goHome());
+          const brandBtn = document.getElementById("brand-home-btn");
+          if (brandBtn && !brandBtn._omniverseBound) {
+            brandBtn._omniverseBound = true;
+            brandBtn.addEventListener("click", () => goHome());
+          }
           onEl("mobile-back-btn", "onclick", () => applyBack(false));
           onEl("refresh-btn", "onclick", () => {
             if (state.tab === "health") void loadHealth();
@@ -6542,6 +6600,12 @@
           });
           onEl("fab-add-btn", "onclick", () => openAnimeModal(null, null));
           onEl("proxy-settings-btn", "onclick", () => void openProxyModal());
+
+          try {
+            DetailModal.bindGlobal();
+          } catch (err) {
+            console.error("DetailModal bind failed:", err);
+          }
 
           onEl("anime-modal-close", "onclick", closeAnimeModal);
           onEl("form-cancel-btn", "onclick", closeAnimeModal);
