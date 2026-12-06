@@ -3676,6 +3676,37 @@
           return String(t || "").trim().toLowerCase().replace(/\s+/g, " ");
         }
 
+        function extractAnikotoSlugFromUrl(raw) {
+          const val = String(raw || "").trim();
+          if (!val) return "";
+          if (!/^https?:\/\//i.test(val) && val.indexOf("/") === -1) {
+            return val;
+          }
+          const m = val.match(/anikoto\.[^/]+\/watch\/([^/?#]+)/i) || val.match(/\/watch\/([^/?#]+)/i);
+          return m && m[1] ? m[1].replace(/^\/+|\/+$/g, "").trim() : "";
+        }
+
+        function buildAnikotoWatchUrl(slugOrUrl) {
+          const slug = extractAnikotoSlugFromUrl(slugOrUrl);
+          return slug ? `https://anikoto.cz/watch/${slug}` : "";
+        }
+
+        function resolveResumeEpisode(sheetRecord, requestedEp = null) {
+          const total = Number(sheetRecord?.episodes_in_season || 0);
+          const clamp = (ep) => {
+            const n = Math.max(1, Number(ep) || 1);
+            return total > 0 ? Math.max(1, Math.min(total, n)) : n;
+          };
+          if (requestedEp !== null && requestedEp !== undefined && Number(requestedEp) > 0) {
+            return clamp(requestedEp);
+          }
+          if (sheetRecord) {
+            const cur = Number(sheetRecord.episode_watching_now || 0);
+            return clamp(cur > 0 ? cur : 1);
+          }
+          return 1;
+        }
+
         const SearchMatcher = {
           normalizeKey(t) {
             return String(t || "")
@@ -3768,7 +3799,7 @@
             catalogue_poster_url: item.poster_url || null,
             catalogue_synopsis: String(item.synopsis || "").trim(),
             catalogue_release_year: item.release_year || null,
-            catalogue_source_url: item.source_url || null,
+            catalogue_source_url: buildAnikotoWatchUrl(item.slug || item.watch_url) || item.watch_url || item.source_url || null,
           };
         }
 
@@ -4357,9 +4388,10 @@
               .toUpperCase() || "?";
           const isUpdating = Boolean(state.updatingRows[rec.row_number]);
           const canInc = !isUpdating && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season;
+          const resumeEp = resolveResumeEpisode(rec);
           const watchLabel =
-            rec.status === "Ongoing" && rec.episode_watching_now > 0 && (!rec.episodes_in_season || rec.episode_watching_now < rec.episodes_in_season)
-              ? `▶ Resume Ep ${rec.episode_watching_now + 1}`
+            rec.status === "Ongoing" && rec.episode_watching_now > 0
+              ? `▶ Resume Ep ${resumeEp}`
               : "▶ Watch Now";
 
           return `
@@ -4588,7 +4620,7 @@
             const epNow = Number(rec.episode_watching_now) || 0;
             const epTotal = Number(rec.episodes_in_season) || 0;
             const pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
-            const nextEp = epTotal > 0 && epNow < epTotal ? epNow + 1 : Math.max(1, epNow || 1);
+            const resumeEp = resolveResumeEpisode(rec);
             const eyebrow =
               rec.status === "Ongoing" && epNow > 0
                 ? "▶ Resume Watching"
@@ -4598,11 +4630,11 @@
                 ? "★ Up Next"
                 : "★ Top Pick";
             const primaryLabel =
-              rec.status === "Ongoing" && epNow > 0 && (!epTotal || epNow < epTotal)
-                ? `▶ Resume Ep ${nextEp}`
+              rec.status === "Ongoing" && epNow > 0
+                ? `▶ Resume Ep ${resumeEp}`
                 : rec.status === "Completed"
                 ? "▶ Rewatch Ep 1"
-                : `▶ Watch Ep ${nextEp}`;
+                : `▶ Watch Ep ${resumeEp}`;
 
             return `
               <section class="spotlight-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="Spotlight: ${esc(rec.name)}">
@@ -4964,6 +4996,101 @@
                 ${catalogBody}
               </section>
             `;
+          },
+          renderSwitchMatchPickerHtml() {
+            const p = state.player;
+            if (!p.matchPickerOpen) return "";
+            return `
+              <div id="watch-switch-match-panel" style="width:min(460px,100%);margin-top:10px;padding:10px;border-radius:12px;border:1px solid rgba(51,65,85,0.9);background:rgba(15,23,42,0.94);text-align:left;max-height:240px;overflow-y:auto;">
+                <div style="display:flex;gap:6px;margin-bottom:8px;">
+                  <input id="watch-match-query-input" class="search-input" type="search" value="${esc(p.matchPickerQuery || p.title)}" placeholder="Search Anikoto series..." style="flex:1;padding:6px 10px;font-size:12px;" />
+                  <button id="watch-match-search-btn" type="button" class="btn-chip btn-chip-cyan">Search</button>
+                </div>
+                ${
+                  p.matchPickerLoading
+                    ? `<div class="hero-sub">Searching Anikoto...</div>`
+                    : p.matchPickerError
+                    ? `<div class="alert-error" style="margin:0;">${esc(p.matchPickerError)}</div>`
+                    : !p.matchCandidates.length
+                    ? `<div class="hero-sub">No matching Anikoto entries found. Try shortening the search title.</div>`
+                    : `<div style="display:flex;flex-direction:column;gap:6px;">
+                        ${p.matchCandidates
+                          .slice(0, 12)
+                          .map(
+                            (cand) => `
+                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(30,41,59,0.65);">
+                            <div style="min-width:0;flex:1;">
+                              <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(cand.title)}</div>
+                              <div style="font-size:11px;color:var(--muted);">${cand.episode_count ? `${cand.episode_count} eps` : "? eps"} • ${cand.dub_available ? "SUB/DUB" : "SUB"}</div>
+                            </div>
+                            <button type="button" class="btn-chip btn-chip-emerald" data-pick-match-slug="${esc(cand.slug)}">Use This</button>
+                          </div>`
+                          )
+                          .join("")}
+                      </div>`
+                }
+              </div>
+            `;
+          },
+          async openSwitchMatchPicker(customQuery = null) {
+            const p = state.player;
+            const rawQ = customQuery !== null ? String(customQuery) : String(p.matchPickerQuery || p.title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+            p.matchPickerOpen = true;
+            p.matchPickerQuery = rawQ;
+            p.matchPickerLoading = true;
+            p.matchPickerError = null;
+            this.render();
+            try {
+              const res = await gasCall("watchSearchAnime", [rawQ, 0], `Searching Anikoto for '${rawQ}'...`);
+              p.matchCandidates = (res.results || []).filter((item) => Boolean(item.slug));
+            } catch (err) {
+              p.matchCandidates = [];
+              p.matchPickerError = err instanceof Error ? err.message : "Anikoto search failed.";
+            } finally {
+              p.matchPickerLoading = false;
+              if (state.player.open) this.render();
+            }
+          },
+          async applySelectedMatchSlug(chosenSlug) {
+            const cand = (state.player.matchCandidates || []).find((c) => c.slug === chosenSlug);
+            const cleanSlug = extractAnikotoSlugFromUrl(chosenSlug);
+            if (!cleanSlug) return;
+            const watchUrl = buildAnikotoWatchUrl(cleanSlug);
+            state.player.slug = cleanSlug;
+            state.player.matchPickerOpen = false;
+            if (cand) {
+              state.player.metaItem = {
+                ...(state.player.metaItem || {}),
+                ...cand,
+                slug: cleanSlug,
+                watch_url: watchUrl,
+                source_url: watchUrl,
+              };
+            }
+            if (state.detail.open) {
+              state.detail.slug = cleanSlug;
+              state.detail.episodesData = null;
+            }
+            const rec = PlayerState.findSheetRecord();
+            if (rec) {
+              try {
+                const patchBody = {
+                  rowNumber: rec.row_number,
+                  expectedName: rec.name,
+                  catalogue_source_url: watchUrl,
+                };
+                if (cand?.episode_count && cand.episode_count > rec.episodes_in_season) {
+                  patchBody.episodes_in_season = cand.episode_count;
+                }
+                const res = await gasCall("omniverseUpdateAnime", [patchBody], `Saving Anikoto link for ${rec.name}...`);
+                const updated = res.record || res;
+                if (updated && updated.row_number) applyRecordLocally(updated);
+                pushToast("success", `Saved Anikoto match (${cleanSlug}) to Row ${rec.row_number}`);
+              } catch (err) {
+                pushToast("error", err instanceof Error ? err.message : "Failed to save match URL.");
+              }
+            }
+            await this.loadEpisode(state.player.episode, state.player.audioType, false);
           },
           render() {
             const overlay = document.getElementById("search-overlay");
@@ -5553,10 +5680,8 @@
           openFromRecord(rowNumber, catalogItem = null) {
             const rec = state.bootstrap?.records.find((r) => r.row_number === rowNumber);
             if (!rec) return;
-            const nextEp =
-              rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season
-                ? rec.episode_watching_now + 1
-                : Math.max(1, rec.episode_watching_now);
+            const resumeEp = resolveResumeEpisode(rec);
+            const savedSlug = catalogItem?.slug || extractAnikotoSlugFromUrl(rec.catalogue_source_url);
             try {
               if (!state.detail.open && window.history?.pushState) {
                 internalBrowserDepth += 1;
@@ -5567,14 +5692,14 @@
               open: true,
               rowNumber: rec.row_number,
               catalogItem: catalogItem || null,
-              slug: catalogItem?.slug || "",
+              slug: savedSlug,
               title: rec.name,
               mediaType: "anime",
               episodesLoading: false,
               episodesError: null,
               episodesData: null,
               audioType: "sub",
-              epRangeStart: Math.floor((nextEp - 1) / 100) * 100 + 1,
+              epRangeStart: Math.floor((resumeEp - 1) / 100) * 100 + 1,
               epFilterQuery: "",
               synopsisExpanded: false,
               savingAction: null,
@@ -5650,13 +5775,22 @@
           refreshIfOpen() {
             if (!state.detail.open) return;
             const rec = this.findActiveRecord();
-            if (rec) state.detail.rowNumber = rec.row_number;
+            if (rec) {
+              state.detail.rowNumber = rec.row_number;
+              if (!state.detail.slug) {
+                const s = extractAnikotoSlugFromUrl(rec.catalogue_source_url);
+                if (s) state.detail.slug = s;
+              }
+            }
             this.render();
           },
           async fetchEpisodes(force = false) {
             const d = state.detail;
             if (!d.open || !d.title) return;
-            const cacheKey = d.slug ? `slug:${d.slug}` : `title:${normalizeTitle(d.title)}`;
+            const rec = this.findActiveRecord();
+            const savedSlug = d.slug || d.catalogItem?.slug || extractAnikotoSlugFromUrl(rec?.catalogue_source_url);
+            if (savedSlug && !d.slug) d.slug = savedSlug;
+            const cacheKey = savedSlug ? `slug:${savedSlug}` : `title:${normalizeTitle(d.title)}`;
             if (!force && detailEpisodeCache.has(cacheKey)) {
               const cached = detailEpisodeCache.get(cacheKey);
               d.episodesData = cached;
@@ -5671,7 +5805,12 @@
             d.episodesError = null;
             this.render();
             try {
-              const res = await gasCall("watchGetEpisodes", [d.slug || "", d.title], `Loading episodes for ${d.title}...`);
+              const epOpts = {
+                requestedEpisode: rec ? resolveResumeEpisode(rec) : 1,
+                totalEpisodes: Number(rec?.episodes_in_season || d.catalogItem?.episode_count || 0),
+                sourceUrl: rec?.catalogue_source_url || d.catalogItem?.watch_url || d.catalogItem?.source_url || "",
+              };
+              const res = await gasCall("watchGetEpisodes", [savedSlug || "", d.title, epOpts], `Loading episodes for ${d.title}...`);
               if (!state.detail.open || seq !== this._epFetchSeq) return;
               d.episodesData = res;
               if (res.slug) d.slug = res.slug;
@@ -5853,13 +5992,110 @@
             const d = state.detail;
             const rec = this.findActiveRecord();
             const metaItem = this.buildMetaItem(rec);
+            const targetEp = resolveResumeEpisode(rec, epNumber);
+            const resolvedSlug = d.slug || d.catalogItem?.slug || extractAnikotoSlugFromUrl(rec?.catalogue_source_url);
             void openWatchPlayer({
               title: rec?.name || d.title,
-              episode: epNumber,
-              slug: d.slug || d.catalogItem?.slug || "",
+              episode: targetEp,
+              slug: resolvedSlug,
               audioType: d.audioType || "sub",
               metaItem,
             });
+          },
+          renderSwitchMatchPickerHtml() {
+            const p = state.player;
+            if (!p.matchPickerOpen) return "";
+            return `
+              <div id="watch-switch-match-panel" style="width:min(460px,100%);margin-top:10px;padding:10px;border-radius:12px;border:1px solid rgba(51,65,85,0.9);background:rgba(15,23,42,0.94);text-align:left;max-height:240px;overflow-y:auto;">
+                <div style="display:flex;gap:6px;margin-bottom:8px;">
+                  <input id="watch-match-query-input" class="search-input" type="search" value="${esc(p.matchPickerQuery || p.title)}" placeholder="Search Anikoto series..." style="flex:1;padding:6px 10px;font-size:12px;" />
+                  <button id="watch-match-search-btn" type="button" class="btn-chip btn-chip-cyan">Search</button>
+                </div>
+                ${
+                  p.matchPickerLoading
+                    ? `<div class="hero-sub">Searching Anikoto...</div>`
+                    : p.matchPickerError
+                    ? `<div class="alert-error" style="margin:0;">${esc(p.matchPickerError)}</div>`
+                    : !p.matchCandidates.length
+                    ? `<div class="hero-sub">No matching Anikoto entries found. Try shortening the search title.</div>`
+                    : `<div style="display:flex;flex-direction:column;gap:6px;">
+                        ${p.matchCandidates
+                          .slice(0, 12)
+                          .map(
+                            (cand) => `
+                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(30,41,59,0.65);">
+                            <div style="min-width:0;flex:1;">
+                              <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(cand.title)}</div>
+                              <div style="font-size:11px;color:var(--muted);">${cand.episode_count ? `${cand.episode_count} eps` : "? eps"} • ${cand.dub_available ? "SUB/DUB" : "SUB"}</div>
+                            </div>
+                            <button type="button" class="btn-chip btn-chip-emerald" data-pick-match-slug="${esc(cand.slug)}">Use This</button>
+                          </div>`
+                          )
+                          .join("")}
+                      </div>`
+                }
+              </div>
+            `;
+          },
+          async openSwitchMatchPicker(customQuery = null) {
+            const p = state.player;
+            const rawQ = customQuery !== null ? String(customQuery) : String(p.matchPickerQuery || p.title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+            p.matchPickerOpen = true;
+            p.matchPickerQuery = rawQ;
+            p.matchPickerLoading = true;
+            p.matchPickerError = null;
+            this.render();
+            try {
+              const res = await gasCall("watchSearchAnime", [rawQ, 0], `Searching Anikoto for '${rawQ}'...`);
+              p.matchCandidates = (res.results || []).filter((item) => Boolean(item.slug));
+            } catch (err) {
+              p.matchCandidates = [];
+              p.matchPickerError = err instanceof Error ? err.message : "Anikoto search failed.";
+            } finally {
+              p.matchPickerLoading = false;
+              if (state.player.open) this.render();
+            }
+          },
+          async applySelectedMatchSlug(chosenSlug) {
+            const cand = (state.player.matchCandidates || []).find((c) => c.slug === chosenSlug);
+            const cleanSlug = extractAnikotoSlugFromUrl(chosenSlug);
+            if (!cleanSlug) return;
+            const watchUrl = buildAnikotoWatchUrl(cleanSlug);
+            state.player.slug = cleanSlug;
+            state.player.matchPickerOpen = false;
+            if (cand) {
+              state.player.metaItem = {
+                ...(state.player.metaItem || {}),
+                ...cand,
+                slug: cleanSlug,
+                watch_url: watchUrl,
+                source_url: watchUrl,
+              };
+            }
+            if (state.detail.open) {
+              state.detail.slug = cleanSlug;
+              state.detail.episodesData = null;
+            }
+            const rec = PlayerState.findSheetRecord();
+            if (rec) {
+              try {
+                const patchBody = {
+                  rowNumber: rec.row_number,
+                  expectedName: rec.name,
+                  catalogue_source_url: watchUrl,
+                };
+                if (cand?.episode_count && cand.episode_count > rec.episodes_in_season) {
+                  patchBody.episodes_in_season = cand.episode_count;
+                }
+                const res = await gasCall("omniverseUpdateAnime", [patchBody], `Saving Anikoto link for ${rec.name}...`);
+                const updated = res.record || res;
+                if (updated && updated.row_number) applyRecordLocally(updated);
+                pushToast("success", `Saved Anikoto match (${cleanSlug}) to Row ${rec.row_number}`);
+              } catch (err) {
+                pushToast("error", err instanceof Error ? err.message : "Failed to save match URL.");
+              }
+            }
+            await this.loadEpisode(state.player.episode, state.player.audioType, false);
           },
           render() {
             const modal = document.getElementById("anime-detail-modal");
@@ -5890,12 +6126,9 @@
             const pct = rec
               ? Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)))
               : 0;
-            const nextEp =
-              rec && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season
-                ? rec.episode_watching_now + 1
-                : Math.max(1, curEp || 1);
+            const nextEp = resolveResumeEpisode(rec);
             const watchBtnLabel =
-              rec && rec.status === "Ongoing" && rec.episode_watching_now > 0 && (!rec.episodes_in_season || rec.episode_watching_now < rec.episodes_in_season)
+              rec && rec.status === "Ongoing" && curEp > 0
                 ? `▶ Resume Ep ${nextEp}`
                 : curEp > 0 && totalEp > 0 && curEp >= totalEp
                 ? `▶ Rewatch Ep 1`
@@ -6230,11 +6463,24 @@
               const row = Number(btn.getAttribute("data-watch-row"));
               const rec = state.bootstrap?.records.find((r) => r.row_number === row);
               if (!rec) return;
-              const nextEp =
-                rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season
-                  ? rec.episode_watching_now + 1
-                  : Math.max(1, rec.episode_watching_now);
-              void openWatchPlayer({ title: rec.name, episode: nextEp, slug: "", metaItem: null });
+              const resumeEp = resolveResumeEpisode(rec);
+              const savedSlug = extractAnikotoSlugFromUrl(rec.catalogue_source_url);
+              void openWatchPlayer({
+                title: rec.name,
+                episode: resumeEp,
+                slug: savedSlug,
+                metaItem: {
+                  title: rec.name,
+                  source_url: rec.catalogue_source_url || null,
+                  episode_count: rec.episodes_in_season || null,
+                  poster_url: rec.resolved_poster_url || rec.catalogue_poster_url || null,
+                  genres: rec.genre ? rec.genre.split(",").map((g) => g.trim()).filter(Boolean) : [],
+                  rating: rec.rating,
+                  synopsis: rec.catalogue_synopsis || "",
+                  release_year: rec.catalogue_release_year || null,
+                  slug: savedSlug,
+                },
+              });
             };
           });
 
@@ -6243,7 +6489,14 @@
               e.stopPropagation();
               const item = findCatalogItemById(btn.getAttribute("data-watch-ext-id"));
               if (!item) return;
-              void openWatchPlayer({ title: item.title, episode: 1, slug: item.slug || "", metaItem: item });
+              const matchedRec = SearchMatcher.findExactRecord(item, state.bootstrap?.records || []);
+              const resumeEp = resolveResumeEpisode(matchedRec);
+              void openWatchPlayer({
+                title: matchedRec?.name || item.title,
+                episode: resumeEp,
+                slug: item.slug || extractAnikotoSlugFromUrl(matchedRec?.catalogue_source_url),
+                metaItem: item,
+              });
             };
           });
 
@@ -6674,16 +6927,22 @@
               forceEmbedFallback: false,
               popupBlockEnabled: true,
               savingToSheet: false,
+              matchPickerOpen: false,
+              matchPickerLoading: false,
+              matchPickerError: null,
+              matchPickerQuery: "",
+              matchCandidates: [],
             };
           },
           resetForOpen({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime" }) {
             const epNum = Math.max(1, Number(episode) || 1);
+            const cleanSlug = extractAnikotoSlugFromUrl(slug) || extractAnikotoSlugFromUrl(metaItem?.watch_url || metaItem?.source_url || "");
             Object.assign(state.player, {
               open: true,
               loading: true,
               error: null,
-              slug: slug || "",
-              title: title || slug,
+              slug: cleanSlug,
+              title: title || cleanSlug,
               episode: epNum,
               audioType: audioType === "dub" ? "dub" : "sub",
               serverIdx: 0,
@@ -6712,6 +6971,11 @@
               bufferedPct: 0,
               forceEmbedFallback: false,
               popupBlockEnabled: true,
+              matchPickerOpen: false,
+              matchPickerLoading: false,
+              matchPickerError: null,
+              matchPickerQuery: title || "",
+              matchCandidates: [],
             });
           },
           getActiveServer() {
@@ -8167,11 +8431,16 @@
             this.render();
 
             const epSnapshot = {
+              slug: state.player.slug,
               title: state.player.title,
               metaItem: state.player.metaItem ? { ...state.player.metaItem } : null,
               resolvedData: state.player.data ? { ...state.player.data } : null,
             };
             const existingBeforeResolve = PlayerState.findSheetRecord(epSnapshot.metaItem);
+            const resolveOpts = {
+              totalEpisodes: Number(existingBeforeResolve?.episodes_in_season || epSnapshot.metaItem?.episode_count || 0),
+              sourceUrl: existingBeforeResolve?.catalogue_source_url || epSnapshot.metaItem?.watch_url || epSnapshot.metaItem?.source_url || "",
+            };
             const knownTotalBeforeResolve = Number(
               existingBeforeResolve?.episodes_in_season ||
                 epSnapshot.metaItem?.episode_count ||
@@ -8191,7 +8460,7 @@
             try {
               const resolved = await gasCall(
                 "watchResolveEpisode",
-                [state.player.slug, state.player.episode, state.player.audioType, state.player.title],
+                [state.player.slug, state.player.episode, state.player.audioType, state.player.title, resolveOpts],
                 `Resolving Episode ${state.player.episode} servers via Anikoto...`
               );
               if (!state.player.open || seq !== this._loadSeq) return;
@@ -8199,6 +8468,9 @@
               state.player.slug = resolved.slug;
               state.player.title = resolved.title || state.player.title;
               state.player.audioType = resolved.audio_type;
+              if (state.detail.open && resolved.slug) {
+                state.detail.slug = resolved.slug;
+              }
               const servers = resolved.servers || [];
               const firstHealthy = servers.findIndex((s) => s.healthy !== false);
               state.player.serverIdx = firstHealthy >= 0 ? firstHealthy : 0;
@@ -8208,10 +8480,11 @@
               state.player.loading = false;
               this.render();
               this.mountMedia();
-              if (!preserveTime && !persistedOnStart) {
+              if (!preserveTime) {
                 void this.persistEpisodeProgress(state.player.episode, {
                   autoPlay: true,
                   snapshot: {
+                    slug: resolved.slug || epSnapshot.slug,
                     title: resolved.title || epSnapshot.title,
                     metaItem: epSnapshot.metaItem,
                     resolvedData: resolved,
@@ -8267,7 +8540,7 @@
                 ${
                   p.savingToSheet
                     ? "Syncing Sheet..."
-                    : `✓ Mark Ep ${curEp} Watched (+1 Ep) • Sheet: ${rec.episode_watching_now}/${rec.episodes_in_season || "?"}`
+                    : `✓ Mark Ep ${curEp} Watched • Sheet: ${rec.episode_watching_now}/${rec.episodes_in_season || "?"}`
                 }
               </button>`;
             }
@@ -8321,50 +8594,68 @@
                 state.detail?.open && SearchMatcher.normalizeKey(state.detail.title) === SearchMatcher.normalizeKey(snap.title)
                   ? Number(state.detail.episodesData?.total_episodes || 0)
                   : 0;
+              const resolvedTotal = Number(resolved.total_episodes || 0);
               const rawKnownTotal = Number(
-                (rec && rec.episodes_in_season > 0 ? rec.episodes_in_season : 0) ||
-                  resolved.total_episodes ||
+                resolvedTotal ||
+                  (rec && rec.episodes_in_season > 0 ? rec.episodes_in_season : 0) ||
                   meta.episode_count ||
                   detailTotal ||
                   0
               );
               const nextTotal =
                 rec && rec.episodes_in_season > 0
-                  ? Math.max(rec.episodes_in_season, targetEp <= Number(resolved.total_episodes || 0) ? Number(resolved.total_episodes || 0) : 0)
+                  ? Math.max(rec.episodes_in_season, resolvedTotal > rec.episodes_in_season ? resolvedTotal : 0)
                   : rawKnownTotal > 0
                   ? rawKnownTotal
                   : Math.max(1, targetEp);
               const clampedEp = Math.max(0, Math.min(nextTotal, targetEp));
+              const anikotoSourceUrl =
+                buildAnikotoWatchUrl(resolved.slug || meta.slug || snap.slug || meta.watch_url || resolved.source_page_url) ||
+                meta.watch_url ||
+                meta.source_url ||
+                resolved.source_page_url ||
+                null;
+              const bestPosterUrl = resolved.poster_url || meta.poster_url || null;
 
               state.player.savingToSheet = true;
               if (state.player.open) this.refreshSyncSlot();
               try {
                 if (rec) {
+                  const patchBody = { rowNumber: rec.row_number, expectedName: rec.name };
+                  let changed = false;
+
+                  if (!extractAnikotoSlugFromUrl(rec.catalogue_source_url) && extractAnikotoSlugFromUrl(anikotoSourceUrl)) {
+                    patchBody.catalogue_source_url = anikotoSourceUrl;
+                    changed = true;
+                  }
+                  if (!rec.catalogue_poster_url && bestPosterUrl && /^https:\/\//i.test(String(bestPosterUrl))) {
+                    patchBody.catalogue_poster_url = bestPosterUrl;
+                    changed = true;
+                  }
+
                   // Never regress watched progress backward
                   if (clampedEp < rec.episode_watching_now) {
                     if (allowManualIncrement && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season) {
                       const incNext = rec.episode_watching_now + 1;
-                      const patchInc = {
-                        rowNumber: rec.row_number,
-                        expectedName: rec.name,
-                        episode_delta: 1,
-                        status: forceComplete && incNext >= rec.episodes_in_season ? "Completed" : rec.status === "Completed" ? "Completed" : "Ongoing",
-                      };
-                      const resInc = await gasCall("omniverseUpdateAnime", [patchInc], `Syncing ${rec.name} Ep ${incNext} to Sheet...`);
-                      const updatedInc = resInc.record || resInc;
-                      if (updatedInc && updatedInc.row_number) applyRecordLocally(updatedInc);
-                      pushToast("success", `Synced '${updatedInc.name}' Ep ${updatedInc.episode_watching_now} / ${updatedInc.episodes_in_season}`);
-                      if (refreshBoot) await loadBootstrap(true);
-                      return updatedInc;
+                      patchBody.episode_delta = 1;
+                      patchBody.status = forceComplete && incNext >= rec.episodes_in_season ? "Completed" : rec.status === "Completed" ? "Completed" : "Ongoing";
+                      changed = true;
                     }
+                    if (!changed) {
+                      if (allowManualIncrement) {
+                        pushToast("success", `${rec.name} is already at Ep ${rec.episode_watching_now} / ${rec.episodes_in_season}`);
+                      }
+                      return rec;
+                    }
+                    const resInc = await gasCall("omniverseUpdateAnime", [patchBody], `Syncing ${rec.name} to Sheet...`);
+                    const updatedInc = resInc.record || resInc;
+                    if (updatedInc && updatedInc.row_number) applyRecordLocally(updatedInc);
                     if (allowManualIncrement) {
-                      pushToast("success", `${rec.name} is already at Ep ${rec.episode_watching_now} / ${rec.episodes_in_season}`);
+                      pushToast("success", `Synced '${updatedInc.name}' Ep ${updatedInc.episode_watching_now} / ${updatedInc.episodes_in_season}`);
                     }
-                    return rec;
+                    if (refreshBoot) await loadBootstrap(true);
+                    return updatedInc;
                   }
-
-                  const patchBody = { rowNumber: rec.row_number, expectedName: rec.name };
-                  let changed = false;
 
                   if (clampedEp > rec.episode_watching_now) {
                     patchBody.episode_watching_now = clampedEp;
@@ -8429,10 +8720,10 @@
                   rating: meta.rating ?? null,
                   notes: "",
                   franchise: "",
-                  catalogue_poster_url: resolved.poster_url || meta.poster_url || null,
+                  catalogue_poster_url: bestPosterUrl,
                   catalogue_synopsis: String(meta.synopsis || "").trim(),
                   catalogue_release_year: meta.release_year || null,
-                  catalogue_source_url: meta.source_url || meta.watch_url || resolved.source_page_url || null,
+                  catalogue_source_url: anikotoSourceUrl,
                 };
                 const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' to Google Sheet...`);
                 const created = res.record || res;
@@ -8518,6 +8809,101 @@
                 }
               });
             });
+          },
+          renderSwitchMatchPickerHtml() {
+            const p = state.player;
+            if (!p.matchPickerOpen) return "";
+            return `
+              <div id="watch-switch-match-panel" style="width:min(460px,100%);margin-top:10px;padding:10px;border-radius:12px;border:1px solid rgba(51,65,85,0.9);background:rgba(15,23,42,0.94);text-align:left;max-height:240px;overflow-y:auto;">
+                <div style="display:flex;gap:6px;margin-bottom:8px;">
+                  <input id="watch-match-query-input" class="search-input" type="search" value="${esc(p.matchPickerQuery || p.title)}" placeholder="Search Anikoto series..." style="flex:1;padding:6px 10px;font-size:12px;" />
+                  <button id="watch-match-search-btn" type="button" class="btn-chip btn-chip-cyan">Search</button>
+                </div>
+                ${
+                  p.matchPickerLoading
+                    ? `<div class="hero-sub">Searching Anikoto...</div>`
+                    : p.matchPickerError
+                    ? `<div class="alert-error" style="margin:0;">${esc(p.matchPickerError)}</div>`
+                    : !p.matchCandidates.length
+                    ? `<div class="hero-sub">No matching Anikoto entries found. Try shortening the search title.</div>`
+                    : `<div style="display:flex;flex-direction:column;gap:6px;">
+                        ${p.matchCandidates
+                          .slice(0, 12)
+                          .map(
+                            (cand) => `
+                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(30,41,59,0.65);">
+                            <div style="min-width:0;flex:1;">
+                              <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(cand.title)}</div>
+                              <div style="font-size:11px;color:var(--muted);">${cand.episode_count ? `${cand.episode_count} eps` : "? eps"} • ${cand.dub_available ? "SUB/DUB" : "SUB"}</div>
+                            </div>
+                            <button type="button" class="btn-chip btn-chip-emerald" data-pick-match-slug="${esc(cand.slug)}">Use This</button>
+                          </div>`
+                          )
+                          .join("")}
+                      </div>`
+                }
+              </div>
+            `;
+          },
+          async openSwitchMatchPicker(customQuery = null) {
+            const p = state.player;
+            const rawQ = customQuery !== null ? String(customQuery) : String(p.matchPickerQuery || p.title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
+            p.matchPickerOpen = true;
+            p.matchPickerQuery = rawQ;
+            p.matchPickerLoading = true;
+            p.matchPickerError = null;
+            this.render();
+            try {
+              const res = await gasCall("watchSearchAnime", [rawQ, 0], `Searching Anikoto for '${rawQ}'...`);
+              p.matchCandidates = (res.results || []).filter((item) => Boolean(item.slug));
+            } catch (err) {
+              p.matchCandidates = [];
+              p.matchPickerError = err instanceof Error ? err.message : "Anikoto search failed.";
+            } finally {
+              p.matchPickerLoading = false;
+              if (state.player.open) this.render();
+            }
+          },
+          async applySelectedMatchSlug(chosenSlug) {
+            const cand = (state.player.matchCandidates || []).find((c) => c.slug === chosenSlug);
+            const cleanSlug = extractAnikotoSlugFromUrl(chosenSlug);
+            if (!cleanSlug) return;
+            const watchUrl = buildAnikotoWatchUrl(cleanSlug);
+            state.player.slug = cleanSlug;
+            state.player.matchPickerOpen = false;
+            if (cand) {
+              state.player.metaItem = {
+                ...(state.player.metaItem || {}),
+                ...cand,
+                slug: cleanSlug,
+                watch_url: watchUrl,
+                source_url: watchUrl,
+              };
+            }
+            if (state.detail.open) {
+              state.detail.slug = cleanSlug;
+              state.detail.episodesData = null;
+            }
+            const rec = PlayerState.findSheetRecord();
+            if (rec) {
+              try {
+                const patchBody = {
+                  rowNumber: rec.row_number,
+                  expectedName: rec.name,
+                  catalogue_source_url: watchUrl,
+                };
+                if (cand?.episode_count && cand.episode_count > rec.episodes_in_season) {
+                  patchBody.episodes_in_season = cand.episode_count;
+                }
+                const res = await gasCall("omniverseUpdateAnime", [patchBody], `Saving Anikoto link for ${rec.name}...`);
+                const updated = res.record || res;
+                if (updated && updated.row_number) applyRecordLocally(updated);
+                pushToast("success", `Saved Anikoto match (${cleanSlug}) to Row ${rec.row_number}`);
+              } catch (err) {
+                pushToast("error", err instanceof Error ? err.message : "Failed to save match URL.");
+              }
+            }
+            await this.loadEpisode(state.player.episode, state.player.audioType, false);
           },
           render() {
             const container = document.getElementById("watch-player-content");
@@ -8609,8 +8995,10 @@
                         <div class="alert-error" style="margin:0;">${esc(p.error)}</div>
                         <div class="btn-group">
                           <button id="watch-retry-btn" type="button" class="btn-primary">Retry</button>
+                          <button id="watch-switch-match-btn" type="button" class="btn-chip btn-chip-indigo">Wrong anime? Switch match</button>
                           <button id="watch-err-back-btn" type="button" class="btn-ghost">Back</button>
                         </div>
+                        ${this.renderSwitchMatchPickerHtml()}
                       </div>`
                     : useModeA
                     ? `
@@ -8831,6 +9219,19 @@
             document.getElementById("watch-err-back-btn")?.addEventListener("click", () => this.close(false));
             document.getElementById("watch-retry-btn")?.addEventListener("click", () => {
               void this.loadEpisode(state.player.episode, state.player.audioType, false);
+            });
+            document.getElementById("watch-switch-match-btn")?.addEventListener("click", () => {
+              void this.openSwitchMatchPicker();
+            });
+            document.getElementById("watch-match-search-btn")?.addEventListener("click", () => {
+              const inp = document.getElementById("watch-match-query-input");
+              void this.openSwitchMatchPicker(inp ? inp.value : state.player.title);
+            });
+            document.querySelectorAll("[data-pick-match-slug]").forEach((btn) => {
+              btn.addEventListener("click", () => {
+                const slug = btn.getAttribute("data-pick-match-slug");
+                if (slug) void this.applySelectedMatchSlug(slug);
+              });
             });
             document.getElementById("watch-fs-fallback")?.addEventListener("click", () => PlayerFullscreen.toggle());
 

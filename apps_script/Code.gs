@@ -1715,13 +1715,21 @@ function dispatchAction_(action, payload) {
     case 'watchSearch':
       return watchSearchAnime(payload.q || payload.query || '', payload.limit);
     case 'watchEpisodes':
-      return watchGetEpisodes(payload.slug || '', payload.title || '');
+      return watchGetEpisodes(payload.slug || '', payload.title || '', {
+        requestedEpisode: payload.requestedEpisode,
+        totalEpisodes: payload.totalEpisodes,
+        sourceUrl: payload.sourceUrl,
+      });
     case 'watchResolve':
       return watchResolveEpisode(
         payload.slug || '',
         payload.episode || 1,
         payload.audio || payload.audio_type || 'sub',
-        payload.title || ''
+        payload.title || '',
+        {
+          totalEpisodes: payload.totalEpisodes,
+          sourceUrl: payload.sourceUrl,
+        }
       );
     case 'add':
       return withScriptLock_(function () {
@@ -3471,7 +3479,7 @@ function watchSearchAnime(query, limit) {
         total_count: w.total_count,
         rating: w.rating !== null && w.rating !== undefined ? w.rating : meta.rating,
         genres: w.genres && w.genres.length ? w.genres : meta.genres,
-        source_url: meta.source_url || w.source_url,
+        source_url: w.watch_url || w.source_url || meta.source_url,
         sub_available: w.sub_available,
         dub_available: w.dub_available,
         watch_available: true,
@@ -3499,29 +3507,116 @@ function watchSearchAnime(query, limit) {
   return response;
 }
 
-function resolveAnikotoSlugForTitle_(title) {
+function buildAnikotoFallbackQueries_(title) {
+  var cleaned = String(title || '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  var list = [cleaned];
+  var noParens = cleaned.replace(/\([^)]*\)|\[[^\]]*\]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (noParens && list.indexOf(noParens) === -1) list.push(noParens);
+  var noSeason = (noParens || cleaned)
+    .replace(/\b(?:the\s+final\s+season|final\s+season|season\s+\d+|part\s+\d+|cour\s+\d+|s\d+|\d+(?:st|nd|rd|th)\s+season)\b/gi, ' ')
+    .replace(/[:\-–—]+\s*$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (noSeason && noSeason.length >= 3 && list.indexOf(noSeason) === -1) list.push(noSeason);
+  var dashBase = (noSeason || noParens || cleaned).split(/\s+[-–—]\s+/)[0].trim();
+  if (dashBase && dashBase.length >= 4 && list.indexOf(dashBase) === -1) list.push(dashBase);
+  return list;
+}
+
+function isAnikotoSpecialOrMovie_(item) {
+  if (!item) return false;
+  var t = String(item.title || '');
+  if (/\b(?:movie|ova|ona|specials?|recap|film)\b/i.test(t)) return true;
+  var epCount = Number(item.episode_count || item.total_count || item.sub_count || item.dub_count || 0) || 0;
+  return epCount === 1;
+}
+
+function scoreAnikotoCandidate_(cleanedTitle, baseTitle, candidate, reqEp, sheetTotal, sheetWantsSpecial) {
+  var candTitle = String(candidate.title || '');
+  var candEp = Number(candidate.episode_count || candidate.total_count || candidate.sub_count || candidate.dub_count || 0) || 0;
+  var baseScore = Math.max(watchTitleScore_(cleanedTitle, candTitle), watchTitleScore_(baseTitle, candTitle));
+  var score = baseScore;
+  if (reqEp > 1) {
+    if (candEp >= reqEp) score += 40;
+    else if (candEp > 0 && candEp < reqEp) score -= 35;
+  } else if (sheetTotal > 1) {
+    if (candEp >= sheetTotal) score += 25;
+    else if (candEp > 1) score += 10;
+  }
+  if (candEp > 1) score += 10;
+  if (!sheetWantsSpecial && !isAnikotoSpecialOrMovie_(candidate)) score += 10;
+  if (candidate.sub_available) score += 2;
+  return score;
+}
+
+function resolveAnikotoSlugForTitle_(title, opts) {
+  var options = opts && typeof opts === 'object' ? opts : {};
+  if (options.sourceUrl) {
+    var fromUrl = extractAnikotoSlug_(options.sourceUrl);
+    if (fromUrl) return fromUrl;
+  }
   var cleaned = String(title || '').trim();
   if (!cleaned) throw new Error('Anime title or slug is required.');
-  var searchRes = watchSearchAnime(cleaned, 8);
-  var watchable = (searchRes.results || []).filter(function (item) { return Boolean(item.slug); });
-  if (!watchable.length) {
-    throw new Error("No playable stream found on Anikoto for '" + cleaned + "'.");
+
+  var reqEp = options.requestedEpisode ? Math.max(1, parseInt(options.requestedEpisode, 10) || 1) : 1;
+  var sheetTotal = options.totalEpisodes ? Math.max(0, parseInt(options.totalEpisodes, 10) || 0) : 0;
+  var isMultiEpisodeSeries = sheetTotal > 1 || reqEp > 1;
+  var sheetWantsSpecial = /\b(?:movie|ova|ona|specials?|recap|film)\b/i.test(cleaned);
+
+  var queries = buildAnikotoFallbackQueries_(cleaned);
+  var baseTitle = queries[queries.length - 1] || cleaned;
+  var seenSlugs = {};
+  var validCandidates = [];
+
+  for (var qi = 0; qi < queries.length; qi++) {
+    var searchRes = watchSearchAnime(queries[qi], 0);
+    var results = searchRes && Array.isArray(searchRes.results) ? searchRes.results : [];
+    for (var ri = 0; ri < results.length; ri++) {
+      var item = results[ri];
+      if (!item || !item.slug || seenSlugs[item.slug]) continue;
+      seenSlugs[item.slug] = true;
+      if (isMultiEpisodeSeries && !sheetWantsSpecial && isAnikotoSpecialOrMovie_(item)) {
+        continue;
+      }
+      validCandidates.push(item);
+    }
+
+    // Stop early if we already found a strong TV match with enough episodes
+    var hasStrongMatch = validCandidates.some(function (cand) {
+      var candEp = Number(cand.episode_count || cand.total_count || cand.sub_count || cand.dub_count || 0) || 0;
+      var tScore = Math.max(watchTitleScore_(cleaned, cand.title), watchTitleScore_(baseTitle, cand.title));
+      var epOk = reqEp > 1 ? candEp >= reqEp : (!isMultiEpisodeSeries || candEp === 0 || candEp > 1);
+      return tScore >= 75 && epOk;
+    });
+    if (hasStrongMatch) break;
   }
-  watchable.sort(function (a, b) {
-    return watchTitleScore_(cleaned, b.title) - watchTitleScore_(cleaned, a.title);
+
+  if (!validCandidates.length) {
+    throw new Error("No matching TV series found on Anikoto for '" + cleaned + "'.");
+  }
+
+  validCandidates.sort(function (a, b) {
+    return scoreAnikotoCandidate_(cleaned, baseTitle, b, reqEp, sheetTotal, sheetWantsSpecial) -
+      scoreAnikotoCandidate_(cleaned, baseTitle, a, reqEp, sheetTotal, sheetWantsSpecial);
   });
-  return watchable[0].slug;
+  return validCandidates[0].slug;
 }
 
 /**
  * Resolves the full episode list from anikoto.cz for a slug (or fallback title).
  * Cached 5 minutes in CacheService.getScriptCache().
  */
-function watchGetEpisodes(slug, title) {
+function watchGetEpisodes(slug, title, opts) {
   try {
-    var resolvedSlug = String(slug || '').replace(/^\/+|\/+$/g, '').trim();
+    var options = opts && typeof opts === 'object' ? opts : {};
+    var rawSlug = String(slug || '').trim();
+    var resolvedSlug = rawSlug.indexOf('/watch/') !== -1 ? (extractAnikotoSlug_(rawSlug) || '') : rawSlug.replace(/^\/+|\/+$/g, '').trim();
+    if (!resolvedSlug && options.sourceUrl) {
+      resolvedSlug = extractAnikotoSlug_(options.sourceUrl) || '';
+    }
     if (!resolvedSlug) {
-      resolvedSlug = resolveAnikotoSlugForTitle_(title);
+      resolvedSlug = resolveAnikotoSlugForTitle_(title, options);
     }
 
     var cacheKey = watchCacheKey_('we:', resolvedSlug.toLowerCase());
@@ -3651,13 +3746,18 @@ function isDirectMediaUrl_(urlStr) {
  * streams/embeds for an episode, decrypting MegaPlay/VidTube AES-256-CBC `enc`
  * payloads and probing extracted .m3u8 URLs with required Referer/Origin.
  */
-function watchResolveEpisode(slug, episode, audio, title) {
+function watchResolveEpisode(slug, episode, audio, title, opts) {
   try {
-    var resolvedSlug = String(slug || '').replace(/^\/+|\/+$/g, '').trim();
-    if (!resolvedSlug) {
-      resolvedSlug = resolveAnikotoSlugForTitle_(title);
-    }
+    var options = opts && typeof opts === 'object' ? opts : {};
     var epNum = Math.max(1, parseInt(episode || 1, 10) || 1);
+    var rawSlug = String(slug || '').trim();
+    var resolvedSlug = rawSlug.indexOf('/watch/') !== -1 ? (extractAnikotoSlug_(rawSlug) || '') : rawSlug.replace(/^\/+|\/+$/g, '').trim();
+    if (!resolvedSlug && options.sourceUrl) {
+      resolvedSlug = extractAnikotoSlug_(options.sourceUrl) || '';
+    }
+    if (!resolvedSlug) {
+      resolvedSlug = resolveAnikotoSlugForTitle_(title, Object.assign({ requestedEpisode: epNum }, options));
+    }
     var reqAudio = String(audio || 'sub').toLowerCase() === 'dub' ? 'dub' : 'sub';
 
     var cacheKey = watchCacheKey_('wr:', resolvedSlug.toLowerCase() + ':' + epNum + ':' + reqAudio);
@@ -3666,7 +3766,7 @@ function watchResolveEpisode(slug, episode, audio, title) {
       return Object.assign({}, cached, { cached: true });
     }
 
-    var epBundle = watchGetEpisodes(resolvedSlug, title);
+    var epBundle = watchGetEpisodes(resolvedSlug, title, Object.assign({ requestedEpisode: epNum }, options));
     if (!epBundle || !epBundle.ok) {
       throw new Error((epBundle && epBundle.error) || 'Failed to load episode list.');
     }

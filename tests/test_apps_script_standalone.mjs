@@ -1505,7 +1505,7 @@ test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-c
   // 1. Home renders OTT Spotlight + horizontal carousels, NO duplicate hero search box
   ex.render();
   assert.ok(mainEl.innerHTML.includes('spotlight-card'));
-  assert.ok(mainEl.innerHTML.includes('▶ Resume Ep 13'));
+  assert.ok(mainEl.innerHTML.includes('▶ Resume Ep 12'));
   assert.ok(mainEl.innerHTML.includes('ott-carousel'));
   assert.ok(mainEl.innerHTML.includes('Up Next (2)'));
   assert.ok(mainEl.innerHTML.includes('Plan to Watch (1)'));
@@ -1890,5 +1890,319 @@ test('Search -> DetailModal -> Watch auto-persists to Google Sheet & updates Con
   const frierenRec = ex.state.bootstrap.records.find((r) => r.row_number === 9);
   assert.equal(frierenRec.episode_watching_now, 15);
   assert.equal(frierenRec.status, 'Ongoing');
+});
+
+test('Code.gs rejects Movie 2 -Bonds- for multi-episode Naruto Shippuden title and uses saved sourceUrl directly', () => {
+  const movieHtml = `
+    <div id="list-items" class="ani items">
+      <div class="item"><div class="inner">
+        <div class="ani poster tip" data-tip="4001"><a href="https://anikoto.cz/watch/naruto-shippuden-the-movie-2-bonds/ep-1">
+          <img src="https://cdn.anipixcdn.co/thumbnail/bonds.jpg" alt="Naruto: Shippuden the Movie 2 -Bonds-" />
+          <div class="meta"><div class="inner"><div class="left"><span class="ep-status sub"><span>1</span></span></div></div></div>
+        </a></div>
+        <div class="info"><div class="b1"><a class="name d-title" href="https://anikoto.cz/watch/naruto-shippuden-the-movie-2-bonds/ep-1">Naruto: Shippuden the Movie 2 -Bonds-</a></div></div>
+      </div></div>
+    </div>`;
+  const baseHtml = `
+    <div id="list-items" class="ani items">
+      <div class="item"><div class="inner">
+        <div class="ani poster tip" data-tip="4001"><a href="https://anikoto.cz/watch/naruto-shippuden-the-movie-2-bonds/ep-1">
+          <img src="https://cdn.anipixcdn.co/thumbnail/bonds.jpg" alt="Naruto: Shippuden the Movie 2 -Bonds-" />
+          <div class="meta"><div class="inner"><div class="left"><span class="ep-status sub"><span>1</span></span><span class="ep-status total"><span>1</span></span></div></div></div>
+        </a></div>
+        <div class="info"><div class="b1"><a class="name d-title" href="https://anikoto.cz/watch/naruto-shippuden-the-movie-2-bonds/ep-1">Naruto: Shippuden the Movie 2 -Bonds-</a></div></div>
+      </div></div>
+      <div class="item"><div class="inner">
+        <div class="ani poster tip" data-tip="4002"><a href="https://anikoto.cz/watch/naruto-shippuden-g83/ep-1">
+          <img src="https://cdn.anipixcdn.co/thumbnail/shippuden.jpg" alt="Naruto: Shippuden" />
+          <div class="meta"><div class="inner"><div class="left"><span class="ep-status sub"><span>500</span></span><span class="ep-status dub"><span>500</span></span><span class="ep-status total"><span>500</span></span></div></div></div>
+        </a></div>
+        <div class="info"><div class="b1"><a class="name d-title" href="https://anikoto.cz/watch/naruto-shippuden-g83/ep-1">Naruto: Shippuden</a></div></div>
+      </div></div>
+    </div>`;
+
+  const searchCalls = [];
+  const { sandbox } = createAppsScriptSandbox({
+    fetchHandler: (url) => {
+      if (url.includes('anikoto.cz/filter')) {
+        searchCalls.push(url);
+        const q = decodeURIComponent((url.split('keyword=')[1] || '').split('&')[0]);
+        if (q.includes('Season 2') || q.includes('Reunion')) return { status: 200, text: movieHtml };
+        return { status: 200, text: baseHtml };
+      }
+      return { status: 404, text: '' };
+    },
+  });
+
+  // 1. Rejects Movie 2 -Bonds- and falls back from parenthetical/season title to Naruto: Shippuden (500 eps)
+  const resolvedSlug = sandbox.resolveAnikotoSlugForTitle_(
+    'Naruto Shippuden Season 2 (Long-Awaited Reunion Arc)',
+    { totalEpisodes: 21, requestedEpisode: 20 }
+  );
+  assert.equal(resolvedSlug, 'naruto-shippuden-g83');
+
+  // 2. If saved Anikoto sourceUrl is supplied, uses it directly with zero title-search calls
+  const countBefore = searchCalls.length;
+  const directSlug = sandbox.resolveAnikotoSlugForTitle_(
+    'Some Old Sheet Title',
+    { sourceUrl: 'https://anikoto.cz/watch/naruto-shippuden-g83', totalEpisodes: 500, requestedEpisode: 79 }
+  );
+  assert.equal(directSlug, 'naruto-shippuden-g83');
+  assert.equal(searchCalls.length, countBefore);
+
+  // 3. watchSearchAnime preserves Anikoto watch_url as source_url even when Kitsu returns metadata
+  const { sandbox: kSandbox } = createAppsScriptSandbox({
+    fetchHandler: (url) => {
+      if (url.includes('anikoto.cz/filter')) return { status: 200, text: baseHtml };
+      if (url.startsWith('https://kitsu.io/')) {
+        return {
+          status: 200,
+          json: {
+            data: [{ id: '1555', attributes: { slug: 'naruto-shippuden', canonicalTitle: 'Naruto: Shippuden', synopsis: 'Ninja action.' } }],
+            included: [],
+          },
+        };
+      }
+      return { status: 404, text: '' };
+    },
+  });
+  const searchRes = kSandbox.watchSearchAnime('Naruto Shippuden', 0);
+  const tvMatch = searchRes.results.find((r) => r.slug === 'naruto-shippuden-g83');
+  assert.ok(tvMatch);
+  assert.equal(tvMatch.source_url, 'https://anikoto.cz/watch/naruto-shippuden-g83');
+});
+
+test('Resume episode resolver uses saved Ep 79/80 across Search, DetailModal, Continue Watching, and Switch Match saves Col P', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch);
+
+  const makeClassList = (initial = []) => {
+    const classes = new Set(initial);
+    return {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    };
+  };
+
+  const elements = {};
+  const makeEl = (id = '', extra = {}) => {
+    const attrs = { id };
+    const listeners = {};
+    const el = {
+      id,
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      scrollTop: 0,
+      style: {},
+      classList: makeClassList(extra.classes || []),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+      dispatch: (t, ev = {}) => { (listeners[t] || []).forEach((fn) => fn({ stopPropagation: () => {}, preventDefault: () => {}, target: el, currentTarget: el, ...ev })); },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      appendChild: () => {},
+      insertAdjacentHTML: () => {},
+      remove: () => {},
+      closest: () => null,
+      ...extra,
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  const mainEl = makeEl('main-content');
+  const detailModalEl = makeEl('anime-detail-modal', { classes: ['hidden'] });
+  const playerContentEl = makeEl('watch-player-content');
+  const syncSlotEl = makeEl('watch-sheet-sync-slot');
+  makeEl('watch-player-drawer', { classes: ['hidden'] });
+  makeEl('search-overlay', { classes: ['hidden'] });
+  makeEl('pill-continue-watching');
+  makeEl('toast-stack');
+
+  const sheetRecords = [
+    {
+      row_number: 14,
+      name: 'Naruto: Shippuden',
+      status: 'Ongoing',
+      episode_watching_now: 79,
+      episodes_in_season: 500,
+      progress_percent: 15.8,
+      genre: 'Action, Adventure',
+      platform: 'Anikoto',
+      rating: 8.7,
+      notes: '',
+      franchise: 'Naruto',
+      resolved_poster_url: 'https://cdn.anipixcdn.co/thumbnail/shippuden.jpg',
+      catalogue_poster_url: 'https://cdn.anipixcdn.co/thumbnail/shippuden.jpg',
+      catalogue_synopsis: 'Naruto returns.',
+      catalogue_release_year: 2007,
+      catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-g83',
+    },
+  ];
+  const resolveCalls = [];
+  const updateCalls = [];
+  let failNextResolve = false;
+
+  const makeRunner = () => {
+    let okCb = () => {};
+    let errCb = () => {};
+    const api = {
+      withSuccessHandler(fn) { okCb = fn; return api; },
+      withFailureHandler(fn) { errCb = fn; return api; },
+      watchSearchAnime(query) {
+        okCb({
+          ok: true,
+          query,
+          results: [
+            {
+              external_id: 'anikoto:naruto-shippuden-g83',
+              title: 'Naruto: Shippuden',
+              slug: 'naruto-shippuden-g83',
+              watch_url: 'https://anikoto.cz/watch/naruto-shippuden-g83',
+              source_url: 'https://anikoto.cz/watch/naruto-shippuden-g83',
+              episode_count: 500,
+              sub_available: true,
+              dub_available: true,
+              watch_available: true,
+              poster_url: 'https://cdn.anipixcdn.co/thumbnail/shippuden.jpg',
+            },
+          ],
+        });
+      },
+      watchGetEpisodes(slug, title) {
+        okCb({
+          ok: true,
+          slug: slug || 'naruto-shippuden-g83',
+          title,
+          total_episodes: 500,
+          poster_url: 'https://cdn.anipixcdn.co/thumbnail/shippuden.jpg',
+          episodes: Array.from({ length: 500 }, (_, i) => ({ episode_number: i + 1, sub_available: true, dub_available: true })),
+        });
+      },
+      watchResolveEpisode(slug, episode, audio, title, opts) {
+        resolveCalls.push({ slug, episode, audio, title, opts });
+        if (failNextResolve) {
+          failNextResolve = false;
+          errCb(new Error('Episode 79 was not found for Movie 2 -Bonds-.'));
+          return;
+        }
+        okCb({
+          ok: true,
+          slug: slug || 'naruto-shippuden-g83',
+          title: 'Naruto: Shippuden',
+          episode,
+          audio_type: audio,
+          total_episodes: 500,
+          poster_url: 'https://cdn.anipixcdn.co/thumbnail/shippuden.jpg',
+          source_page_url: `https://anikoto.cz/watch/${slug || 'naruto-shippuden-g83'}/ep-${episode}`,
+          episodes: Array.from({ length: 500 }, (_, i) => ({ episode_number: i + 1 })),
+          servers: [{ server_label: 'Server 2', provider_server_name: 'Vidstream-2', playback_mode: 'embed', embed_url: 'https://example.com/embed', healthy: true }],
+          available_audio_types: ['sub', 'dub'],
+        });
+      },
+      omniverseUpdateAnime(payload) {
+        updateCalls.push(payload);
+        const idx = sheetRecords.findIndex((r) => r.row_number === payload.rowNumber);
+        const cur = sheetRecords[idx];
+        sheetRecords[idx] = {
+          ...cur,
+          status: payload.status ?? cur.status,
+          episode_watching_now: payload.episode_watching_now ?? cur.episode_watching_now,
+          episodes_in_season: payload.episodes_in_season ?? cur.episodes_in_season,
+          catalogue_source_url: payload.catalogue_source_url ?? cur.catalogue_source_url,
+          progress_percent: Math.round(((payload.episode_watching_now ?? cur.episode_watching_now) / (payload.episodes_in_season ?? cur.episodes_in_season)) * 1000) / 10,
+        };
+        okCb({ ok: true, record: sheetRecords[idx] });
+      },
+      getOmniverseWebAppBootstrap() {
+        okCb({
+          ok: true,
+          records: sheetRecords.map((r) => ({ ...r })),
+          kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: sheetRecords[0].episode_watching_now, hours_watched: 31.6, active_series: 1, average_rating: 8.7 },
+          capacity: { used_slots: 1, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+        });
+      },
+    };
+    return api;
+  };
+
+  const sandbox = {
+    window: { history: { pushState: () => {}, back: () => {}, state: null }, addEventListener: () => {}, scrollTo: () => {} },
+    google: { script: { run: makeRunner() } },
+    HTMLElement: class {},
+    Date,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    URL,
+    URLSearchParams,
+    navigator: { maxTouchPoints: 0 },
+    document: {
+      activeElement: null,
+      body: { classList: makeClassList(), style: {} },
+      documentElement: { classList: makeClassList(), style: {} },
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+
+  const exposed =
+    scriptMatch[1]
+      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+      .replace(/\}\)\(\);\s*$/, '') +
+    '\n;this.__testExports = { state, resolveResumeEpisode, DetailModal, PlayerEngine, renderAnimeCard, render };';
+  vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
+  const ex = sandbox.__testExports;
+  ex.state.bootstrap = {
+    records: sheetRecords.map((r) => ({ ...r })),
+    kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 79, hours_watched: 31.6, active_series: 1, average_rating: 8.7 },
+    capacity: { used_slots: 1, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+  };
+  ex.state.loading = false;
+  ex.render();
+
+  // 1. Shared resolveResumeEpisode returns Ep 79 (or Ep 80) when saved, never resets to Ep 1
+  assert.equal(ex.resolveResumeEpisode(sheetRecords[0]), 79);
+  assert.equal(ex.resolveResumeEpisode({ episode_watching_now: 80, episodes_in_season: 500 }), 80);
+  assert.equal(ex.resolveResumeEpisode(sheetRecords[0], 145), 145);
+  assert.equal(ex.resolveResumeEpisode(sheetRecords[0], 999), 500);
+  assert.ok(ex.renderAnimeCard(sheetRecords[0]).includes('▶ Resume Ep 79'));
+
+  // 2. Opening from DetailModal resumes at Ep 79 on saved slug naruto-shippuden-g83 (NOT Ep 1)
+  ex.DetailModal.openFromRecord(14);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(detailModalEl.innerHTML.includes('▶ Resume Ep 79'));
+  ex.DetailModal.playEpisode(ex.resolveResumeEpisode(sheetRecords[0]));
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(resolveCalls[0].slug, 'naruto-shippuden-g83');
+  assert.equal(resolveCalls[0].episode, 79);
+  assert.equal(ex.state.player.episode, 79);
+  assert.ok(playerContentEl.innerHTML.includes('✓ Mark Ep 79 Watched • Sheet: 79/500'));
+
+  // 3. Switching to Ep 145 syncs epRangeStart (101-200) and saves Ep 145 to Sheet
+  await ex.PlayerEngine.loadEpisode(145, 'sub', false);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ex.state.player.epRangeStart, 101);
+  assert.equal(ex.state.bootstrap.records[0].episode_watching_now, 145);
+  assert.ok(syncSlotEl.innerHTML.includes('✓ Mark Ep 145 Watched • Sheet: 145/500'));
+
+  // 4. Error card renders "Wrong anime? Switch match" and selecting a candidate saves Col P permanently
+  failNextResolve = true;
+  await ex.PlayerEngine.loadEpisode(146, 'sub', false);
+  assert.ok(playerContentEl.innerHTML.includes('watch-switch-match-btn'));
+  assert.ok(playerContentEl.innerHTML.includes('Wrong anime? Switch match'));
+  await ex.PlayerEngine.openSwitchMatchPicker('Naruto Shippuden');
+  assert.ok(playerContentEl.innerHTML.includes('data-pick-match-slug="naruto-shippuden-g83"'));
+  await ex.PlayerEngine.applySelectedMatchSlug('naruto-shippuden-g83');
+  assert.ok(updateCalls.some((u) => u.catalogue_source_url === 'https://anikoto.cz/watch/naruto-shippuden-g83'));
 });
 
