@@ -878,3 +878,308 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   assert.equal(exportsObj.state.player.open, false);
   assert.equal(scrolledTop, true);
 });
+
+test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, and 85% SmartWatchTracker work', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+
+  // 1. Mobile Header & Card Title Clamping structural checks
+  assert.ok(html.includes('class="header-top-row"'));
+  assert.ok(html.includes('id="header-subbar" class="header-subbar"'));
+  assert.ok(html.includes('id="header-search-btn"'));
+  assert.ok(html.includes('id="header-quick-pills"'));
+  assert.ok(html.includes('class="title-mobile">Lucifer</span>'));
+  assert.ok(html.includes('class="title-desktop">ANIME TRACKER</span>'));
+  assert.ok(html.includes('-webkit-line-clamp: 2'));
+  assert.ok(html.includes('id="anime-detail-modal"'));
+  assert.ok(html.includes('const HeaderNav ='));
+  assert.ok(html.includes('const EpisodeListView ='));
+  assert.ok(html.includes('const DetailModal ='));
+  assert.ok(html.includes('const SmartWatchTrackerPlugin ='));
+
+  // 2. Behavioral checks in VM sandbox with mocked google.script.run
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch);
+
+  const gasCalls = [];
+  const makeClassList = (initial = []) => {
+    const classes = new Set(initial);
+    return {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    };
+  };
+
+  const makeEl = (id = '', extra = {}) => {
+    const attrs = { id };
+    const listeners = {};
+    const el = {
+      id,
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      scrollTop: 0,
+      style: {},
+      classList: makeClassList(extra.classes || []),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+      dispatch: (t, ev = {}) => { (listeners[t] || []).forEach((fn) => fn({ stopPropagation: () => {}, preventDefault: () => {}, target: el, currentTarget: el, ...ev })); },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      appendChild: () => {},
+      insertAdjacentHTML: (_pos, chunk) => { el.innerHTML += chunk; },
+      remove: () => {},
+      closest: () => null,
+      ...extra,
+    };
+    return el;
+  };
+
+  const detailModalEl = makeEl('anime-detail-modal', { classes: ['hidden'] });
+  const stageSlotEl = makeEl('player-plugin-stage-slot');
+  const stageEl = makeEl('player-stage');
+  const elements = {
+    'anime-detail-modal': detailModalEl,
+    'player-plugin-stage-slot': stageSlotEl,
+    'player-stage': stageEl,
+    'main-content': makeEl('main-content'),
+    'watch-player-drawer': makeEl('watch-player-drawer', { classes: ['hidden'] }),
+    'watch-player-content': makeEl('watch-player-content'),
+    'toast-stack': makeEl('toast-stack'),
+  };
+
+  const sheetRecords = [
+    {
+      row_number: 9,
+      name: 'Frieren: Beyond Journey\'s End',
+      status: 'Ongoing',
+      episode_watching_now: 12,
+      episodes_in_season: 28,
+      progress_percent: 42.8,
+      genre: 'Adventure, Fantasy',
+      platform: 'Crunchyroll',
+      rating: 9.2,
+      notes: 'Aura arc',
+      franchise: 'Frieren',
+      resolved_poster_url: 'https://media.kitsu.app/frieren.jpg',
+      catalogue_poster_url: 'https://media.kitsu.app/frieren.jpg',
+      catalogue_synopsis: '',
+      catalogue_release_year: null,
+      catalogue_source_url: 'https://kitsu.io/anime/frieren',
+    },
+  ];
+
+  const makeRunner = () => {
+    let okCb = () => {};
+    let errCb = () => {};
+    const api = {
+      withSuccessHandler(fn) { okCb = fn; return api; },
+      withFailureHandler(fn) { errCb = fn; return api; },
+      watchGetEpisodes(slug, title) {
+        gasCalls.push({ fn: 'watchGetEpisodes', args: [slug, title] });
+        okCb({
+          ok: true,
+          slug: 'frieren-beyond-journeys-end-123',
+          title,
+          total_episodes: 130,
+          poster_url: 'https://media.kitsu.app/frieren.jpg',
+          episodes: Array.from({ length: 130 }, (_, i) => ({
+            episode_number: i + 1,
+            title: i === 12 ? 'A Real Hero' : null,
+            sub_available: true,
+            dub_available: i < 28,
+          })),
+        });
+      },
+      omniverseEnrichAnime(payload) {
+        gasCalls.push({ fn: 'omniverseEnrichAnime', args: [payload] });
+        sheetRecords[0] = {
+          ...sheetRecords[0],
+          catalogue_synopsis: 'An elf mage reflects on mortality.',
+          catalogue_release_year: 2023,
+        };
+        okCb({ ok: true, record: sheetRecords[0], enriched_fields: ['catalogue_synopsis', 'catalogue_release_year'] });
+      },
+      omniverseUpdateAnime(payload) {
+        gasCalls.push({ fn: 'omniverseUpdateAnime', args: [payload] });
+        const cur = sheetRecords[0];
+        const nextNow = payload.episode_watching_now ?? (payload.episode_delta ? cur.episode_watching_now + payload.episode_delta : cur.episode_watching_now);
+        const nextTotal = payload.episodes_in_season ?? cur.episodes_in_season;
+        const nextStatus = payload.status ?? cur.status;
+        sheetRecords[0] = {
+          ...cur,
+          status: nextStatus,
+          episode_watching_now: nextNow,
+          episodes_in_season: nextTotal,
+          progress_percent: nextTotal > 0 ? Math.round((nextNow / nextTotal) * 100) : 0,
+        };
+        okCb({ ok: true, record: sheetRecords[0] });
+      },
+      omniverseAddAnime(payload) {
+        gasCalls.push({ fn: 'omniverseAddAnime', args: [payload] });
+        const created = {
+          row_number: 59,
+          name: payload.name,
+          status: payload.status,
+          episode_watching_now: payload.episode_watching_now,
+          episodes_in_season: payload.episodes_in_season,
+          progress_percent: payload.episodes_in_season > 0 ? Math.round((payload.episode_watching_now / payload.episodes_in_season) * 100) : 0,
+          genre: payload.genre || '',
+          platform: payload.platform || '',
+          rating: payload.rating ?? null,
+          notes: payload.notes || '',
+          franchise: payload.franchise || '',
+          resolved_poster_url: payload.catalogue_poster_url || null,
+          catalogue_poster_url: payload.catalogue_poster_url || null,
+          catalogue_synopsis: payload.catalogue_synopsis || '',
+          catalogue_release_year: payload.catalogue_release_year || null,
+          catalogue_source_url: payload.catalogue_source_url || null,
+        };
+        sheetRecords.push(created);
+        okCb({ ok: true, record: created });
+      },
+      getOmniverseWebAppBootstrap() {
+        gasCalls.push({ fn: 'getOmniverseWebAppBootstrap', args: [] });
+        const completedCount = sheetRecords.filter((r) => r.status === 'Completed').length;
+        const epsCount = sheetRecords.reduce((s, r) => s + (r.episode_watching_now || 0), 0);
+        okCb({
+          ok: true,
+          records: sheetRecords.map((r) => ({ ...r })),
+          kpis: {
+            total_seasons: sheetRecords.length,
+            completed_anime: completedCount,
+            episodes_watched: epsCount,
+            hours_watched: Number(((epsCount * 24) / 60).toFixed(1)),
+            active_series: sheetRecords.filter((r) => r.status === 'Ongoing').length,
+            average_rating: 9.2,
+          },
+          capacity: { used_slots: sheetRecords.length, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+        });
+      },
+    };
+    return api;
+  };
+
+  const sandbox = {
+    window: {
+      history: { pushState: () => {}, back: () => {}, state: null },
+      addEventListener: () => {},
+      scrollTo: () => {},
+    },
+    google: { script: { run: makeRunner() } },
+    HTMLElement: class {},
+    Date,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    URL,
+    URLSearchParams,
+    navigator: { maxTouchPoints: 0 },
+    document: {
+      activeElement: null,
+      body: { classList: makeClassList(), style: {} },
+      documentElement: { classList: makeClassList(), style: {} },
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+
+  const exposed =
+    scriptMatch[1]
+      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+      .replace(/\}\)\(\);\s*$/, '') +
+    '\n;this.__testExports = { state, goHome, applyBack, DetailModal, EpisodeListView, SmartWatchTrackerPlugin, PlayerEngine, renderAnimeCard, renderUniversalCatalogCard };';
+  vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
+  const ex = sandbox.__testExports;
+  ex.state.bootstrap = {
+    records: sheetRecords.map((r) => ({ ...r })),
+    kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 12, hours_watched: 4.8, active_series: 1, average_rating: 9.2 },
+    capacity: { used_slots: 1, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+  };
+
+  // Card HTML includes detail modal trigger attributes
+  const cardHtml = ex.renderAnimeCard(sheetRecords[0]);
+  assert.ok(cardHtml.includes('data-detail-row="9"'));
+
+  // Open DetailModal from sheet record -> fetches episodes & auto-enriches blank synopsis/year
+  ex.DetailModal.openFromRecord(9);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ex.state.detail.open, true);
+  assert.equal(detailModalEl.classList.contains('hidden'), false);
+  assert.ok(gasCalls.some((c) => c.fn === 'watchGetEpisodes'));
+  assert.ok(gasCalls.some((c) => c.fn === 'omniverseEnrichAnime'));
+  assert.ok(detailModalEl.innerHTML.includes('An elf mage reflects on mortality.'));
+  assert.ok(detailModalEl.innerHTML.includes('Up Next'));
+  assert.ok(detailModalEl.innerHTML.includes('✓ Watched'));
+  assert.ok(detailModalEl.innerHTML.includes('SUB • DUB'));
+  assert.ok(detailModalEl.innerHTML.includes('Episode 13 · A Real Hero'));
+  assert.ok(detailModalEl.innerHTML.includes('001–100'));
+  assert.ok(detailModalEl.innerHTML.includes('101–130'));
+
+  // EpisodeListView Jump to Ep filter works cleanly
+  const jumpHtml = ex.EpisodeListView.renderRowsHtml({
+    episodes: ex.state.detail.episodesData.episodes,
+    currentWatchedEp: 12,
+    totalEpisodes: 28,
+    rangeStart: 1,
+    filterQuery: '125',
+  });
+  assert.ok(jumpHtml.includes('data-detail-play-ep="125"'));
+  assert.equal(jumpHtml.includes('data-detail-play-ep="13"'), false);
+
+  // Mark Completed updates Google Sheet record & KPIs immediately
+  await ex.DetailModal.markCompleted();
+  assert.equal(ex.state.bootstrap.records[0].status, 'Completed');
+  assert.equal(ex.state.bootstrap.records[0].episode_watching_now, 28);
+  assert.equal(ex.state.bootstrap.kpis.completed_anime, 1);
+
+  // Open DetailModal from Catalog item & add as Plan to Watch preserving episodes_in_season = 0 when unknown
+  ex.DetailModal.openFromCatalog({
+    external_id: 'kitsu-88',
+    title: 'Dandadan Season 2',
+    slug: 'dandadan-2',
+    episode_count: null,
+    genres: ['Action', 'Sci-Fi'],
+    poster_url: 'https://media.kitsu.app/dandadan.jpg',
+    synopsis: 'Aliens and ghosts.',
+    release_year: 2025,
+    source_url: 'https://kitsu.io/anime/dandadan-2',
+  });
+  await ex.DetailModal.markWatchLater();
+  const addedRow = ex.state.bootstrap.records.find((r) => r.name === 'Dandadan Season 2');
+  assert.ok(addedRow);
+  assert.equal(addedRow.status, 'Plan to Watch');
+  assert.equal(addedRow.episodes_in_season, 0);
+
+  // SmartWatchTrackerPlugin: at 85% shows prompt when autoTrack85Enabled=false, and auto-syncs when true
+  sheetRecords[0].status = 'Ongoing';
+  sheetRecords[0].episode_watching_now = 12;
+  ex.state.bootstrap.records[0].status = 'Ongoing';
+  ex.state.bootstrap.records[0].episode_watching_now = 12;
+  ex.state.player.open = true;
+  ex.state.player.title = "Frieren: Beyond Journey's End";
+  ex.state.player.episode = 13;
+  ex.state.player.autoTrack85Enabled = false;
+  ex.state.player.track85TriggeredEp = null;
+  ex.SmartWatchTrackerPlugin.onTimeUpdate({ video: { currentTime: 86, duration: 100 } });
+  assert.ok(stageSlotEl.innerHTML.includes('stage-mark-ep-btn'));
+  assert.ok(stageSlotEl.innerHTML.includes('Mark Ep 13 Watched'));
+
+  ex.state.player.episode = 14;
+  ex.state.player.autoTrack85Enabled = true;
+  ex.SmartWatchTrackerPlugin.onTimeUpdate({ video: { currentTime: 90, duration: 100 } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(ex.state.bootstrap.records[0].episode_watching_now, 14);
+
+  // goHome closes both DetailModal and Watch Player
+  ex.goHome();
+  assert.equal(ex.state.detail.open, false);
+  assert.equal(ex.state.player.open, false);
+});
+
