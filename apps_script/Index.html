@@ -1172,6 +1172,7 @@
         gap: 4px;
       }
 
+      html.watch-fs-lock,
       body.watch-fs-lock {
         overflow: hidden !important;
         overscroll-behavior: none;
@@ -1212,10 +1213,12 @@
         box-shadow: none;
         z-index: 99999;
         background: #000;
+        touch-action: none;
       }
 
       .player-stage.is-css-landscape {
         position: fixed !important;
+        inset: auto !important;
         top: 50% !important;
         left: 50% !important;
         width: 100vh !important;
@@ -1224,6 +1227,7 @@
         height: 100dvw !important;
         max-width: none !important;
         max-height: none !important;
+        margin: 0 !important;
         aspect-ratio: auto !important;
         transform: translate(-50%, -50%) rotate(90deg) !important;
         transform-origin: center center !important;
@@ -1232,6 +1236,7 @@
         border: 0 !important;
         box-shadow: none !important;
         background: #000 !important;
+        touch-action: none !important;
       }
 
       .player-stage.controls-hidden.is-playing {
@@ -1560,9 +1565,12 @@
 
       .player-stage:fullscreen .player-controls-bar,
       .player-stage:-webkit-full-screen .player-controls-bar,
-      .player-stage.is-css-fullscreen .player-controls-bar,
-      .player-stage.is-css-landscape .player-controls-bar {
+      .player-stage.is-css-fullscreen .player-controls-bar {
         padding: 16px max(16px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+      }
+
+      .player-stage.is-css-landscape .player-controls-bar {
+        padding: 16px max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-top));
       }
 
       .seek-track-wrap {
@@ -2532,6 +2540,10 @@
         function applyBack(fromPopState = false) {
           if (state.proxyModalOpen) {
             closeProxyModal();
+            return;
+          }
+          if (state.player.open && PlayerFullscreen.isActive()) {
+            PlayerFullscreen.exit();
             return;
           }
           if (state.player.open) {
@@ -4143,7 +4155,11 @@
           _bound: false,
           _hadNativeFs: false,
           _wantsLandscape: false,
+          _switchingToCssLandscape: false,
           _landscapeCheckTimer: null,
+          _savedDrawerScrollTop: null,
+          _savedBodyOverflow: null,
+          _savedHtmlOverflow: null,
           _onChangeHandler: null,
           _onViewportHandler: null,
           _clearLandscapeTimer() {
@@ -4178,14 +4194,17 @@
           },
           async _lockLandscape() {
             try {
-              const lockFn = window.screen?.orientation?.lock;
+              const orientation = window.screen?.orientation;
+              const lockFn = orientation?.lock;
               if (typeof lockFn === "function") {
                 try {
-                  await lockFn.call(window.screen.orientation, "landscape");
+                  await lockFn.call(orientation, "landscape");
                   return true;
                 } catch {
-                  await lockFn.call(window.screen.orientation, "landscape-primary");
-                  return true;
+                  try {
+                    await lockFn.call(orientation, "landscape-primary");
+                    return true;
+                  } catch {}
                 }
               }
             } catch {}
@@ -4193,10 +4212,76 @@
           },
           _unlockOrientation() {
             try {
-              if (typeof window.screen?.orientation?.unlock === "function") {
-                window.screen.orientation.unlock();
+              window.screen?.orientation?.unlock?.();
+            } catch {}
+          },
+          _lockBodyScroll() {
+            const drawer = document.getElementById("watch-player-drawer");
+            if (drawer && this._savedDrawerScrollTop === null) {
+              this._savedDrawerScrollTop = Number(drawer.scrollTop || 0);
+            }
+            if (document.body) {
+              if (this._savedBodyOverflow === null && document.body.style) {
+                this._savedBodyOverflow = document.body.style.overflow || "";
+              }
+              document.body.classList?.add?.("watch-fs-lock");
+              if (document.body.style) {
+                document.body.style.overflow = "hidden";
+              }
+            }
+            if (document.documentElement) {
+              if (this._savedHtmlOverflow === null && document.documentElement.style) {
+                this._savedHtmlOverflow = document.documentElement.style.overflow || "";
+              }
+              document.documentElement.classList?.add?.("watch-fs-lock");
+              if (document.documentElement.style) {
+                document.documentElement.style.overflow = "hidden";
+              }
+            }
+          },
+          _restoreBodyScroll() {
+            document.body?.classList?.remove?.("watch-fs-lock");
+            if (document.body?.style && this._savedBodyOverflow !== null) {
+              document.body.style.overflow = this._savedBodyOverflow;
+            }
+            this._savedBodyOverflow = null;
+            document.documentElement?.classList?.remove?.("watch-fs-lock");
+            if (document.documentElement?.style && this._savedHtmlOverflow !== null) {
+              document.documentElement.style.overflow = this._savedHtmlOverflow;
+            }
+            this._savedHtmlOverflow = null;
+            if (this._savedDrawerScrollTop !== null) {
+              const drawer = document.getElementById("watch-player-drawer");
+              if (drawer && typeof drawer.scrollTop === "number") {
+                drawer.scrollTop = this._savedDrawerScrollTop;
+              }
+              this._savedDrawerScrollTop = null;
+            }
+          },
+          _exitNativeForCssLandscape() {
+            if (!this.getNativeElement()) return;
+            this._switchingToCssLandscape = true;
+            try {
+              if (typeof document.exitFullscreen === "function") {
+                void document.exitFullscreen().catch(() => {
+                  this._switchingToCssLandscape = false;
+                });
+                return;
+              }
+              if (typeof document.webkitExitFullscreen === "function") {
+                document.webkitExitFullscreen();
+                return;
+              }
+              if (typeof document.mozCancelFullScreen === "function") {
+                document.mozCancelFullScreen();
+                return;
+              }
+              if (typeof document.msExitFullscreen === "function") {
+                document.msExitFullscreen();
+                return;
               }
             } catch {}
+            this._switchingToCssLandscape = false;
           },
           syncUi() {
             const active = this.isActive();
@@ -4214,8 +4299,10 @@
             if (drawer) {
               drawer.classList.toggle("is-css-fullscreen", useCssFs);
             }
-            if (document.body?.classList) {
-              document.body.classList.toggle("watch-fs-lock", Boolean(active && useCssFs));
+            if (active && useCssFs) {
+              this._lockBodyScroll();
+            } else {
+              this._restoreBodyScroll();
             }
             if (fsBtn) {
               fsBtn.classList.toggle("active", active);
@@ -4239,67 +4326,104 @@
             this._clearLandscapeTimer();
             this._landscapeCheckTimer = setTimeout(() => {
               this._landscapeCheckTimer = null;
-              if (!state.player.open) return;
-              if (!this.getNativeElement() && !state.player.cssFullscreen) {
-                this.enterCssFallback();
-                return;
-              }
-              if (this.isActive() && this._wantsLandscape && this.isPortraitViewport()) {
+              if (!state.player.open || !this.isActive()) return;
+              if (this._wantsLandscape && this.isPortraitViewport()) {
+                if (this.getNativeElement()) {
+                  this._exitNativeForCssLandscape();
+                }
                 this.enterCssFallback(true);
               }
-            }, 150);
+            }, 120);
           },
           enter() {
             const stage = document.getElementById("player-stage");
             if (!stage) return;
             this._clearLandscapeTimer();
+            this._switchingToCssLandscape = false;
             // Always ensure Screen Lock is OFF when entering fullscreen
             if (state.player.screenLocked || state.player.lockHintVisible) {
               PlayerControls.setScreenLocked(false);
             }
-            this._wantsLandscape = Boolean(this.isMobileDevice() || this.isPortraitViewport());
+            const portraitNow = this.isPortraitViewport();
+            this._wantsLandscape = Boolean(this.isMobileDevice() || portraitNow);
 
-            const afterNativeFullscreen = async (nativeOk) => {
-              const locked = await this._lockLandscape();
-              if (!state.player.open) return;
-              if (!nativeOk) {
-                this.enterCssFallback();
-                return;
-              }
-              if (!locked && this._wantsLandscape && this.isPortraitViewport()) {
-                this.enterCssFallback(true);
-                return;
-              }
-              this._schedulePortraitLandscapeFallback();
-            };
-
+            let nativePromise = null;
+            let nativeSyncActive = false;
             try {
               if (typeof stage.requestFullscreen === "function") {
                 const res = stage.requestFullscreen();
                 if (res && typeof res.then === "function") {
-                  res.then(() => afterNativeFullscreen(true)).catch(() => afterNativeFullscreen(false));
+                  nativePromise = res.then(() => true).catch(() => false);
                 } else {
-                  void afterNativeFullscreen(Boolean(this.getNativeElement()));
+                  nativeSyncActive = Boolean(this.getNativeElement());
+                }
+              } else if (typeof stage.webkitRequestFullscreen === "function") {
+                stage.webkitRequestFullscreen();
+                nativeSyncActive = Boolean(this.getNativeElement());
+              }
+            } catch {}
+
+            const immediateLockPromise = this._wantsLandscape ? this._lockLandscape() : Promise.resolve(false);
+
+            // Immediate CSS landscape fallback: rotate right away on portrait mobile without waiting
+            if (portraitNow || !nativeSyncActive) {
+              this.enterCssFallback(this._wantsLandscape && portraitNow);
+            }
+
+            const finalizeAfterNative = async (nativeOk) => {
+              if (!state.player.open || !this.isActive()) return;
+              if (nativeOk && this.getNativeElement()) {
+                this._hadNativeFs = true;
+              }
+              let locked = await immediateLockPromise;
+              if (!state.player.open || !this.isActive()) return;
+
+              if (nativeOk && this._wantsLandscape && !locked) {
+                locked = await this._lockLandscape();
+                if (!state.player.open || !this.isActive()) return;
+              }
+
+              if (this.getNativeElement()) {
+                this._hadNativeFs = true;
+              }
+
+              if (!this.isPortraitViewport()) {
+                state.player.cssLandscape = false;
+                state.player.cssFullscreen = !(nativeOk && this.getNativeElement());
+                this.syncUi();
+                return;
+              }
+
+              if (this._wantsLandscape) {
+                if (!locked && this.getNativeElement()) {
+                  this._exitNativeForCssLandscape();
+                }
+                this.enterCssFallback(true);
+                if (locked && this.getNativeElement()) {
+                  this._schedulePortraitLandscapeFallback();
                 }
                 return;
               }
-              if (typeof stage.webkitRequestFullscreen === "function") {
-                stage.webkitRequestFullscreen();
-                void afterNativeFullscreen(true);
-                this._schedulePortraitLandscapeFallback();
-                return;
+
+              if (!nativeOk && !this.getNativeElement()) {
+                this.enterCssFallback(false);
               }
-            } catch {}
-            void this._lockLandscape();
-            this.enterCssFallback();
+            };
+
+            if (nativePromise) {
+              void nativePromise.then((ok) => finalizeAfterNative(ok));
+            } else {
+              void finalizeAfterNative(nativeSyncActive);
+            }
           },
           exit() {
             this._clearLandscapeTimer();
             this._wantsLandscape = false;
             this._hadNativeFs = false;
+            this._switchingToCssLandscape = false;
             state.player.cssFullscreen = false;
             state.player.cssLandscape = false;
-            document.body?.classList?.remove?.("watch-fs-lock");
+            this._restoreBodyScroll();
             this._unlockOrientation();
             if (this.getNativeElement()) {
               try {
@@ -4329,43 +4453,59 @@
             this._hadNativeFs = Boolean(this.getNativeElement());
             this._onChangeHandler = () => {
               const nativeEl = this.getNativeElement();
+              if (!nativeEl && this._switchingToCssLandscape) {
+                this._switchingToCssLandscape = false;
+                this._hadNativeFs = false;
+                this.syncUi();
+                return;
+              }
               if (!nativeEl && this._hadNativeFs) {
                 this._clearLandscapeTimer();
                 this._wantsLandscape = false;
                 state.player.cssFullscreen = false;
                 state.player.cssLandscape = false;
+                this._restoreBodyScroll();
                 this._unlockOrientation();
               } else if (!nativeEl && state.player.cssFullscreen && !document.getElementById("player-stage")) {
                 state.player.cssFullscreen = false;
                 state.player.cssLandscape = false;
+                this._restoreBodyScroll();
+                this._unlockOrientation();
               }
               this._hadNativeFs = Boolean(nativeEl);
               this.syncUi();
             };
             this._onViewportHandler = () => {
               if (!this.isActive()) return;
-              if (!this.isPortraitViewport() && state.player.cssLandscape) {
-                state.player.cssLandscape = false;
-                this.syncUi();
-              } else if (
-                this.isPortraitViewport() &&
-                this._wantsLandscape &&
-                state.player.cssFullscreen &&
-                !state.player.cssLandscape
-              ) {
-                state.player.cssLandscape = true;
-                this.syncUi();
+              if (!this.isPortraitViewport()) {
+                this._clearLandscapeTimer();
+                if (state.player.cssLandscape) {
+                  state.player.cssLandscape = false;
+                  if (this.getNativeElement()) {
+                    state.player.cssFullscreen = false;
+                  }
+                  this.syncUi();
+                }
+              } else if (this._wantsLandscape && !state.player.cssLandscape) {
+                if (this.getNativeElement()) {
+                  this._exitNativeForCssLandscape();
+                }
+                this.enterCssFallback(true);
               }
             };
             document.addEventListener("fullscreenchange", this._onChangeHandler);
             document.addEventListener("webkitfullscreenchange", this._onChangeHandler);
             window.addEventListener("orientationchange", this._onViewportHandler);
             window.addEventListener("resize", this._onViewportHandler);
+            try {
+              window.screen?.orientation?.addEventListener?.("change", this._onViewportHandler);
+            } catch {}
           },
           cleanup() {
             this._clearLandscapeTimer();
             this._wantsLandscape = false;
             this._hadNativeFs = false;
+            this._switchingToCssLandscape = false;
             if (state.player.cssFullscreen || state.player.cssLandscape || this.getNativeElement()) {
               this.exit();
             } else {
@@ -4373,7 +4513,7 @@
               state.player.isFullscreen = false;
               state.player.cssFullscreen = false;
               state.player.cssLandscape = false;
-              document.body?.classList?.remove?.("watch-fs-lock");
+              this._restoreBodyScroll();
             }
             if (this._bound) {
               if (this._onChangeHandler && typeof document.removeEventListener === "function") {
@@ -4384,6 +4524,9 @@
                 window.removeEventListener("orientationchange", this._onViewportHandler);
                 window.removeEventListener("resize", this._onViewportHandler);
               }
+              try {
+                window.screen?.orientation?.removeEventListener?.("change", this._onViewportHandler);
+              } catch {}
             }
             this._bound = false;
             this._onChangeHandler = null;

@@ -476,7 +476,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     },
   });
 
-  const drawerEl = makeEl('watch-player-drawer');
+  const drawerEl = makeEl('watch-player-drawer', { scrollTop: 120 });
   let nativeFsMode = false;
   const stageEl = makeEl('player-stage', {
     requestFullscreen: async () => {
@@ -573,6 +573,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
 
   let scrolledTop = false;
   let orientationUnlockCount = 0;
+  const orientationLockCalls = [];
   const docListeners = {};
   const winListeners = {};
   const win = {
@@ -580,7 +581,10 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     innerHeight: 720,
     screen: {
       orientation: {
-        lock: async () => { throw new Error('orientation lock blocked in iframe'); },
+        lock: async (mode) => {
+          orientationLockCalls.push(mode);
+          throw new Error('orientation lock blocked in iframe');
+        },
         unlock: () => { orientationUnlockCount += 1; },
       },
     },
@@ -606,8 +610,13 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     navigator: { maxTouchPoints: 0, userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
     document: {
       activeElement: null,
-      body: { classList: makeClassList() },
+      body: { classList: makeClassList(), style: { overflow: 'auto' } },
+      documentElement: { classList: makeClassList(), style: { overflow: 'auto' } },
       fullscreenElement: null,
+      exitFullscreen: async () => {
+        domSandbox.document.fullscreenElement = null;
+        (docListeners.fullscreenchange || []).forEach((fn) => fn());
+      },
       createElement: (tag) => makeEl(tag),
       getElementById: (id) => elements[id] || null,
       querySelector: (sel) => (sel === '#player-controls-bar .seek-track-wrap' ? seekWrap : null),
@@ -625,7 +634,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     scriptMatch[1]
       .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
       .replace(/\}\)\(\);\s*$/, '') +
-    '\n;this.__testExports = { state, goHome, CONTROLS_HIDE_DELAY_MS, LOCK_HINT_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, PlayerEngine, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
+    '\n;this.__testExports = { state, goHome, applyBack, CONTROLS_HIDE_DELAY_MS, LOCK_HINT_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, PlayerEngine, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
   vm.runInNewContext(exposedCode, domSandbox, { filename: 'Index.html' });
   const exportsObj = domSandbox.__testExports;
   exportsObj.state.player.open = true;
@@ -730,19 +739,32 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   advanceTimers(3500);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
-  // 6b. Portrait mobile fullscreen automatically activates CSS Landscape Fullscreen, unlocks Screen Lock, maps rotated coords, and clears on physical rotation
+  // 6b. Portrait mobile fullscreen IMMEDIATELY activates CSS Landscape Fullscreen, tries landscape + landscape-primary lock,
+  // drops native FS if lock rejected in portrait, unlocks Screen Lock, maps rotated coords, and clears on physical rotation
   win.innerWidth = 390;
   win.innerHeight = 844;
   nativeFsMode = true;
+  drawerEl.scrollTop = 120;
+  orientationLockCalls.length = 0;
   gestureRect = { left: 0, top: 0, width: 390, height: 844 };
   exportsObj.PlayerControls.setScreenLocked(true);
   assert.equal(exportsObj.state.player.screenLocked, true);
 
   exportsObj.PlayerFullscreen.enter();
-  await flushMicrotasks();
+  // Immediately active & rotated in the synchronous click/tap tick (zero wait!)
   assert.equal(exportsObj.state.player.screenLocked, false); // Screen Lock forced OFF on fullscreen enter
   assert.equal(stageEl.classList.contains('is-css-landscape'), true);
+  assert.equal(stageEl.classList.contains('is-css-fullscreen'), true);
   assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), true);
+  assert.equal(domSandbox.document.body.style.overflow, 'hidden');
+
+  await flushMicrotasks();
+  assert.ok(orientationLockCalls.includes('landscape'));
+  assert.ok(orientationLockCalls.includes('landscape-primary'));
+  // Since orientation lock failed while still portrait, native :fullscreen was exited so UA transform:none doesn't trap portrait
+  assert.equal(domSandbox.document.fullscreenElement, null);
+  assert.equal(stageEl.classList.contains('is-css-landscape'), true);
+  assert.equal(exportsObj.PlayerFullscreen.isActive(), true);
 
   // Rotated tap math: top edge (clientY=60/844) = visual left (-10s); bottom edge (clientY=780/844) = visual right (+10s)
   tapCenter.dispatch('click', { clientX: 195, clientY: 60, target: gestureLayer });
@@ -766,11 +788,31 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   (winListeners.orientationchange || []).forEach((fn) => fn());
   assert.equal(stageEl.classList.contains('is-css-landscape'), false);
 
-  exportsObj.PlayerFullscreen.exit();
-  domSandbox.document.fullscreenElement = null;
-  nativeFsMode = false;
+  // Back action exits fullscreen cleanly without closing the player, restoring body overflow & scroll
+  exportsObj.applyBack(true);
+  assert.equal(exportsObj.PlayerFullscreen.isActive(), false);
+  assert.equal(exportsObj.state.player.open, true);
+  assert.equal(stageEl.classList.contains('is-css-landscape'), false);
   assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), false);
+  assert.equal(domSandbox.document.body.style.overflow, 'auto');
+  assert.equal(drawerEl.scrollTop, 120);
   assert.ok(orientationUnlockCount > 0);
+
+  // 6c. Native fullscreenchange exit cleans up CSS landscape & restores body overflow
+  win.innerWidth = 390;
+  win.innerHeight = 844;
+  win.screen.orientation.lock = async () => {}; // Simulate native orientation lock succeeding
+  exportsObj.PlayerFullscreen.enter();
+  await flushMicrotasks();
+  assert.equal(domSandbox.document.fullscreenElement, stageEl);
+  domSandbox.document.fullscreenElement = null;
+  (docListeners.fullscreenchange || []).forEach((fn) => fn());
+  assert.equal(exportsObj.PlayerFullscreen.isActive(), false);
+  assert.equal(stageEl.classList.contains('is-css-landscape'), false);
+  assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), false);
+  assert.equal(domSandbox.document.body.style.overflow, 'auto');
+
+  nativeFsMode = false;
   win.innerWidth = 1280;
   win.innerHeight = 720;
   gestureRect = { left: 0, top: 0, width: 0, height: 0 };

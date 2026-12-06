@@ -1152,6 +1152,7 @@ button:disabled {
   gap: 4px;
 }
 
+html.watch-fs-lock,
 body.watch-fs-lock {
   overflow: hidden !important;
   overscroll-behavior: none;
@@ -1192,10 +1193,12 @@ body.watch-fs-lock {
   box-shadow: none;
   z-index: 99999;
   background: #000;
+  touch-action: none;
 }
 
 .player-stage.is-css-landscape {
   position: fixed !important;
+  inset: auto !important;
   top: 50% !important;
   left: 50% !important;
   width: 100vh !important;
@@ -1204,6 +1207,7 @@ body.watch-fs-lock {
   height: 100dvw !important;
   max-width: none !important;
   max-height: none !important;
+  margin: 0 !important;
   aspect-ratio: auto !important;
   transform: translate(-50%, -50%) rotate(90deg) !important;
   transform-origin: center center !important;
@@ -1212,6 +1216,7 @@ body.watch-fs-lock {
   border: 0 !important;
   box-shadow: none !important;
   background: #000 !important;
+  touch-action: none !important;
 }
 
 .player-stage.controls-hidden.is-playing {
@@ -1542,6 +1547,10 @@ body.watch-fs-lock {
 .player-stage:-webkit-full-screen .player-controls-bar,
 .player-stage.is-css-fullscreen .player-controls-bar {
   padding: 18px max(14px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+}
+
+.player-stage.is-css-landscape .player-controls-bar {
+  padding: 16px max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)) max(16px, env(safe-area-inset-top));
 }
 
 .seek-track-wrap {
