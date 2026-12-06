@@ -2206,3 +2206,154 @@ test('Resume episode resolver uses saved Ep 79/80 across Search, DetailModal, Co
   assert.ok(updateCalls.some((u) => u.catalogue_source_url === 'https://anikoto.cz/watch/naruto-shippuden-g83'));
 });
 
+test('Index.html initializes when readyState !== loading, binds all chrome buttons, and never blanks on partial bootstrap data', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch);
+
+  // Ensure no duplicate stray renderSwitchMatchPickerHtml definition outside PlayerEngine
+  const pickerMatches = html.match(/renderSwitchMatchPickerHtml\s*\(\)\s*\{/g) || [];
+  assert.equal(pickerMatches.length, 1);
+
+  const makeClassList = (initial = []) => {
+    const classes = new Set(initial);
+    return {
+      add: (...cs) => cs.forEach((c) => classes.add(c)),
+      remove: (...cs) => cs.forEach((c) => classes.delete(c)),
+      toggle: (c, force) => (force === undefined ? (classes.has(c) ? classes.delete(c) : classes.add(c)) : (force ? classes.add(c) : classes.delete(c))),
+      contains: (c) => classes.has(c),
+    };
+  };
+
+  const elements = {};
+  const makeEl = (id = '', extra = {}) => {
+    const attrs = { id };
+    const listeners = {};
+    const el = {
+      id,
+      innerHTML: '',
+      textContent: '',
+      value: '',
+      scrollTop: 0,
+      style: {},
+      classList: makeClassList(extra.classes || []),
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+      dispatch: (t, ev = {}) => { (listeners[t] || []).forEach((fn) => fn({ stopPropagation: () => {}, preventDefault: () => {}, target: el, currentTarget: el, ...ev })); },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      appendChild: () => {},
+      remove: () => {},
+      closest: () => null,
+      focus: () => {},
+      setSelectionRange: () => {},
+      ...extra,
+    };
+    if (id) elements[id] = el;
+    return el;
+  };
+
+  const mainEl = makeEl('main-content');
+  const continuePillEl = makeEl('pill-continue-watching');
+  const searchBtnEl = makeEl('header-search-btn');
+  const brandHomeEl = makeEl('brand-home-btn');
+  const searchOverlayEl = makeEl('search-overlay', { classes: ['hidden'] });
+  makeEl('anime-detail-modal', { classes: ['hidden'] });
+  makeEl('watch-player-drawer', { classes: ['hidden'] });
+  makeEl('watch-player-content');
+  makeEl('toast-stack');
+
+  const sandbox = {
+    window: { history: { pushState: () => {}, back: () => {}, state: null }, addEventListener: () => {}, scrollTo: () => {} },
+    google: {
+      script: {
+        run: {
+          withSuccessHandler(fn) {
+            return {
+              withFailureHandler() {
+                return {
+                  getOmniverseWebAppBootstrap() {
+                    // Partial/edge record (rating undefined, kpis omitted) must still render cleanly
+                    fn({
+                      ok: true,
+                      records: [
+                        {
+                          row_number: 9,
+                          name: 'Naruto: Shippuden',
+                          status: 'Ongoing',
+                          episode_watching_now: 79,
+                          episodes_in_season: 500,
+                          progress_percent: 15.8,
+                          genre: null,
+                          platform: 'Anikoto',
+                          rating: undefined,
+                          notes: '',
+                          franchise: '',
+                          resolved_poster_url: null,
+                          catalogue_poster_url: null,
+                          catalogue_synopsis: '',
+                          catalogue_release_year: null,
+                          catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-g83',
+                        },
+                      ],
+                    });
+                  },
+                };
+              },
+            };
+          },
+        },
+      },
+    },
+    HTMLElement: class {},
+    Date,
+    setTimeout: globalThis.setTimeout,
+    clearTimeout: globalThis.clearTimeout,
+    URL,
+    URLSearchParams,
+    navigator: { maxTouchPoints: 0 },
+    console,
+    document: {
+      readyState: 'complete',
+      activeElement: null,
+      body: { classList: makeClassList(), style: {} },
+      documentElement: { classList: makeClassList(), style: {} },
+      createElement: (tag) => makeEl(tag),
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => { throw new Error('DOMContentLoaded should not be waited on when readyState is complete'); },
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+
+  const exposed =
+    scriptMatch[1]
+      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+      .replace(/\}\)\(\);\s*$/, '') +
+    '\n;this.__testExports = { state };';
+  vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
+  await new Promise((r) => setTimeout(r, 20));
+
+  const ex = sandbox.__testExports;
+  assert.equal(continuePillEl.textContent, 'Continue Watching (1)');
+  assert.ok(mainEl.innerHTML.includes('Naruto: Shippuden'));
+  assert.ok(mainEl.innerHTML.includes('▶ Resume Ep 79'));
+
+  // Search button, Continue Watching pill, and LO home button all respond cleanly
+  searchBtnEl.dispatch('click');
+  assert.equal(ex.state.search.open, true);
+  assert.equal(searchOverlayEl.classList.contains('hidden'), false);
+
+  continuePillEl.onclick();
+  assert.equal(ex.state.search.open, false);
+  assert.equal(ex.state.tab, 'continue');
+  assert.ok(mainEl.innerHTML.includes('Continue Watching (1)'));
+
+  brandHomeEl.dispatch('click');
+  assert.equal(ex.state.tab, 'dashboard');
+});
+
+

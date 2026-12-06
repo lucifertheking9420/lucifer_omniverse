@@ -4049,7 +4049,30 @@
               [],
               refresh ? "Refreshing Anime Watchlist..." : "Loading Anime Watchlist from Google Sheet..."
             );
-            state.bootstrap = boot;
+            if (!boot || typeof boot !== "object") {
+              throw new Error("Empty response from Google Apps Script.");
+            }
+            const recs = Array.isArray(boot.records) ? boot.records : [];
+            state.bootstrap = {
+              ...boot,
+              records: recs,
+              kpis: boot.kpis || {
+                total_seasons: recs.length,
+                completed_anime: recs.filter((r) => r.status === "Completed").length,
+                episodes_watched: recs.reduce((s, r) => s + (Number(r.episode_watching_now) || 0), 0),
+                hours_watched: 0,
+                active_series: recs.filter((r) => r.status === "Ongoing").length,
+                average_rating: 0,
+              },
+              capacity: boot.capacity || {
+                used_slots: recs.length,
+                total_slots: 69,
+                primary_used: 0,
+                primary_remaining: 50,
+                reserved_used: 0,
+                reserved_remaining: 19,
+              },
+            };
             if (boot.proxyConfig) {
               state.proxyConfig = boot.proxyConfig;
               state.proxyConfigLoaded = true;
@@ -4378,14 +4401,22 @@
           return "status-dropped";
         }
 
+        function formatRatingText(val) {
+          if (val === null || val === undefined || val === "") return "";
+          const num = Number(val);
+          return Number.isFinite(num) ? num.toFixed(1) : "";
+        }
+
         function renderAnimeCard(rec) {
+          const safeName = String(rec?.name || "Untitled");
           const initials =
-            rec.name
+            safeName
               .split(/\s+/)
               .slice(0, 2)
               .map((w) => w[0] || "")
               .join("")
               .toUpperCase() || "?";
+          const ratingTxt = formatRatingText(rec?.rating);
           const isUpdating = Boolean(state.updatingRows[rec.row_number]);
           const canInc = !isUpdating && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season;
           const resumeEp = resolveResumeEpisode(rec);
@@ -4395,19 +4426,19 @@
               : "▶ Watch Now";
 
           return `
-            <article class="anime-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(rec.name)}">
+            <article class="anime-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(safeName)}">
               <div class="poster-box">
                 ${
                   rec.resolved_poster_url
-                    ? `<img src="${esc(rec.resolved_poster_url)}" alt="${esc(rec.name)}" loading="lazy" />`
+                    ? `<img src="${esc(rec.resolved_poster_url)}" alt="${esc(safeName)}" loading="lazy" />`
                     : `<span class="poster-initials">${esc(initials)}</span><span class="poster-row">Row ${rec.row_number}</span>`
                 }
-                ${rec.rating !== null ? `<span class="rating-pill">★ ${rec.rating.toFixed(1)}</span>` : ""}
+                ${ratingTxt ? `<span class="rating-pill">★ ${ratingTxt}</span>` : ""}
               </div>
               <div class="card-body">
                 <div>
                   <div class="card-top">
-                    <h4 class="card-title">${esc(rec.name)}</h4>
+                    <h4 class="card-title">${esc(safeName)}</h4>
                     <span class="status-badge ${statusBadgeClass(rec.status)}">${esc(rec.status)}</span>
                   </div>
                   <div class="meta-row">
@@ -4609,13 +4640,15 @@
                 </section>
               `;
             }
+            const safeName = String(rec.name || "Untitled");
             const initials =
-              rec.name
+              safeName
                 .split(/\s+/)
                 .slice(0, 2)
                 .map((w) => w[0] || "")
                 .join("")
                 .toUpperCase() || "?";
+            const ratingTxt = formatRatingText(rec.rating);
             const poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
             const epNow = Number(rec.episode_watching_now) || 0;
             const epTotal = Number(rec.episodes_in_season) || 0;
@@ -4637,22 +4670,22 @@
                 : `▶ Watch Ep ${resumeEp}`;
 
             return `
-              <section class="spotlight-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="Spotlight: ${esc(rec.name)}">
+              <section class="spotlight-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="Spotlight: ${esc(safeName)}">
                 ${poster ? `<div class="spotlight-bg" style="background-image:url('${esc(poster)}')"></div>` : ""}
                 <div class="spotlight-scrim"></div>
                 <div class="spotlight-content">
                   <div class="spotlight-poster">
                     ${
                       poster
-                        ? `<img src="${esc(poster)}" alt="${esc(rec.name)}" />`
+                        ? `<img src="${esc(poster)}" alt="${esc(safeName)}" />`
                         : `<span class="poster-initials">${esc(initials)}</span>`
                     }
                   </div>
                   <div class="spotlight-info">
                     <span class="spotlight-eyebrow">${eyebrow}</span>
-                    <h2 class="spotlight-title">${esc(rec.name)}</h2>
+                    <h2 class="spotlight-title">${esc(safeName)}</h2>
                     <div class="spotlight-meta">
-                      ${rec.rating !== null ? `<span style="color:var(--amber);font-weight:800;">★ ${rec.rating.toFixed(1)}</span>` : ""}
+                      ${ratingTxt ? `<span style="color:var(--amber);font-weight:800;">★ ${ratingTxt}</span>` : ""}
                       ${rec.catalogue_release_year ? `<span>${rec.catalogue_release_year}</span>` : ""}
                       ${rec.genre ? `<span>• ${esc(rec.genre)}</span>` : ""}
                     </div>
@@ -4675,13 +4708,15 @@
             `;
           },
           renderPosterCard(rec, { showProgress = false } = {}) {
+            const safeName = String(rec?.name || "Untitled");
             const initials =
-              rec.name
+              safeName
                 .split(/\s+/)
                 .slice(0, 2)
                 .map((w) => w[0] || "")
                 .join("")
                 .toUpperCase() || "?";
+            const ratingTxt = formatRatingText(rec?.rating);
             const poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
             const epNow = Number(rec.episode_watching_now) || 0;
             const epTotal = Number(rec.episodes_in_season) || 0;
@@ -4692,30 +4727,30 @@
               ? `${epTotal} eps`
               : esc(rec.status);
             const subLine = rec.genre
-              ? rec.genre.split(",")[0].trim()
+              ? String(rec.genre).split(",")[0].trim()
               : rec.catalogue_release_year
               ? String(rec.catalogue_release_year)
               : rec.status;
 
             return `
-              <article class="ott-poster-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(rec.name)}">
+              <article class="ott-poster-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(safeName)}">
                 <div class="ott-poster-frame">
                   ${
                     poster
-                      ? `<img src="${esc(poster)}" alt="${esc(rec.name)}" loading="lazy" />`
+                      ? `<img src="${esc(poster)}" alt="${esc(safeName)}" loading="lazy" />`
                       : `<span class="poster-initials">${esc(initials)}</span>`
                   }
                   <div class="ott-poster-scrim"></div>
-                  ${rec.rating !== null ? `<span class="ott-rating-badge">★ ${rec.rating.toFixed(1)}</span>` : ""}
+                  ${ratingTxt ? `<span class="ott-rating-badge">★ ${ratingTxt}</span>` : ""}
                   <span class="ott-ep-badge">${epLabel}</span>
-                  <button type="button" class="ott-play-pill" data-watch-row="${rec.row_number}" aria-label="Play ${esc(rec.name)}">▶</button>
+                  <button type="button" class="ott-play-pill" data-watch-row="${rec.row_number}" aria-label="Play ${esc(safeName)}">▶</button>
                   ${
                     showProgress || rec.status === "Ongoing"
                       ? `<div class="ott-poster-progress"><div class="ott-poster-progress-fill" style="width:${pct}%"></div></div>`
                       : ""
                   }
                 </div>
-                <h4 class="ott-poster-title">${esc(rec.name)}</h4>
+                <h4 class="ott-poster-title">${esc(safeName)}</h4>
                 <span class="ott-poster-sub">${esc(subLine)}</span>
               </article>
             `;
@@ -4736,7 +4771,10 @@
             `;
           },
           render(boot) {
-            const records = boot.records || [];
+            const safeBoot = boot || {};
+            const records = Array.isArray(safeBoot.records) ? safeBoot.records : [];
+            const kpis = safeBoot.kpis || {};
+            const cap = safeBoot.capacity || {};
             const ongoing = records.filter((r) => r.status === "Ongoing");
             const watchLater = records.filter((r) => r.status === "Plan to Watch");
             const topRatedCompleted = records
@@ -4773,16 +4811,16 @@
               }
 
               <section class="home-stats-strip" aria-label="Watchlist Summary">
-                <div class="home-stat-pill"><div class="home-stat-label">Seasons</div><div class="home-stat-val">${boot.kpis.total_seasons}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Completed</div><div class="home-stat-val">${boot.kpis.completed_anime}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Episodes</div><div class="home-stat-val">${boot.kpis.episodes_watched}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Hours</div><div class="home-stat-val">${boot.kpis.hours_watched}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Ongoing</div><div class="home-stat-val">${boot.kpis.active_series}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Avg ★</div><div class="home-stat-val">${boot.kpis.average_rating}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Seasons</div><div class="home-stat-val">${kpis.total_seasons ?? records.length}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Completed</div><div class="home-stat-val">${kpis.completed_anime ?? 0}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Episodes</div><div class="home-stat-val">${kpis.episodes_watched ?? 0}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Hours</div><div class="home-stat-val">${kpis.hours_watched ?? 0}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Ongoing</div><div class="home-stat-val">${kpis.active_series ?? ongoing.length}</div></div>
+                <div class="home-stat-pill"><div class="home-stat-label">Avg ★</div><div class="home-stat-val">${kpis.average_rating ?? 0}</div></div>
               </section>
 
               <section class="home-meta-bar">
-                <span>Sheet Slots: <strong>${boot.capacity.used_slots}/${boot.capacity.total_slots}</strong> (Reserved ${boot.capacity.reserved_remaining} free)</span>
+                <span>Sheet Slots: <strong>${cap.used_slots ?? records.length}/${cap.total_slots ?? 69}</strong> (Reserved ${cap.reserved_remaining ?? 0} free)</span>
                 <span>${isProxyConfigured() ? "HLS Proxy: Mode A Ready" : "Mode B Iframe"} • <button id="dash-open-proxy-btn" type="button" class="link-btn">Configure ⚙</button></span>
               </section>
             `;
@@ -4996,101 +5034,6 @@
                 ${catalogBody}
               </section>
             `;
-          },
-          renderSwitchMatchPickerHtml() {
-            const p = state.player;
-            if (!p.matchPickerOpen) return "";
-            return `
-              <div id="watch-switch-match-panel" style="width:min(460px,100%);margin-top:10px;padding:10px;border-radius:12px;border:1px solid rgba(51,65,85,0.9);background:rgba(15,23,42,0.94);text-align:left;max-height:240px;overflow-y:auto;">
-                <div style="display:flex;gap:6px;margin-bottom:8px;">
-                  <input id="watch-match-query-input" class="search-input" type="search" value="${esc(p.matchPickerQuery || p.title)}" placeholder="Search Anikoto series..." style="flex:1;padding:6px 10px;font-size:12px;" />
-                  <button id="watch-match-search-btn" type="button" class="btn-chip btn-chip-cyan">Search</button>
-                </div>
-                ${
-                  p.matchPickerLoading
-                    ? `<div class="hero-sub">Searching Anikoto...</div>`
-                    : p.matchPickerError
-                    ? `<div class="alert-error" style="margin:0;">${esc(p.matchPickerError)}</div>`
-                    : !p.matchCandidates.length
-                    ? `<div class="hero-sub">No matching Anikoto entries found. Try shortening the search title.</div>`
-                    : `<div style="display:flex;flex-direction:column;gap:6px;">
-                        ${p.matchCandidates
-                          .slice(0, 12)
-                          .map(
-                            (cand) => `
-                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(30,41,59,0.65);">
-                            <div style="min-width:0;flex:1;">
-                              <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(cand.title)}</div>
-                              <div style="font-size:11px;color:var(--muted);">${cand.episode_count ? `${cand.episode_count} eps` : "? eps"} • ${cand.dub_available ? "SUB/DUB" : "SUB"}</div>
-                            </div>
-                            <button type="button" class="btn-chip btn-chip-emerald" data-pick-match-slug="${esc(cand.slug)}">Use This</button>
-                          </div>`
-                          )
-                          .join("")}
-                      </div>`
-                }
-              </div>
-            `;
-          },
-          async openSwitchMatchPicker(customQuery = null) {
-            const p = state.player;
-            const rawQ = customQuery !== null ? String(customQuery) : String(p.matchPickerQuery || p.title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
-            p.matchPickerOpen = true;
-            p.matchPickerQuery = rawQ;
-            p.matchPickerLoading = true;
-            p.matchPickerError = null;
-            this.render();
-            try {
-              const res = await gasCall("watchSearchAnime", [rawQ, 0], `Searching Anikoto for '${rawQ}'...`);
-              p.matchCandidates = (res.results || []).filter((item) => Boolean(item.slug));
-            } catch (err) {
-              p.matchCandidates = [];
-              p.matchPickerError = err instanceof Error ? err.message : "Anikoto search failed.";
-            } finally {
-              p.matchPickerLoading = false;
-              if (state.player.open) this.render();
-            }
-          },
-          async applySelectedMatchSlug(chosenSlug) {
-            const cand = (state.player.matchCandidates || []).find((c) => c.slug === chosenSlug);
-            const cleanSlug = extractAnikotoSlugFromUrl(chosenSlug);
-            if (!cleanSlug) return;
-            const watchUrl = buildAnikotoWatchUrl(cleanSlug);
-            state.player.slug = cleanSlug;
-            state.player.matchPickerOpen = false;
-            if (cand) {
-              state.player.metaItem = {
-                ...(state.player.metaItem || {}),
-                ...cand,
-                slug: cleanSlug,
-                watch_url: watchUrl,
-                source_url: watchUrl,
-              };
-            }
-            if (state.detail.open) {
-              state.detail.slug = cleanSlug;
-              state.detail.episodesData = null;
-            }
-            const rec = PlayerState.findSheetRecord();
-            if (rec) {
-              try {
-                const patchBody = {
-                  rowNumber: rec.row_number,
-                  expectedName: rec.name,
-                  catalogue_source_url: watchUrl,
-                };
-                if (cand?.episode_count && cand.episode_count > rec.episodes_in_season) {
-                  patchBody.episodes_in_season = cand.episode_count;
-                }
-                const res = await gasCall("omniverseUpdateAnime", [patchBody], `Saving Anikoto link for ${rec.name}...`);
-                const updated = res.record || res;
-                if (updated && updated.row_number) applyRecordLocally(updated);
-                pushToast("success", `Saved Anikoto match (${cleanSlug}) to Row ${rec.row_number}`);
-              } catch (err) {
-                pushToast("error", err instanceof Error ? err.message : "Failed to save match URL.");
-              }
-            }
-            await this.loadEpisode(state.player.episode, state.player.audioType, false);
           },
           render() {
             const overlay = document.getElementById("search-overlay");
@@ -6002,101 +5945,6 @@
               metaItem,
             });
           },
-          renderSwitchMatchPickerHtml() {
-            const p = state.player;
-            if (!p.matchPickerOpen) return "";
-            return `
-              <div id="watch-switch-match-panel" style="width:min(460px,100%);margin-top:10px;padding:10px;border-radius:12px;border:1px solid rgba(51,65,85,0.9);background:rgba(15,23,42,0.94);text-align:left;max-height:240px;overflow-y:auto;">
-                <div style="display:flex;gap:6px;margin-bottom:8px;">
-                  <input id="watch-match-query-input" class="search-input" type="search" value="${esc(p.matchPickerQuery || p.title)}" placeholder="Search Anikoto series..." style="flex:1;padding:6px 10px;font-size:12px;" />
-                  <button id="watch-match-search-btn" type="button" class="btn-chip btn-chip-cyan">Search</button>
-                </div>
-                ${
-                  p.matchPickerLoading
-                    ? `<div class="hero-sub">Searching Anikoto...</div>`
-                    : p.matchPickerError
-                    ? `<div class="alert-error" style="margin:0;">${esc(p.matchPickerError)}</div>`
-                    : !p.matchCandidates.length
-                    ? `<div class="hero-sub">No matching Anikoto entries found. Try shortening the search title.</div>`
-                    : `<div style="display:flex;flex-direction:column;gap:6px;">
-                        ${p.matchCandidates
-                          .slice(0, 12)
-                          .map(
-                            (cand) => `
-                          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:8px;background:rgba(30,41,59,0.65);">
-                            <div style="min-width:0;flex:1;">
-                              <div style="font-size:12px;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(cand.title)}</div>
-                              <div style="font-size:11px;color:var(--muted);">${cand.episode_count ? `${cand.episode_count} eps` : "? eps"} • ${cand.dub_available ? "SUB/DUB" : "SUB"}</div>
-                            </div>
-                            <button type="button" class="btn-chip btn-chip-emerald" data-pick-match-slug="${esc(cand.slug)}">Use This</button>
-                          </div>`
-                          )
-                          .join("")}
-                      </div>`
-                }
-              </div>
-            `;
-          },
-          async openSwitchMatchPicker(customQuery = null) {
-            const p = state.player;
-            const rawQ = customQuery !== null ? String(customQuery) : String(p.matchPickerQuery || p.title || "").replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\s+/g, " ").trim();
-            p.matchPickerOpen = true;
-            p.matchPickerQuery = rawQ;
-            p.matchPickerLoading = true;
-            p.matchPickerError = null;
-            this.render();
-            try {
-              const res = await gasCall("watchSearchAnime", [rawQ, 0], `Searching Anikoto for '${rawQ}'...`);
-              p.matchCandidates = (res.results || []).filter((item) => Boolean(item.slug));
-            } catch (err) {
-              p.matchCandidates = [];
-              p.matchPickerError = err instanceof Error ? err.message : "Anikoto search failed.";
-            } finally {
-              p.matchPickerLoading = false;
-              if (state.player.open) this.render();
-            }
-          },
-          async applySelectedMatchSlug(chosenSlug) {
-            const cand = (state.player.matchCandidates || []).find((c) => c.slug === chosenSlug);
-            const cleanSlug = extractAnikotoSlugFromUrl(chosenSlug);
-            if (!cleanSlug) return;
-            const watchUrl = buildAnikotoWatchUrl(cleanSlug);
-            state.player.slug = cleanSlug;
-            state.player.matchPickerOpen = false;
-            if (cand) {
-              state.player.metaItem = {
-                ...(state.player.metaItem || {}),
-                ...cand,
-                slug: cleanSlug,
-                watch_url: watchUrl,
-                source_url: watchUrl,
-              };
-            }
-            if (state.detail.open) {
-              state.detail.slug = cleanSlug;
-              state.detail.episodesData = null;
-            }
-            const rec = PlayerState.findSheetRecord();
-            if (rec) {
-              try {
-                const patchBody = {
-                  rowNumber: rec.row_number,
-                  expectedName: rec.name,
-                  catalogue_source_url: watchUrl,
-                };
-                if (cand?.episode_count && cand.episode_count > rec.episodes_in_season) {
-                  patchBody.episodes_in_season = cand.episode_count;
-                }
-                const res = await gasCall("omniverseUpdateAnime", [patchBody], `Saving Anikoto link for ${rec.name}...`);
-                const updated = res.record || res;
-                if (updated && updated.row_number) applyRecordLocally(updated);
-                pushToast("success", `Saved Anikoto match (${cleanSlug}) to Row ${rec.row_number}`);
-              } catch (err) {
-                pushToast("error", err instanceof Error ? err.message : "Failed to save match URL.");
-              }
-            }
-            await this.loadEpisode(state.player.episode, state.player.audioType, false);
-          },
           render() {
             const modal = document.getElementById("anime-detail-modal");
             if (!modal || !state.detail.open) return;
@@ -6353,7 +6201,11 @@
         }
 
         function render() {
-          updateHeaderAndNavChrome();
+          try {
+            updateHeaderAndNavChrome();
+          } catch (chromeErr) {
+            console.error("Header update error:", chromeErr);
+          }
           const main = document.getElementById("main-content");
           if (!main) return;
 
@@ -6363,34 +6215,60 @@
               ? document.activeElement.selectionStart
               : null;
 
-          if (state.domain === "movies") {
-            main.innerHTML = renderMoviesSoon();
-          } else if (state.tab === "health") {
-            main.innerHTML = renderHealth();
-          } else if (state.tab === "discover") {
-            main.innerHTML = renderDiscover();
-          } else if (state.loading && !state.bootstrap) {
-            main.innerHTML = `<div class="empty-box">Loading ${esc(ANIME_TAB)} via Google Apps Script...</div>`;
-          } else if (state.loadError && !state.bootstrap) {
+          try {
+            if (state.domain === "movies") {
+              main.innerHTML = renderMoviesSoon();
+            } else if (state.tab === "health") {
+              main.innerHTML = renderHealth();
+            } else if (state.tab === "discover") {
+              main.innerHTML = renderDiscover();
+            } else if (state.loading && !state.bootstrap) {
+              main.innerHTML = `<div class="empty-box">Loading ${esc(ANIME_TAB)} via Google Apps Script...</div>`;
+            } else if (state.loadError && !state.bootstrap) {
+              main.innerHTML = `
+                <div class="error-box">
+                  <h2>Unable to Connect to Spreadsheet Brain</h2>
+                  <p class="muted-note">${esc(state.loadError)}</p>
+                  <div class="btn-group" style="justify-content:center;">
+                    <button id="retry-boot-btn" type="button" class="btn-primary">Retry</button>
+                    <button id="open-diag-btn" type="button" class="btn-ghost">Open Diagnostics</button>
+                  </div>
+                </div>
+              `;
+            } else if (state.bootstrap) {
+              if (state.tab === "dashboard") main.innerHTML = HomeFeed.render(state.bootstrap);
+              else if (state.tab === "continue") main.innerHTML = ContinueWatchingView.render(state.bootstrap);
+              else main.innerHTML = renderWatchlist(state.bootstrap);
+            }
+          } catch (renderErr) {
+            console.error("Render error:", renderErr);
             main.innerHTML = `
               <div class="error-box">
-                <h2>Unable to Connect to Spreadsheet Brain</h2>
-                <p class="muted-note">${esc(state.loadError)}</p>
+                <h2>Display Error</h2>
+                <p class="muted-note">${esc(renderErr instanceof Error ? renderErr.message : String(renderErr))}</p>
                 <div class="btn-group" style="justify-content:center;">
                   <button id="retry-boot-btn" type="button" class="btn-primary">Retry</button>
                   <button id="open-diag-btn" type="button" class="btn-ghost">Open Diagnostics</button>
                 </div>
               </div>
             `;
-          } else if (state.bootstrap) {
-            if (state.tab === "dashboard") main.innerHTML = HomeFeed.render(state.bootstrap);
-            else if (state.tab === "continue") main.innerHTML = ContinueWatchingView.render(state.bootstrap);
-            else main.innerHTML = renderWatchlist(state.bootstrap);
           }
 
-          bindDynamicContentEvents();
-          if (state.detail.open) DetailModal.refreshIfOpen();
-          if (state.search.open) SearchOverlay.renderResultsOnly();
+          try {
+            bindDynamicContentEvents();
+          } catch (bindErr) {
+            console.error("Dynamic bind error:", bindErr);
+          }
+          try {
+            if (state.detail.open) DetailModal.refreshIfOpen();
+          } catch (detailErr) {
+            console.error("Detail refresh error:", detailErr);
+          }
+          try {
+            if (state.search.open) SearchOverlay.renderResultsOnly();
+          } catch (searchErr) {
+            console.error("Search refresh error:", searchErr);
+          }
 
           if (activeElId) {
             const restored = document.getElementById(activeElId);
@@ -6629,8 +6507,21 @@
 
         /* ---------------- Static Chrome Wiring ---------------- */
         function init() {
-          HeaderNav.bind();
-          DetailModal.bindGlobal();
+          const onEl = (id, prop, fn) => {
+            const el = document.getElementById(id);
+            if (el) el[prop] = fn;
+          };
+
+          try {
+            HeaderNav.bind();
+          } catch (err) {
+            console.error("HeaderNav bind failed:", err);
+          }
+          try {
+            DetailModal.bindGlobal();
+          } catch (err) {
+            console.error("DetailModal bind failed:", err);
+          }
 
           document.querySelectorAll("[data-tab-btn]").forEach((btn) => {
             btn.onclick = () => {
@@ -6644,20 +6535,20 @@
           });
 
           document.getElementById("brand-home-btn")?.addEventListener("click", () => goHome());
-          document.getElementById("mobile-back-btn").onclick = () => applyBack(false);
-          document.getElementById("refresh-btn").onclick = () => {
+          onEl("mobile-back-btn", "onclick", () => applyBack(false));
+          onEl("refresh-btn", "onclick", () => {
             if (state.tab === "health") void loadHealth();
             else void loadBootstrap(true);
-          };
-          document.getElementById("fab-add-btn").onclick = () => openAnimeModal(null, null);
-          document.getElementById("proxy-settings-btn").onclick = () => void openProxyModal();
+          });
+          onEl("fab-add-btn", "onclick", () => openAnimeModal(null, null));
+          onEl("proxy-settings-btn", "onclick", () => void openProxyModal());
 
-          document.getElementById("anime-modal-close").onclick = closeAnimeModal;
-          document.getElementById("form-cancel-btn").onclick = closeAnimeModal;
-          document.getElementById("proxy-modal-close").onclick = closeProxyModal;
-          document.getElementById("proxy-test-btn").onclick = () => void testProxyConnection();
+          onEl("anime-modal-close", "onclick", closeAnimeModal);
+          onEl("form-cancel-btn", "onclick", closeAnimeModal);
+          onEl("proxy-modal-close", "onclick", closeProxyModal);
+          onEl("proxy-test-btn", "onclick", () => void testProxyConnection());
 
-          document.getElementById("proxy-clear-btn").onclick = async () => {
+          onEl("proxy-clear-btn", "onclick", async () => {
             try {
               const res = await gasCall("saveWatchProxyConfig", ["", ""], "Clearing Watch Proxy Settings...");
               state.proxyConfig = { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };
@@ -6674,9 +6565,9 @@
             } catch (err) {
               pushToast("error", err instanceof Error ? err.message : "Failed to clear proxy settings.");
             }
-          };
+          });
 
-          document.getElementById("proxy-form").onsubmit = async (e) => {
+          onEl("proxy-form", "onsubmit", async (e) => {
             e.preventDefault();
             const feedback = document.getElementById("proxy-test-feedback");
             const proxyUrl = document.getElementById("proxy-url-input").value.trim();
@@ -6703,9 +6594,9 @@
               feedback.className = "alert-error";
               feedback.textContent = err instanceof Error ? err.message : "Failed to save proxy settings.";
             }
-          };
+          });
 
-          document.getElementById("modal-kitsu-btn").onclick = async () => {
+          onEl("modal-kitsu-btn", "onclick", async () => {
             const q = (
               document.getElementById("modal-kitsu-query").value ||
               document.getElementById("form-name").value
@@ -6745,9 +6636,9 @@
             } catch {
               box.innerHTML = `<span class="hero-sub">Kitsu lookup failed; fill manually.</span>`;
             }
-          };
+          });
 
-          document.getElementById("anime-form").onsubmit = async (e) => {
+          onEl("anime-form", "onsubmit", async (e) => {
             e.preventDefault();
             const errEl = document.getElementById("anime-modal-error");
             errEl.classList.add("hidden");
@@ -6801,9 +6692,9 @@
             } finally {
               submitBtn.disabled = false;
             }
-          };
+          });
 
-          document.getElementById("form-delete-btn").onclick = async () => {
+          onEl("form-delete-btn", "onclick", async () => {
             const rowNum = document.getElementById("form-row-number").value;
             const expectedName = document.getElementById("form-expected-name").value;
             if (!rowNum || !expectedName) return;
@@ -6827,10 +6718,18 @@
               errEl.textContent = err instanceof Error ? err.message : "Delete failed.";
               errEl.classList.remove("hidden");
             }
-          };
+          });
 
-          setupEdgeSwipeBack();
-          setupWatchKeyboardShortcuts();
+          try {
+            setupEdgeSwipeBack();
+          } catch (err) {
+            console.error("Swipe init error:", err);
+          }
+          try {
+            setupWatchKeyboardShortcuts();
+          } catch (err) {
+            console.error("Keyboard init error:", err);
+          }
           void loadBootstrap(false);
         }
 
@@ -9443,7 +9342,26 @@
           });
         }
 
-        document.addEventListener("DOMContentLoaded", init);
+        let didInit = false;
+        function safeInit() {
+          if (didInit) return;
+          didInit = true;
+          try {
+            init();
+          } catch (err) {
+            console.error("Omniverse init error:", err);
+            const main = document.getElementById("main-content");
+            if (main) {
+              main.innerHTML = `<div class="error-box"><h2>Unable to Initialize App</h2><p class="muted-note">${esc(err instanceof Error ? err.message : String(err))}</p><button id="retry-boot-btn" type="button" class="btn-primary">Retry</button></div>`;
+              document.getElementById("retry-boot-btn")?.addEventListener("click", () => void loadBootstrap(true));
+            }
+          }
+        }
+        if (document.readyState === "loading") {
+          document.addEventListener("DOMContentLoaded", safeInit);
+        } else {
+          safeInit();
+        }
       })();
     </script>
   </body>
