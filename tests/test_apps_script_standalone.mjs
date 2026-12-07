@@ -12,6 +12,16 @@ const ROOT = path.resolve(import.meta.dirname, '..');
 const CODE_GS_PATH = path.join(ROOT, 'apps_script', 'Code.gs');
 const INDEX_HTML_PATH = path.join(ROOT, 'apps_script', 'Index.html');
 
+function extractCombinedInlineJs(html) {
+  const scripts = [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)].map((m) => m[1]);
+  assert.ok(scripts.length >= 1, 'Expected inline <script> inside Index.html');
+  const mainBody = scripts
+    .pop()
+    .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+    .replace(/\}\)\(\);\s*$/, '');
+  return `${scripts.join('\n')}\n${mainBody}`;
+}
+
 function createAppsScriptSandbox({ fetchHandler, scriptProps = {} }) {
   const logs = [];
   const cacheStore = new Map();
@@ -448,9 +458,8 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   assert.ok(fs.statSync(path.join(ROOT, 'pwa', 'icons', 'asta-192.png')).size > 100);
   assert.ok(fs.statSync(path.join(ROOT, 'pwa', 'icons', 'asta-512.png')).size > 100);
 
-  // Extract inline script and run in a minimal DOM sandbox with fake timers
-  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
-  assert.ok(scriptMatch);
+  // Extract inline scripts and run in a minimal DOM sandbox with fake timers
+  const exposedBody = extractCombinedInlineJs(html);
 
   function makeClassList(initial = []) {
     const classes = new Set(initial);
@@ -685,9 +694,7 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   win.document = domSandbox.document;
 
   const exposedCode =
-    scriptMatch[1]
-      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
-      .replace(/\}\)\(\);\s*$/, '') +
+    exposedBody +
     '\n;this.__testExports = { state, goHome, applyBack, CONTROLS_HIDE_DELAY_MS, LOCK_HINT_HIDE_DELAY_MS, PlayerPlugins, PlayerOverlayTimer, PlayerFullscreen, PlayerControls, PlayerGestures, PlayerEngine, setLastSwipe: (t) => { lastSwipeConsumedAt = t; } };';
   vm.runInNewContext(exposedCode, domSandbox, { filename: 'Index.html' });
   const exportsObj = domSandbox.__testExports;
@@ -957,8 +964,7 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
   assert.ok(html.includes('const SmartWatchTrackerPlugin ='));
 
   // 2. Behavioral checks in VM sandbox with mocked google.script.run
-  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
-  assert.ok(scriptMatch);
+  const exposedBody = extractCombinedInlineJs(html);
 
   const gasCalls = [];
   const makeClassList = (initial = []) => {
@@ -1161,9 +1167,7 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
   sandbox.window.google = sandbox.google;
 
   const exposed =
-    scriptMatch[1]
-      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
-      .replace(/\}\)\(\);\s*$/, '') +
+    exposedBody +
     '\n;this.__testExports = { state, goHome, applyBack, DetailModal, EpisodeListView, SmartWatchTrackerPlugin, PlayerEngine, renderAnimeCard, renderUniversalCatalogCard };';
   vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
   const ex = sandbox.__testExports;
@@ -1286,8 +1290,7 @@ test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-c
   assert.equal(html.includes('scrollIntoView'), false);
   assert.equal(html.includes('STANDALONE APPS SCRIPT'), false);
 
-  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
-  assert.ok(scriptMatch);
+  const exposedBody = extractCombinedInlineJs(html);
 
   const makeClassList = (initial = []) => {
     const classes = new Set(initial);
@@ -1521,9 +1524,7 @@ test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-c
   sandbox.window.google = sandbox.google;
 
   const exposed =
-    scriptMatch[1]
-      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
-      .replace(/\}\)\(\);\s*$/, '') +
+    exposedBody +
     '\n;this.__testExports = { state, HomeFeed, ContinueWatchingView, SearchOverlay, SearchMatcher, HeaderNav, DetailModal, render, renderAnimeCard, renderUniversalCatalogCard, navigateTo, applyBack, goHome };';
   vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
   const ex = sandbox.__testExports;
@@ -1669,8 +1670,7 @@ test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-c
 
 test('Search -> DetailModal -> Watch auto-persists to Google Sheet & updates Continue Watching without regressing progress', async () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
-  assert.ok(scriptMatch);
+  const exposedBody = extractCombinedInlineJs(html);
 
   const makeClassList = (initial = []) => {
     const classes = new Set(initial);
@@ -1856,9 +1856,7 @@ test('Search -> DetailModal -> Watch auto-persists to Google Sheet & updates Con
   sandbox.window.google = sandbox.google;
 
   const exposed =
-    scriptMatch[1]
-      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
-      .replace(/\}\)\(\);\s*$/, '') +
+    exposedBody +
     '\n;this.__testExports = { state, DetailModal, PlayerEngine, ContinueWatchingView, HeaderNav, render, navigateTo };';
   vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
   const ex = sandbox.__testExports;
@@ -2014,8 +2012,7 @@ test('Code.gs rejects Movie 2 -Bonds- for multi-episode Naruto Shippuden title a
 
 test('Resume episode resolver uses saved Ep 79/80 across Search, DetailModal, Continue Watching, and Switch Match saves Col P', async () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
-  assert.ok(scriptMatch);
+  const exposedBody = extractCombinedInlineJs(html);
 
   const makeClassList = (initial = []) => {
     const classes = new Set(initial);
@@ -2203,9 +2200,7 @@ test('Resume episode resolver uses saved Ep 79/80 across Search, DetailModal, Co
   sandbox.window.google = sandbox.google;
 
   const exposed =
-    scriptMatch[1]
-      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
-      .replace(/\}\)\(\);\s*$/, '') +
+    exposedBody +
     '\n;this.__testExports = { state, resolveResumeEpisode, DetailModal, PlayerEngine, renderAnimeCard, render };';
   vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
   const ex = sandbox.__testExports;
@@ -2255,8 +2250,7 @@ test('Resume episode resolver uses saved Ep 79/80 across Search, DetailModal, Co
 
 test('Index.html initializes when readyState !== loading, binds all chrome buttons, and never blanks on partial bootstrap data', async () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
-  assert.ok(scriptMatch);
+  const exposedBody = extractCombinedInlineJs(html);
 
   // Ensure no duplicate stray renderSwitchMatchPickerHtml definition outside PlayerEngine
   const pickerMatches = html.match(/renderSwitchMatchPickerHtml\s*\(\)\s*\{/g) || [];
@@ -2384,9 +2378,7 @@ test('Index.html initializes when readyState !== loading, binds all chrome butto
   sandbox.window.google = sandbox.google;
 
   const exposed =
-    scriptMatch[1]
-      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
-      .replace(/\}\)\(\);\s*$/, '') +
+    exposedBody +
     '\n;this.__testExports = { state };';
   vm.runInNewContext(exposed, sandbox, { filename: 'Index.html' });
   await new Promise((r) => setTimeout(r, 20));
@@ -2958,6 +2950,184 @@ test('STEP 2: Unified AppConfig, batched Sheet reads/writes, CacheService, local
   assert.equal(setCalls[0].c, 3);
   assert.equal(setCalls[0].nc, 3);
   assert.ok(html.includes('id="main-content"'));
+
+  // 2. Client-side Index.html modular split (omniverse-core-modules + omniverse-app-script < 287KB)
+  assert.ok(html.includes('id="omniverse-core-modules"'));
+  assert.ok(html.includes('id="omniverse-app-script"'));
+  assert.ok(html.includes('.skeleton-shimmer'));
+  const appScriptMatch = html.match(/<script id="omniverse-app-script"[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(appScriptMatch && appScriptMatch[1].length < 287163, 'Main script must stay below 287KB Apps Script baseline');
+
+  const lsMap = new Map();
+  const cachedPayload = {
+    savedAt: Date.now(),
+    data: {
+      ok: true,
+      records: [{ row_number: 9, name: 'Cached Show', status: 'Ongoing', episode_watching_now: 3, episodes_in_season: 12, progress_percent: 25 }],
+      kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 3, hours_watched: 1.2, active_series: 1, average_rating: 0 },
+      capacity: { used_slots: 1, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+    },
+  };
+  lsMap.set('omniverse_bootstrap_cache_v1', JSON.stringify(cachedPayload));
+
+  const mainEl = { innerHTML: '' };
+  const exposedCode =
+    extractCombinedInlineJs(html) +
+    '\n;this.__step2Exports = { AppConfig, ClientCache, SkeletonUI, state, render };';
+  const clientSandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      localStorage: {
+        getItem: (k) => lsMap.get(k) ?? null,
+        setItem: (k, v) => lsMap.set(k, String(v)),
+        removeItem: (k) => lsMap.delete(k),
+      },
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: (id) => (id === 'main-content' ? mainEl : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  clientSandbox.window.document = clientSandbox.document;
+  vm.runInNewContext(exposedCode, clientSandbox, { filename: 'Index.html' });
+
+  const ex = clientSandbox.__step2Exports;
+  assert.ok(clientSandbox.window.OmniverseModules.Config === ex.AppConfig);
+  assert.ok(clientSandbox.window.OmniverseModules.ClientCache === ex.ClientCache);
+  assert.ok(clientSandbox.window.OmniverseModules.Player.Engine);
+
+  ex.state.loading = true;
+  ex.state.bootstrap = null;
+  ex.render();
+  assert.ok(mainEl.innerHTML.includes('skeleton-shimmer'));
+
+  const hydrated = ex.ClientCache.readBootstrap();
+  assert.equal(hydrated.records[0].name, 'Cached Show');
+  ex.ClientCache.clearBootstrap();
+  assert.equal(ex.ClientCache.readBootstrap(), null);
+});
+
+test('Real Chrome E2E: stalled hls.js CDN does not block app init or button bindings', async (t) => {
+  const chromeBin = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => fs.existsSync(p));
+  if (!chromeBin) {
+    t.skip('No headless Chrome/Chromium binary available');
+    return;
+  }
+
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(!/<script[^>]+hls\.min\.js[^>]*\bdefer\b/i.test(html), 'hls.js must not use defer (blocks DOMContentLoaded if CDN stalls)');
+  assert.ok(/<script[^>]+hls\.min\.js[^>]*\basync\b/i.test(html), 'hls.js should load async');
+
+  let slowResTimer = null;
+  let port = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/slow-hls.js') {
+      slowResTimer = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/javascript' });
+          res.end('');
+        }
+      }, 10000);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html.replace('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js', `http://127.0.0.1:${port}/slow-hls.js`));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  port = server.address().port;
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omniverse-chrome-cdn-'));
+  const chrome = spawn(
+    chromeBin,
+    ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank'],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  let ws;
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for Chrome DevTools WS URL')), 10000);
+      const onData = (chunk) => {
+        out += chunk.toString();
+        const m = out.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      };
+      chrome.stderr.on('data', onData);
+      chrome.stdout.on('data', onData);
+    });
+    ws = new WebSocket(wsUrl);
+    await new Promise((r) => ws.addEventListener('open', r));
+    let seq = 0;
+    const pending = new Map();
+    const cdp = (method, params = {}, sessionId) =>
+      new Promise((resolve, reject) => {
+        const id = ++seq;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      });
+    const pageErrors = [];
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && pending.has(msg.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else p.resolve(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        pageErrors.push(msg.params?.exceptionDetails?.text || 'Uncaught exception');
+      }
+    });
+    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+    await cdp('Page.enable', {}, sessionId);
+    await cdp('Runtime.enable', {}, sessionId);
+    await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/` }, sessionId);
+    await new Promise((r) => setTimeout(r, 700));
+    const res = await cdp(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          document.getElementById('fab-add-btn')?.click();
+          return JSON.stringify({
+            mainLen: document.getElementById('main-content')?.innerHTML?.length || 0,
+            modalHidden: document.getElementById('anime-modal')?.classList?.contains('hidden')
+          });
+        })()`,
+        returnByValue: true,
+      },
+      sessionId
+    );
+    const parsed = JSON.parse(res.result.value);
+    assert.ok(parsed.mainLen > 0, 'Main content must render even when hls.js CDN stalls');
+    assert.equal(parsed.modalHidden, false, 'Add Anime button must respond even when hls.js CDN stalls');
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    if (slowResTimer) clearTimeout(slowResTimer);
+    try { ws?.close(); } catch {}
+    chrome.kill('SIGKILL');
+    server.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
 });
 
 
