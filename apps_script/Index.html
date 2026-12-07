@@ -3596,7 +3596,7 @@
       </div>
     </div>
 
-    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" defer></script>
+    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>
     <script>
       (() => {
         function showGlobalErrorBanner(message, sourceLine = "") {
@@ -4250,7 +4250,7 @@
                 return null;
               }
               return parsed.data;
-            } catch {
+            } catch (_err) {
               return null;
             }
           },
@@ -4263,7 +4263,7 @@
                 AppConfig.CACHE.BOOTSTRAP_KEY,
                 JSON.stringify({ savedAt: Date.now(), data: boot })
               );
-            } catch {}
+            } catch (_err) {}
           },
           clearBootstrap() {
             try {
@@ -4271,7 +4271,7 @@
               if (ls && typeof ls.removeItem === "function") {
                 ls.removeItem(AppConfig.CACHE.BOOTSTRAP_KEY);
               }
-            } catch {}
+            } catch (_err) {}
           },
         };
 
@@ -9826,6 +9826,9 @@
         }
         if (document.readyState === "loading") {
           document.addEventListener("DOMContentLoaded", safeInit);
+          setTimeout(() => {
+            if (!didInit && document.getElementById("main-content")) safeInit();
+          }, 0);
         } else {
           safeInit();
         }

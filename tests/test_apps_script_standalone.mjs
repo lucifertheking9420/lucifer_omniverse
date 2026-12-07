@@ -3037,5 +3037,111 @@ test('STEP 2: Unified AppConfig, batched Sheet reads/writes, CacheService, local
   assert.equal(ex.ClientCache.readBootstrap(), null);
 });
 
+test('Real Chrome E2E: stalled hls.js CDN does not block app init or button bindings', async (t) => {
+  const chromeBin = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => fs.existsSync(p));
+  if (!chromeBin) {
+    t.skip('No headless Chrome/Chromium binary available');
+    return;
+  }
+
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(!/<script[^>]+hls\.min\.js[^>]*\bdefer\b/i.test(html), 'hls.js must not use defer (blocks DOMContentLoaded if CDN stalls)');
+  assert.ok(/<script[^>]+hls\.min\.js[^>]*\basync\b/i.test(html), 'hls.js should load async');
+
+  let slowResTimer = null;
+  let port = 0;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/slow-hls.js') {
+      slowResTimer = setTimeout(() => {
+        if (!res.writableEnded) {
+          res.writeHead(200, { 'Content-Type': 'application/javascript' });
+          res.end('');
+        }
+      }, 10000);
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html.replace('https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js', `http://127.0.0.1:${port}/slow-hls.js`));
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  port = server.address().port;
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omniverse-chrome-cdn-'));
+  const chrome = spawn(
+    chromeBin,
+    ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank'],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  let ws;
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for Chrome DevTools WS URL')), 10000);
+      const onData = (chunk) => {
+        out += chunk.toString();
+        const m = out.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      };
+      chrome.stderr.on('data', onData);
+      chrome.stdout.on('data', onData);
+    });
+    ws = new WebSocket(wsUrl);
+    await new Promise((r) => ws.addEventListener('open', r));
+    let seq = 0;
+    const pending = new Map();
+    const cdp = (method, params = {}, sessionId) =>
+      new Promise((resolve, reject) => {
+        const id = ++seq;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      });
+    const pageErrors = [];
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && pending.has(msg.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else p.resolve(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        pageErrors.push(msg.params?.exceptionDetails?.text || 'Uncaught exception');
+      }
+    });
+    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+    await cdp('Page.enable', {}, sessionId);
+    await cdp('Runtime.enable', {}, sessionId);
+    await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/` }, sessionId);
+    await new Promise((r) => setTimeout(r, 700));
+    const res = await cdp(
+      'Runtime.evaluate',
+      {
+        expression: `(() => {
+          document.getElementById('fab-add-btn')?.click();
+          return JSON.stringify({
+            mainLen: document.getElementById('main-content')?.innerHTML?.length || 0,
+            modalHidden: document.getElementById('anime-modal')?.classList?.contains('hidden')
+          });
+        })()`,
+        returnByValue: true,
+      },
+      sessionId
+    );
+    const parsed = JSON.parse(res.result.value);
+    assert.ok(parsed.mainLen > 0, 'Main content must render even when hls.js CDN stalls');
+    assert.equal(parsed.modalHidden, false, 'Add Anime button must respond even when hls.js CDN stalls');
+    assert.deepEqual(pageErrors, []);
+  } finally {
+    if (slowResTimer) clearTimeout(slowResTimer);
+    try { ws?.close(); } catch {}
+    chrome.kill('SIGKILL');
+    server.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  }
+});
+
 
 
