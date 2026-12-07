@@ -4598,7 +4598,9 @@
                   if (tokInp) tokInp.value = state.proxyConfig.proxyToken || "";
                 }
               }
-            } catch {}
+            } catch (err) {
+              pushToast("error", err instanceof Error ? err.message : "Failed to load proxy settings.");
+            }
           }
         }
 
@@ -7491,9 +7493,7 @@
                 if (typeof window.scrollTo === "function") {
                   window.scrollTo(0, sy);
                 }
-              } catch (err) {
-                pushToast("error", err instanceof Error ? err.message : "Failed to load proxy settings.");
-              }
+              } catch {}
             }
           },
           _exitNativeForCssLandscape() {
@@ -8647,9 +8647,7 @@
                 video.pause();
                 video.removeAttribute("src");
                 video.load();
-              } catch (err) {
-                pushToast("error", err instanceof Error ? err.message : "Failed to load proxy settings.");
-              }
+              } catch {}
             }
           },
           async open({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime" }) {
