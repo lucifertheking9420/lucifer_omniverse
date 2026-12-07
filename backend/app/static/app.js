@@ -1945,6 +1945,32 @@
       } catch {}
       this._switchingToCssLandscape = false;
     },
+    _syncViewportVars() {
+      const stage = document.getElementById("player-stage");
+      if (!stage || !stage.style) return;
+      if (!this.isActive() || !state.player.cssLandscape) {
+        stage.style.removeProperty?.("--watch-fs-vw");
+        stage.style.removeProperty?.("--watch-fs-vh");
+        return;
+      }
+      const rect = typeof stage.getBoundingClientRect === "function" ? stage.getBoundingClientRect() : null;
+      const vw = Math.round(
+        (rect && rect.width > 0 ? rect.width : 0) ||
+          Number(stage.clientWidth || 0) ||
+          Number(window.innerWidth || 0) ||
+          Number(document.documentElement?.clientWidth || 0)
+      );
+      const vh = Math.round(
+        (rect && rect.height > 0 ? rect.height : 0) ||
+          Number(stage.clientHeight || 0) ||
+          Number(window.innerHeight || 0) ||
+          Number(document.documentElement?.clientHeight || 0)
+      );
+      if (vw > 0 && vh > 0 && typeof stage.style.setProperty === "function") {
+        stage.style.setProperty("--watch-fs-vw", `${vw}px`);
+        stage.style.setProperty("--watch-fs-vh", `${vh}px`);
+      }
+    },
     syncUi() {
       const active = this.isActive();
       state.player.isFullscreen = active;
@@ -1953,6 +1979,11 @@
       const fsBtn = document.getElementById("ctrl-fs-btn");
       const fsFallback = document.getElementById("watch-fs-fallback");
       const useCssFs = Boolean(state.player.cssFullscreen || state.player.cssLandscape);
+      if (active) {
+        this._lockBodyScroll();
+      } else {
+        this._restoreBodyScroll();
+      }
       if (stage) {
         stage.classList.toggle("is-fullscreen", active);
         stage.classList.toggle("is-css-fullscreen", useCssFs);
@@ -1961,11 +1992,7 @@
       if (drawer) {
         drawer.classList.toggle("is-css-fullscreen", Boolean(useCssFs || active));
       }
-      if (active) {
-        this._lockBodyScroll();
-      } else {
-        this._restoreBodyScroll();
-      }
+      this._syncViewportVars();
       if (fsBtn) {
         fsBtn.classList.toggle("active", active);
         fsBtn.setAttribute("aria-label", active ? "Exit Fullscreen" : "Enter Fullscreen");
@@ -1989,9 +2016,6 @@
         this._landscapeCheckTimer = null;
         if (!state.player.open || !this.isActive()) return;
         if (this._wantsLandscape && this.isPortraitViewport()) {
-          if (this.getNativeElement()) {
-            this._exitNativeForCssLandscape();
-          }
           this.enterCssFallback(true);
         }
       }, 120);
@@ -2060,9 +2084,6 @@
         }
 
         if (this._wantsLandscape) {
-          if (!locked && this.getNativeElement()) {
-            this._exitNativeForCssLandscape();
-          }
           this.enterCssFallback(true);
           if (locked && this.getNativeElement()) {
             this._schedulePortraitLandscapeFallback();
@@ -2150,13 +2171,13 @@
               state.player.cssFullscreen = false;
             }
             this.syncUi();
+            return;
           }
         } else if (this._wantsLandscape && !state.player.cssLandscape) {
-          if (this.getNativeElement()) {
-            this._exitNativeForCssLandscape();
-          }
           this.enterCssFallback(true);
+          return;
         }
+        this._syncViewportVars();
       };
       document.addEventListener("fullscreenchange", this._onChangeHandler);
       document.addEventListener("webkitfullscreenchange", this._onChangeHandler);
@@ -2625,6 +2646,8 @@
     _singleTapTimer: null,
     _lastTouchUpAt: 0,
     _pointerDownPos: null,
+    _boundStage: null,
+    _stageMoveHandler: null,
     _clearSingleTapTimer() {
       if (this._singleTapTimer !== null) {
         clearTimeout(this._singleTapTimer);
@@ -2633,6 +2656,12 @@
     },
     cleanup() {
       this._clearSingleTapTimer();
+      if (this._boundStage && this._stageMoveHandler && typeof this._boundStage.removeEventListener === "function") {
+        this._boundStage.removeEventListener("mousemove", this._stageMoveHandler);
+        this._boundStage.removeEventListener("pointermove", this._stageMoveHandler);
+      }
+      this._boundStage = null;
+      this._stageMoveHandler = null;
       this._lastLeftTap = 0;
       this._lastRightTap = 0;
       this._lastMoveAt = 0;
@@ -2764,6 +2793,8 @@
         this._lastMoveAt = now;
         PlayerOverlayTimer.showAndSchedule(video);
       };
+      this._boundStage = stage || null;
+      this._stageMoveHandler = handlePointerMove;
       stage?.addEventListener("mousemove", handlePointerMove);
       stage?.addEventListener("pointermove", handlePointerMove);
 
@@ -3253,7 +3284,7 @@
         }
       }
 
-      container.innerHTML = `
+      const preStageHtml = `
         <div class="watch-topbar">
           <div class="watch-title-group">
             <button id="watch-close-btn" type="button" class="icon-btn" aria-label="Exit Player">←</button>
@@ -3292,9 +3323,10 @@
               </div>`
             : ""
         }
+      `;
 
-        <div id="player-stage" class="player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.isFullscreen ? "is-fullscreen" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}">
-          <div id="player-stage-inner" class="player-stage-inner">
+      const stageClassName = `player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.isFullscreen ? "is-fullscreen" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}`;
+      const stageInnerHtml = `
           ${
             p.loading
               ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
@@ -3433,9 +3465,9 @@
                 <button id="player-iframe-exit-fs" type="button" class="ctrl-btn player-iframe-exit-fs" aria-label="Exit Fullscreen">✕ Exit Fullscreen</button>`
               : `<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>`
           }
-          </div>
-        </div>
+      `;
 
+      const postStageHtml = `
         <div class="server-bar-card">
           <div class="server-row">
             <div class="server-pills" role="group" aria-label="Stream Servers">
@@ -3515,6 +3547,20 @@
           }
         </div>
       `;
+
+      const existingStage = document.getElementById("player-stage");
+      const existingInner = document.getElementById("player-stage-inner");
+      if (PlayerFullscreen.isActive() && existingStage && existingInner && existingStage.parentNode === container) {
+        existingStage.className = stageClassName;
+        existingInner.innerHTML = stageInnerHtml;
+        Array.from(container.children).forEach((ch) => {
+          if (ch !== existingStage) ch.remove();
+        });
+        existingStage.insertAdjacentHTML("beforebegin", preStageHtml);
+        existingStage.insertAdjacentHTML("afterend", postStageHtml);
+      } else {
+        container.innerHTML = `${preStageHtml}<div id="player-stage" class="${stageClassName}"><div id="player-stage-inner" class="player-stage-inner">${stageInnerHtml}</div></div>${postStageHtml}`;
+      }
 
       this.bindPlayerEvents();
     },

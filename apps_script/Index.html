@@ -1278,8 +1278,14 @@
       }
 
       .watch-drawer.is-css-fullscreen {
+        position: fixed !important;
+        inset: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
+        z-index: 99998 !important;
         overflow: hidden !important;
         padding: 0 !important;
+        margin: 0 !important;
         background: #000 !important;
       }
 
@@ -1363,8 +1369,20 @@
 
       html.watch-fs-lock,
       body.watch-fs-lock {
+        width: 100% !important;
+        height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
         overflow: hidden !important;
-        overscroll-behavior: none;
+        overscroll-behavior: none !important;
+      }
+
+      body.watch-fs-lock .app-shell {
+        min-height: 0 !important;
+        height: 100% !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        overflow: hidden !important;
       }
 
       body.watch-fs-lock .header-bar,
@@ -1373,7 +1391,8 @@
       body.watch-fs-lock .nav-fab,
       body.watch-fs-lock #search-overlay,
       body.watch-fs-lock .modal-backdrop,
-      body.watch-fs-lock #sync-banner {
+      body.watch-fs-lock #sync-banner,
+      body.watch-fs-lock #swipe-back-indicator {
         display: none !important;
       }
 
@@ -1406,63 +1425,49 @@
 
       .player-stage:fullscreen,
       .player-stage:-webkit-full-screen,
-      .player-stage.is-css-fullscreen {
-        position: fixed;
-        inset: 0;
-        width: 100vw;
-        height: 100vh;
-        width: 100dvw;
-        height: 100dvh;
-        max-width: none;
-        max-height: none;
-        margin: 0;
-        aspect-ratio: auto;
-        border-radius: 0;
-        border: 0;
-        box-shadow: none;
-        z-index: 99999;
-        background: #000;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        overflow: hidden;
-        touch-action: none;
-      }
-
+      .player-stage.is-css-fullscreen,
       .player-stage.is-css-landscape {
         position: fixed !important;
         inset: 0 !important;
-        width: 100vw !important;
-        height: 100vh !important;
-        width: 100dvw !important;
-        height: 100dvh !important;
+        top: 0 !important;
+        right: 0 !important;
+        bottom: 0 !important;
+        left: 0 !important;
+        width: 100% !important;
+        height: 100% !important;
         max-width: none !important;
         max-height: none !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
         margin: 0 !important;
+        padding: 0 !important;
         aspect-ratio: auto !important;
         transform: none !important;
-        z-index: 99999 !important;
         border-radius: 0 !important;
         border: 0 !important;
         box-shadow: none !important;
+        z-index: 99999 !important;
         background: #000 !important;
-        display: flex !important;
-        align-items: center !important;
-        justify-content: center !important;
+        display: block !important;
         overflow: hidden !important;
         touch-action: none !important;
       }
 
       .player-stage.is-css-landscape .player-stage-inner {
-        position: relative !important;
-        flex: 0 0 auto !important;
-        width: 100vh !important;
-        width: 100dvh !important;
-        height: 100vw !important;
-        height: 100dvw !important;
+        position: absolute !important;
+        top: 50% !important;
+        left: 50% !important;
+        width: var(--watch-fs-vh, 100vh) !important;
+        width: var(--watch-fs-vh, 100dvh) !important;
+        height: var(--watch-fs-vw, 100vw) !important;
+        height: var(--watch-fs-vw, 100dvw) !important;
         max-width: none !important;
         max-height: none !important;
-        transform: rotate(90deg) !important;
+        min-width: 0 !important;
+        min-height: 0 !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        transform: translate(-50%, -50%) rotate(90deg) !important;
         transform-origin: center center !important;
         overflow: hidden !important;
         background: #000 !important;
@@ -7336,6 +7341,32 @@
             } catch {}
             this._switchingToCssLandscape = false;
           },
+          _syncViewportVars() {
+            const stage = document.getElementById("player-stage");
+            if (!stage || !stage.style) return;
+            if (!this.isActive() || !state.player.cssLandscape) {
+              stage.style.removeProperty?.("--watch-fs-vw");
+              stage.style.removeProperty?.("--watch-fs-vh");
+              return;
+            }
+            const rect = typeof stage.getBoundingClientRect === "function" ? stage.getBoundingClientRect() : null;
+            const vw = Math.round(
+              (rect && rect.width > 0 ? rect.width : 0) ||
+                Number(stage.clientWidth || 0) ||
+                Number(window.innerWidth || 0) ||
+                Number(document.documentElement?.clientWidth || 0)
+            );
+            const vh = Math.round(
+              (rect && rect.height > 0 ? rect.height : 0) ||
+                Number(stage.clientHeight || 0) ||
+                Number(window.innerHeight || 0) ||
+                Number(document.documentElement?.clientHeight || 0)
+            );
+            if (vw > 0 && vh > 0 && typeof stage.style.setProperty === "function") {
+              stage.style.setProperty("--watch-fs-vw", `${vw}px`);
+              stage.style.setProperty("--watch-fs-vh", `${vh}px`);
+            }
+          },
           syncUi() {
             const active = this.isActive();
             state.player.isFullscreen = active;
@@ -7344,6 +7375,11 @@
             const fsBtn = document.getElementById("ctrl-fs-btn");
             const fsFallback = document.getElementById("watch-fs-fallback");
             const useCssFs = Boolean(state.player.cssFullscreen || state.player.cssLandscape);
+            if (active) {
+              this._lockBodyScroll();
+            } else {
+              this._restoreBodyScroll();
+            }
             if (stage) {
               stage.classList.toggle("is-fullscreen", active);
               stage.classList.toggle("is-css-fullscreen", useCssFs);
@@ -7352,11 +7388,7 @@
             if (drawer) {
               drawer.classList.toggle("is-css-fullscreen", Boolean(useCssFs || active));
             }
-            if (active) {
-              this._lockBodyScroll();
-            } else {
-              this._restoreBodyScroll();
-            }
+            this._syncViewportVars();
             if (fsBtn) {
               fsBtn.classList.toggle("active", active);
               fsBtn.setAttribute("aria-label", active ? "Exit Fullscreen" : "Enter Fullscreen");
@@ -7381,9 +7413,6 @@
               this._landscapeCheckTimer = null;
               if (!state.player.open || !this.isActive()) return;
               if (this._wantsLandscape && this.isPortraitViewport()) {
-                if (this.getNativeElement()) {
-                  this._exitNativeForCssLandscape();
-                }
                 this.enterCssFallback(true);
               }
             }, 120);
@@ -7454,9 +7483,8 @@
               }
 
               if (this._wantsLandscape) {
-                if (!locked && this.getNativeElement()) {
-                  this._exitNativeForCssLandscape();
-                }
+                // Keep native :fullscreen active if granted (hides GAS banner & browser chrome)
+                // while inner .player-stage-inner handles 90deg CSS landscape rotation cleanly.
                 this.enterCssFallback(true);
                 if (locked && this.getNativeElement()) {
                   this._schedulePortraitLandscapeFallback();
@@ -7544,13 +7572,13 @@
                     state.player.cssFullscreen = false;
                   }
                   this.syncUi();
+                  return;
                 }
               } else if (this._wantsLandscape && !state.player.cssLandscape) {
-                if (this.getNativeElement()) {
-                  this._exitNativeForCssLandscape();
-                }
                 this.enterCssFallback(true);
+                return;
               }
+              this._syncViewportVars();
             };
             document.addEventListener("fullscreenchange", this._onChangeHandler);
             document.addEventListener("webkitfullscreenchange", this._onChangeHandler);
@@ -8028,6 +8056,8 @@
           _singleTapTimer: null,
           _lastTouchUpAt: 0,
           _pointerDownPos: null,
+          _boundStage: null,
+          _stageMoveHandler: null,
           _clearSingleTapTimer() {
             if (this._singleTapTimer !== null) {
               clearTimeout(this._singleTapTimer);
@@ -8036,6 +8066,12 @@
           },
           cleanup() {
             this._clearSingleTapTimer();
+            if (this._boundStage && this._stageMoveHandler && typeof this._boundStage.removeEventListener === "function") {
+              this._boundStage.removeEventListener("mousemove", this._stageMoveHandler);
+              this._boundStage.removeEventListener("pointermove", this._stageMoveHandler);
+            }
+            this._boundStage = null;
+            this._stageMoveHandler = null;
             this._lastLeftTap = 0;
             this._lastRightTap = 0;
             this._lastMoveAt = 0;
@@ -8171,6 +8207,8 @@
               this._lastMoveAt = now;
               PlayerOverlayTimer.showAndSchedule(video);
             };
+            this._boundStage = stage || null;
+            this._stageMoveHandler = handlePointerMove;
             stage?.addEventListener("mousemove", handlePointerMove);
             stage?.addEventListener("pointermove", handlePointerMove);
 
@@ -8991,7 +9029,7 @@
               }
             }
 
-            container.innerHTML = `
+            const preStageHtml = `
               <div class="watch-topbar">
                 <div class="watch-title-group">
                   <button id="watch-close-btn" type="button" class="icon-btn" aria-label="Exit Player">←</button>
@@ -9042,9 +9080,10 @@
                     </div>`
                   : ""
               }
+            `;
 
-              <div id="player-stage" class="player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.isFullscreen ? "is-fullscreen" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}">
-                <div id="player-stage-inner" class="player-stage-inner">
+            const stageClassName = `player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.isFullscreen ? "is-fullscreen" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}`;
+            const stageInnerHtml = `
                 ${
                   p.loading
                     ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
@@ -9189,9 +9228,9 @@
                       <button id="player-iframe-exit-fs" type="button" class="ctrl-btn player-iframe-exit-fs" aria-label="Exit Fullscreen">✕ Exit Fullscreen</button>`
                     : `<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>`
                 }
-                </div>
-              </div>
+            `;
 
+            const postStageHtml = `
               <div class="server-bar-card">
                 <div class="server-row">
                   <div class="server-pills" role="group" aria-label="Stream Servers">
@@ -9271,6 +9310,20 @@
                 }
               </div>
             `;
+
+            const existingStage = document.getElementById("player-stage");
+            const existingInner = document.getElementById("player-stage-inner");
+            if (PlayerFullscreen.isActive() && existingStage && existingInner && existingStage.parentNode === container) {
+              existingStage.className = stageClassName;
+              existingInner.innerHTML = stageInnerHtml;
+              Array.from(container.children).forEach((ch) => {
+                if (ch !== existingStage) ch.remove();
+              });
+              existingStage.insertAdjacentHTML("beforebegin", preStageHtml);
+              existingStage.insertAdjacentHTML("afterend", postStageHtml);
+            } else {
+              container.innerHTML = `${preStageHtml}<div id="player-stage" class="${stageClassName}"><div id="player-stage-inner" class="player-stage-inner">${stageInnerHtml}</div></div>${postStageHtml}`;
+            }
 
             this.bindPlayerEvents();
           },

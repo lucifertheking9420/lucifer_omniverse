@@ -469,7 +469,14 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
       id,
       _listeners: listeners,
       children: [],
-      style: {},
+      style: (() => {
+        const props = {};
+        return {
+          setProperty: (k, v) => { props[k] = String(v); },
+          removeProperty: (k) => { delete props[k]; },
+          getPropertyValue: (k) => props[k] || '',
+        };
+      })(),
       classList: makeClassList(extra.classes || []),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => attrs[k] ?? null,
@@ -808,9 +815,11 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   await flushMicrotasks();
   assert.ok(orientationLockCalls.includes('landscape'));
   assert.ok(orientationLockCalls.includes('landscape-primary'));
-  // Since orientation lock failed while still portrait, native :fullscreen was exited so UA transform:none doesn't trap portrait
-  assert.equal(domSandbox.document.fullscreenElement, null);
+  // Native :fullscreen stays active on outer #player-stage (hiding GAS banner & URL bar) while inner #player-stage-inner rotates 90deg
+  assert.equal(domSandbox.document.fullscreenElement, stageEl);
   assert.equal(stageEl.classList.contains('is-css-landscape'), true);
+  assert.equal(stageEl.style.getPropertyValue('--watch-fs-vw'), '390px');
+  assert.equal(stageEl.style.getPropertyValue('--watch-fs-vh'), '844px');
   assert.equal(exportsObj.PlayerFullscreen.isActive(), true);
 
   // Rotated tap math: top edge (clientY=60/844) = visual left (-10s); bottom edge (clientY=780/844) = visual right (+10s)
@@ -840,6 +849,8 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   assert.equal(exportsObj.PlayerFullscreen.isActive(), false);
   assert.equal(exportsObj.state.player.open, true);
   assert.equal(stageEl.classList.contains('is-css-landscape'), false);
+  assert.equal(stageEl.style.getPropertyValue('--watch-fs-vw'), '');
+  assert.equal(stageEl.style.getPropertyValue('--watch-fs-vh'), '');
   assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), false);
   assert.equal(domSandbox.document.body.style.overflow, 'auto');
   assert.equal(drawerEl.scrollTop, 120);
@@ -856,6 +867,8 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   (docListeners.fullscreenchange || []).forEach((fn) => fn());
   assert.equal(exportsObj.PlayerFullscreen.isActive(), false);
   assert.equal(stageEl.classList.contains('is-css-landscape'), false);
+  assert.equal(stageEl.style.getPropertyValue('--watch-fs-vw'), '');
+  assert.equal(stageEl.style.getPropertyValue('--watch-fs-vh'), '');
   assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), false);
   assert.equal(domSandbox.document.body.style.overflow, 'auto');
 
@@ -967,7 +980,14 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
       textContent: '',
       value: '',
       scrollTop: 0,
-      style: {},
+      style: (() => {
+        const props = {};
+        return {
+          setProperty: (k, v) => { props[k] = String(v); },
+          removeProperty: (k) => { delete props[k]; },
+          getPropertyValue: (k) => props[k] || '',
+        };
+      })(),
       classList: makeClassList(extra.classes || []),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => attrs[k] ?? null,
@@ -1290,7 +1310,14 @@ test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-c
       textContent: '',
       value: '',
       scrollTop: 0,
-      style: {},
+      style: (() => {
+        const props = {};
+        return {
+          setProperty: (k, v) => { props[k] = String(v); },
+          removeProperty: (k) => { delete props[k]; },
+          getPropertyValue: (k) => props[k] || '',
+        };
+      })(),
       classList: makeClassList(extra.classes || []),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => attrs[k] ?? null,
@@ -1664,7 +1691,14 @@ test('Search -> DetailModal -> Watch auto-persists to Google Sheet & updates Con
       textContent: '',
       value: '',
       scrollTop: 0,
-      style: {},
+      style: (() => {
+        const props = {};
+        return {
+          setProperty: (k, v) => { props[k] = String(v); },
+          removeProperty: (k) => { delete props[k]; },
+          getPropertyValue: (k) => props[k] || '',
+        };
+      })(),
       classList: makeClassList(extra.classes || []),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => attrs[k] ?? null,
@@ -2003,7 +2037,14 @@ test('Resume episode resolver uses saved Ep 79/80 across Search, DetailModal, Co
       textContent: '',
       value: '',
       scrollTop: 0,
-      style: {},
+      style: (() => {
+        const props = {};
+        return {
+          setProperty: (k, v) => { props[k] = String(v); },
+          removeProperty: (k) => { delete props[k]; },
+          getPropertyValue: (k) => props[k] || '',
+        };
+      })(),
       classList: makeClassList(extra.classes || []),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => attrs[k] ?? null,
@@ -2241,7 +2282,14 @@ test('Index.html initializes when readyState !== loading, binds all chrome butto
       textContent: '',
       value: '',
       scrollTop: 0,
-      style: {},
+      style: (() => {
+        const props = {};
+        return {
+          setProperty: (k, v) => { props[k] = String(v); },
+          removeProperty: (k) => { delete props[k]; },
+          getPropertyValue: (k) => props[k] || '',
+        };
+      })(),
       classList: makeClassList(extra.classes || []),
       setAttribute: (k, v) => { attrs[k] = String(v); },
       getAttribute: (k) => attrs[k] ?? null,
@@ -2737,6 +2785,8 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
           innerRect: rectOf(inner),
           innerOffsetW: inner?.offsetWidth,
           innerOffsetH: inner?.offsetHeight,
+          fsVarW: stage?.style?.getPropertyValue('--watch-fs-vw'),
+          fsVarH: stage?.style?.getPropertyValue('--watch-fs-vh'),
           videoRect: rectOf(video),
           controlsInside,
           headerHidden: getComputedStyle(document.querySelector('.header-bar')).display === 'none',
@@ -2747,10 +2797,11 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
           hasWatchFsLock: document.body.classList.contains('watch-fs-lock'),
         };
 
-        // Next Episode while in CSS Landscape Fullscreen preserves fullscreen classes & Exit label
+        // Next Episode while in CSS Landscape Fullscreen preserves #player-stage & landscape classes
         document.getElementById('player-overlay-next-ep')?.click();
         await wait(160);
         const afterNextEp = {
+          sameStageNode: document.getElementById('player-stage') === stage,
           stillCssLandscape: document.getElementById('player-stage')?.classList.contains('is-css-landscape'),
           stillCssFs: document.getElementById('player-stage')?.classList.contains('is-css-fullscreen'),
           fsBtnActive: document.getElementById('ctrl-fs-btn')?.classList.contains('active'),
@@ -2764,6 +2815,8 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
         const exitState = {
           isCssLandscape: stageAfter?.classList.contains('is-css-landscape'),
           isCssFs: stageAfter?.classList.contains('is-css-fullscreen'),
+          fsVarW: stageAfter?.style?.getPropertyValue('--watch-fs-vw') || '',
+          fsVarH: stageAfter?.style?.getPropertyValue('--watch-fs-vh') || '',
           stageRect: rectOf(stageAfter),
           bodyOverflow: document.body.style.overflow,
           hasWatchFsLock: document.body.classList.contains('watch-fs-lock'),
@@ -2787,6 +2840,8 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
     assert.deepEqual(v.fsState.innerRect, { x: 0, y: 0, w: 390, h: 844 });
     assert.equal(v.fsState.innerOffsetW, 844);
     assert.equal(v.fsState.innerOffsetH, 390);
+    assert.equal(v.fsState.fsVarW, '390px');
+    assert.equal(v.fsState.fsVarH, '844px');
     assert.deepEqual(v.fsState.videoRect, { x: 0, y: 0, w: 390, h: 844 });
     assert.equal(v.fsState.controlsInside, true);
     assert.equal(v.fsState.headerHidden, true);
@@ -2796,6 +2851,7 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
     assert.equal(v.fsState.bodyOverflow, 'hidden');
     assert.equal(v.fsState.hasWatchFsLock, true);
 
+    assert.equal(v.afterNextEp.sameStageNode, true);
     assert.equal(v.afterNextEp.stillCssLandscape, true);
     assert.equal(v.afterNextEp.stillCssFs, true);
     assert.equal(v.afterNextEp.fsBtnActive, true);
@@ -2803,6 +2859,8 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
 
     assert.equal(v.exitState.isCssLandscape, false);
     assert.equal(v.exitState.isCssFs, false);
+    assert.equal(v.exitState.fsVarW, '');
+    assert.equal(v.exitState.fsVarH, '');
     assert.ok(v.exitState.stageRect.w <= 390 && v.exitState.stageRect.h < 300);
     assert.equal(v.exitState.bodyOverflow, 'auto');
     assert.equal(v.exitState.hasWatchFsLock, false);

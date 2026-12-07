@@ -1080,8 +1080,14 @@ button:disabled {
 }
 
 .watch-drawer.is-css-fullscreen {
+  position: fixed !important;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
+  z-index: 99998 !important;
   overflow: hidden !important;
   padding: 0 !important;
+  margin: 0 !important;
   background: #000 !important;
 }
 
@@ -1165,8 +1171,20 @@ button:disabled {
 
 html.watch-fs-lock,
 body.watch-fs-lock {
+  width: 100% !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
   overflow: hidden !important;
-  overscroll-behavior: none;
+  overscroll-behavior: none !important;
+}
+
+body.watch-fs-lock .app-shell {
+  min-height: 0 !important;
+  height: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
 }
 
 body.watch-fs-lock .header-bar,
@@ -1175,7 +1193,8 @@ body.watch-fs-lock .bottom-nav,
 body.watch-fs-lock .nav-fab,
 body.watch-fs-lock #search-overlay,
 body.watch-fs-lock .modal-backdrop,
-body.watch-fs-lock #sync-banner {
+body.watch-fs-lock #sync-banner,
+body.watch-fs-lock #swipe-back-indicator {
   display: none !important;
 }
 
@@ -1208,63 +1227,49 @@ body.watch-fs-lock #sync-banner {
 
 .player-stage:fullscreen,
 .player-stage:-webkit-full-screen,
-.player-stage.is-css-fullscreen {
-  position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  width: 100dvw;
-  height: 100dvh;
-  max-width: none;
-  max-height: none;
-  margin: 0;
-  aspect-ratio: auto;
-  border-radius: 0;
-  border: 0;
-  box-shadow: none;
-  z-index: 99999;
-  background: #000;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  touch-action: none;
-}
-
+.player-stage.is-css-fullscreen,
 .player-stage.is-css-landscape {
   position: fixed !important;
   inset: 0 !important;
-  width: 100vw !important;
-  height: 100vh !important;
-  width: 100dvw !important;
-  height: 100dvh !important;
+  top: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  left: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
   max-width: none !important;
   max-height: none !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
   margin: 0 !important;
+  padding: 0 !important;
   aspect-ratio: auto !important;
   transform: none !important;
-  z-index: 99999 !important;
   border-radius: 0 !important;
   border: 0 !important;
   box-shadow: none !important;
+  z-index: 99999 !important;
   background: #000 !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
+  display: block !important;
   overflow: hidden !important;
   touch-action: none !important;
 }
 
 .player-stage.is-css-landscape .player-stage-inner {
-  position: relative !important;
-  flex: 0 0 auto !important;
-  width: 100vh !important;
-  width: 100dvh !important;
-  height: 100vw !important;
-  height: 100dvw !important;
+  position: absolute !important;
+  top: 50% !important;
+  left: 50% !important;
+  width: var(--watch-fs-vh, 100vh) !important;
+  width: var(--watch-fs-vh, 100dvh) !important;
+  height: var(--watch-fs-vw, 100vw) !important;
+  height: var(--watch-fs-vw, 100dvw) !important;
   max-width: none !important;
   max-height: none !important;
-  transform: rotate(90deg) !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: translate(-50%, -50%) rotate(90deg) !important;
   transform-origin: center center !important;
   overflow: hidden !important;
   background: #000 !important;
