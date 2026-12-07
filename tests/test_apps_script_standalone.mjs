@@ -3208,5 +3208,102 @@ test('STEP 3: OTT-style UI tokens, transitions, nav indicator, More Info CTA, an
   assert.ok(out.includes('Action (2)') || out.includes('Fantasy (2)'));
 });
 
+test('STEP 4 Feature 1: Auto-Resume stores episode & timestamp behind AUTO_RESUME flag, restores seek time, gates auto-next, and keeps player Prev/Next controls', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const store = new Map();
+  const elements = new Map();
+  const videoEl = {
+    currentTime: 245,
+    duration: 1440,
+    paused: false,
+    addEventListener: () => {},
+  };
+  elements.set('watch-video', videoEl);
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      innerWidth: 390,
+      innerHeight: 844,
+      localStorage: {
+        getItem: (k) => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: (k) => store.delete(k),
+      },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: (id) => elements.get(id) || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_1 = { AppConfig, ClientCache, AutoResume, SmartAutoNextPlugin, PlayerPlugins, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, ClientCache, AutoResume, SmartAutoNextPlugin, PlayerPlugins, state } = sandbox.__step4_1;
+  assert.equal(AppConfig.FEATURES.AUTO_RESUME, true);
+  assert.equal(AppConfig.CACHE.RESUME_KEY, 'omniverse_resume_map_v1');
+  assert.ok(PlayerPlugins._plugins.some((p) => p.id === 'core-auto-resume'));
+
+  // Persist ep 4 @ 245s via plugin onTimeUpdate + onCleanup
+  state.player.open = true;
+  state.player.slug = 'dandadan-99';
+  state.player.title = 'Dandadan';
+  state.player.episode = 4;
+  state.player.autoNextEnabled = true;
+  state.player.data = { total_episodes: 12, episodes: Array.from({ length: 12 }, (_, i) => ({ episode_number: i + 1 })) };
+
+  PlayerPlugins.notify('onTimeUpdate', { video: videoEl, state: state.player });
+  const saved = ClientCache.getPlaybackResume({ slug: '', title: 'Dandadan' });
+  assert.equal(saved.episode, 4);
+  assert.equal(saved.timestamp, 245);
+
+  // Opening via Watch/Resume picks Ep 4; explicit Ep 2 click keeps Ep 2
+  assert.equal(AutoResume.resolveOpenEpisode({ slug: '', title: 'Dandadan', episode: 2, autoResume: true }), 4);
+  assert.equal(AutoResume.resolveOpenEpisode({ slug: '', title: 'Dandadan', episode: 2, autoResume: false }), 2);
+
+  // Loading Ep 4 restores pendingSeekTime and emits resume toast
+  const toasts = [];
+  const nextState = { open: true, slug: 'dandadan-99', title: 'Dandadan', episode: 4, pendingSeekTime: null, metaItem: null };
+  AutoResume.onLoadEpisode(nextState, (kind, msg) => toasts.push({ kind, msg }));
+  assert.equal(nextState.pendingSeekTime, 245);
+  assert.ok(toasts.some((t) => t.msg.includes('Ep 4') && t.msg.includes('04:05')));
+
+  // SmartAutoNextPlugin obeys AppConfig.FEATURES.AUTO_RESUME flag
+  assert.equal(SmartAutoNextPlugin._canAutoNext(), true);
+  AppConfig.FEATURES.AUTO_RESUME = false;
+  assert.equal(SmartAutoNextPlugin._canAutoNext(), false);
+  assert.equal(ClientCache.getPlaybackResume({ slug: 'dandadan-99', title: 'Dandadan' }), null);
+  assert.equal(AutoResume.resolveOpenEpisode({ slug: 'dandadan-99', title: 'Dandadan', episode: 1, autoResume: true }), 1);
+
+  // Re-enable flag -> ending episode clears timestamp while retaining last episode
+  AppConfig.FEATURES.AUTO_RESUME = true;
+  PlayerPlugins.notify('onEnded', { video: videoEl, state: state.player });
+  const afterEnd = ClientCache.getPlaybackResume({ slug: 'dandadan-99', title: 'Dandadan' });
+  assert.equal(afterEnd.episode, 4);
+  assert.equal(afterEnd.timestamp, 0);
+
+  // Player screen Next/Prev buttons exist for both overlay & bar
+  assert.ok(html.includes('id="player-overlay-prev-ep"'));
+  assert.ok(html.includes('id="player-overlay-next-ep"'));
+  assert.ok(html.includes('id="watch-prev-ep"'));
+  assert.ok(html.includes('id="watch-next-ep"'));
+});
+
+
 
 

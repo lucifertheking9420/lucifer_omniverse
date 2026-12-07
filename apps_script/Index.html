@@ -3709,11 +3709,17 @@
           CACHE: {
             BOOTSTRAP_KEY: "omniverse_bootstrap_cache_v1",
             BOOTSTRAP_MAX_AGE_MS: 24 * 60 * 60 * 1000,
+            RESUME_KEY: "omniverse_resume_map_v1",
+            RESUME_MAX_ENTRIES: 120,
+            RESUME_MIN_SAVE_SEC: 3,
+            RESUME_COMPLETE_MARGIN_SEC: 25,
+            RESUME_THROTTLE_MS: 3000,
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
           FEATURES: {
             CLIENT_CACHE: true,
             LOADING_SKELETONS: true,
+            AUTO_RESUME: true,
           },
         };
 
@@ -3828,6 +3834,135 @@
               if (ls && typeof ls.removeItem === "function") ls.removeItem(AppConfig.CACHE.BOOTSTRAP_KEY);
             } catch (_err) {}
           },
+          _readResumeMap: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (!ls || typeof ls.getItem !== "function") return {};
+              var raw = ls.getItem(AppConfig.CACHE.RESUME_KEY);
+              if (!raw) return {};
+              var parsed = JSON.parse(raw);
+              return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+            } catch (_err) {
+              return {};
+            }
+          },
+          _writeResumeMap: function (mapObj) {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (!ls || typeof ls.setItem !== "function") return;
+              var keys = Object.keys(mapObj || {});
+              var maxEntries = AppConfig.CACHE.RESUME_MAX_ENTRIES || 120;
+              if (keys.length > maxEntries) {
+                keys
+                  .sort(function (a, b) {
+                    return Number((mapObj[b] && mapObj[b].updatedAt) || 0) - Number((mapObj[a] && mapObj[a].updatedAt) || 0);
+                  })
+                  .slice(maxEntries)
+                  .forEach(function (staleKey) {
+                    delete mapObj[staleKey];
+                  });
+              }
+              ls.setItem(AppConfig.CACHE.RESUME_KEY, JSON.stringify(mapObj));
+            } catch (_err) {}
+          },
+          buildResumeKeys: function (opts) {
+            var keys = [];
+            var rawSlug = extractAnikotoSlugFromUrl(opts && (opts.slug || opts.source_url || opts.watch_url));
+            if (rawSlug) keys.push("s:" + rawSlug.toLowerCase());
+            var normTitle = normalizeTitle(opts && opts.title).replace(/[^a-z0-9]+/g, " ").trim();
+            if (normTitle) keys.push("t:" + normTitle);
+            return keys;
+          },
+          getPlaybackResume: function (opts) {
+            if (!AppConfig.FEATURES.AUTO_RESUME) return null;
+            var keys = this.buildResumeKeys(opts || {});
+            if (!keys.length) return null;
+            var map = this._readResumeMap();
+            for (var i = 0; i < keys.length; i++) {
+              var entry = map[keys[i]];
+              if (entry && typeof entry === "object" && Number(entry.episode) >= 1) {
+                return entry;
+              }
+            }
+            return null;
+          },
+          savePlaybackResume: function (opts) {
+            if (!AppConfig.FEATURES.AUTO_RESUME || !opts) return null;
+            var keys = this.buildResumeKeys(opts);
+            if (!keys.length) return null;
+            var map = this._readResumeMap();
+            var existing = null;
+            for (var i = 0; i < keys.length; i++) {
+              if (map[keys[i]] && typeof map[keys[i]] === "object") {
+                existing = map[keys[i]];
+                break;
+              }
+            }
+            var ep = Math.max(1, Math.floor(Number(opts.episode) || 1));
+            var epKey = String(ep);
+            var timestamps = {};
+            if (existing && existing.timestamps && typeof existing.timestamps === "object") {
+              Object.keys(existing.timestamps).forEach(function (k) {
+                var val = Number(existing.timestamps[k]);
+                if (Number.isFinite(val) && val >= AppConfig.CACHE.RESUME_MIN_SAVE_SEC) {
+                  timestamps[k] = val;
+                }
+              });
+            }
+            var dur = Number(opts.duration);
+            var safeDur = Number.isFinite(dur) && dur > 0 ? Math.floor(dur) : Number((existing && existing.duration) || 0);
+            var rawTime = Number(opts.timestamp);
+            var nearEnd = Boolean(
+              opts.completed ||
+                (safeDur > 60 && Number.isFinite(rawTime) && (rawTime >= safeDur - AppConfig.CACHE.RESUME_COMPLETE_MARGIN_SEC || rawTime / safeDur >= 0.96))
+            );
+            if (nearEnd || opts.clearTimestamp) {
+              delete timestamps[epKey];
+            } else if (!opts.episodeOnly && Number.isFinite(rawTime) && rawTime >= AppConfig.CACHE.RESUME_MIN_SAVE_SEC) {
+              timestamps[epKey] = Math.floor(rawTime);
+            }
+            var tsKeys = Object.keys(timestamps);
+            if (tsKeys.length > 6) {
+              tsKeys.filter(function (k) { return k !== epKey; }).slice(0, tsKeys.length - 6).forEach(function (k) {
+                delete timestamps[k];
+              });
+            }
+            var activeTime = Number(timestamps[epKey] || 0);
+            var entry = {
+              episode: ep,
+              timestamp: activeTime,
+              timestamps: timestamps,
+              duration: safeDur,
+              title: String(opts.title || (existing && existing.title) || "").trim(),
+              slug: extractAnikotoSlugFromUrl(opts.slug || (existing && existing.slug) || ""),
+              updatedAt: Date.now(),
+            };
+            keys.forEach(function (k) {
+              map[k] = entry;
+            });
+            this._writeResumeMap(map);
+            return entry;
+          },
+          clearPlaybackResume: function (opts) {
+            if (!opts) {
+              try {
+                var ls = win && win.localStorage ? win.localStorage : null;
+                if (ls && typeof ls.removeItem === "function") ls.removeItem(AppConfig.CACHE.RESUME_KEY);
+              } catch (_err) {}
+              return;
+            }
+            var keys = this.buildResumeKeys(opts);
+            if (!keys.length) return;
+            var map = this._readResumeMap();
+            var changed = false;
+            keys.forEach(function (k) {
+              if (Object.prototype.hasOwnProperty.call(map, k)) {
+                delete map[k];
+                changed = true;
+              }
+            });
+            if (changed) this._writeResumeMap(map);
+          },
         };
 
         var SkeletonUI = {
@@ -3881,11 +4016,165 @@
           return { recentlyAdded: recentlyAdded, topRated: topRated, genreRows: genreRows };
         }
 
+        function buildQuickAddPayload(item, targetStatus) {
+          var knownEps = typeof (item && item.episode_count) === "number" && item.episode_count > 0 ? item.episode_count : null;
+          var epNow = 0;
+          var epTotal = 0;
+          if (targetStatus === "Ongoing") {
+            epTotal = knownEps !== null ? knownEps : 1;
+            epNow = 0;
+          } else if (targetStatus === "Plan to Watch") {
+            epTotal = knownEps !== null ? knownEps : 0;
+            epNow = 0;
+          } else {
+            epTotal = knownEps !== null ? knownEps : 1;
+            epNow = epTotal;
+          }
+          return {
+            name: String((item && item.title) || "").trim(),
+            status: targetStatus,
+            episode_watching_now: epNow,
+            episodes_in_season: epTotal,
+            genre: ((item && item.genres) || []).slice(0, 3).join(", "),
+            platform: "",
+            rating: null,
+            notes: "",
+            franchise: "",
+            catalogue_poster_url: (item && item.poster_url) || null,
+            catalogue_synopsis: String((item && item.synopsis) || "").trim(),
+            catalogue_release_year: (item && item.release_year) || null,
+            catalogue_source_url: buildAnikotoWatchUrl((item && (item.slug || item.watch_url)) || "") || (item && (item.watch_url || item.source_url)) || null,
+          };
+        }
+
+        var AutoResume = {
+          formatTime: function (seconds) {
+            if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+            var total = Math.floor(seconds);
+            var hrs = Math.floor(total / 3600);
+            var mins = Math.floor((total % 3600) / 60);
+            var secs = total % 60;
+            var mm = String(mins).padStart(2, "0");
+            var ss = String(secs).padStart(2, "0");
+            return hrs > 0 ? hrs + ":" + mm + ":" + ss : mm + ":" + ss;
+          },
+          resolveOpenEpisode: function (opts) {
+            var baseEp = Math.max(1, Number(opts && opts.episode) || 1);
+            if (!AppConfig.FEATURES.AUTO_RESUME || !opts || !opts.autoResume) return baseEp;
+            var meta = opts.metaItem || {};
+            var saved = ClientCache.getPlaybackResume({
+              slug: opts.slug || meta.slug || meta.source_url || meta.watch_url || "",
+              title: opts.title || meta.title || "",
+            });
+            if (!saved || !saved.episode) return baseEp;
+            var nextEp = Math.max(baseEp, Number(saved.episode) || baseEp);
+            var totalEp = Number(meta.episode_count || 0);
+            return totalEp > 0 ? Math.min(totalEp, nextEp) : nextEp;
+          },
+          getSavedSeekForEpisode: function (playerState) {
+            if (!AppConfig.FEATURES.AUTO_RESUME || !playerState) return null;
+            var saved = ClientCache.getPlaybackResume({
+              slug: playerState.slug || (playerState.metaItem && (playerState.metaItem.slug || playerState.metaItem.source_url || playerState.metaItem.watch_url)) || "",
+              title: playerState.title || (playerState.metaItem && playerState.metaItem.title) || "",
+            });
+            if (!saved) return null;
+            var ep = Math.max(1, Number(playerState.episode) || 1);
+            var epKey = String(ep);
+            var sec = saved.timestamps && saved.timestamps[epKey] !== undefined
+              ? Number(saved.timestamps[epKey])
+              : saved.episode === ep
+              ? Number(saved.timestamp || 0)
+              : 0;
+            return Number.isFinite(sec) && sec >= AppConfig.CACHE.RESUME_MIN_SAVE_SEC ? sec : null;
+          },
+          onLoadEpisode: function (playerState, pushToast) {
+            if (!AppConfig.FEATURES.AUTO_RESUME || !playerState) return null;
+            var slug = playerState.slug || (playerState.metaItem && (playerState.metaItem.slug || playerState.metaItem.source_url || playerState.metaItem.watch_url)) || "";
+            var title = playerState.title || (playerState.metaItem && playerState.metaItem.title) || "";
+            ClientCache.savePlaybackResume({
+              slug: slug,
+              title: title,
+              episode: playerState.episode,
+              episodeOnly: true,
+            });
+            var resumeSec = this.getSavedSeekForEpisode(playerState);
+            if (resumeSec !== null) {
+              playerState.pendingSeekTime = resumeSec;
+              if (typeof pushToast === "function") {
+                pushToast("info", "Resuming Ep " + playerState.episode + " at " + this.formatTime(resumeSec));
+              }
+            }
+            return resumeSec;
+          },
+          onResolved: function (playerState, preserveTime) {
+            if (!AppConfig.FEATURES.AUTO_RESUME || !playerState || !playerState.open) return;
+            ClientCache.savePlaybackResume({
+              slug: playerState.slug,
+              title: playerState.title,
+              episode: playerState.episode,
+              episodeOnly: true,
+            });
+            if (!preserveTime && playerState.pendingSeekTime === null) {
+              var resumeSec = this.getSavedSeekForEpisode(playerState);
+              if (resumeSec !== null) playerState.pendingSeekTime = resumeSec;
+            }
+          },
+          createPlugin: function () {
+            return {
+              id: "core-auto-resume",
+              _lastSaveMs: 0,
+              _persist: function (p, video, force) {
+                if (!AppConfig.FEATURES.AUTO_RESUME || !p || !p.open) return;
+                var time = video && Number.isFinite(video.currentTime) ? video.currentTime : Number(p.currentTime || 0);
+                var dur = video && Number.isFinite(video.duration) ? video.duration : Number(p.duration || 0);
+                if (!Number.isFinite(time) || time < AppConfig.CACHE.RESUME_MIN_SAVE_SEC) return;
+                var now = Date.now();
+                if (!force && now - this._lastSaveMs < AppConfig.CACHE.RESUME_THROTTLE_MS) return;
+                this._lastSaveMs = now;
+                ClientCache.savePlaybackResume({
+                  slug: p.slug,
+                  title: p.title,
+                  episode: p.episode,
+                  timestamp: time,
+                  duration: dur,
+                });
+              },
+              onBindMedia: function (ctx) {
+                var self = this;
+                if (!ctx || !ctx.video) return;
+                ctx.video.addEventListener("pause", function () {
+                  self._persist(ctx.state, ctx.video, true);
+                });
+              },
+              onTimeUpdate: function (ctx) {
+                if (!ctx) return;
+                this._persist(ctx.state, ctx.video, false);
+              },
+              onEnded: function (ctx) {
+                if (!AppConfig.FEATURES.AUTO_RESUME || !ctx || !ctx.state || !ctx.state.open) return;
+                this._lastSaveMs = Date.now();
+                ClientCache.savePlaybackResume({
+                  slug: ctx.state.slug,
+                  title: ctx.state.title,
+                  episode: ctx.state.episode,
+                  completed: true,
+                });
+              },
+              onCleanup: function (ctx) {
+                var p = ctx && ctx.state;
+                var video = typeof document !== "undefined" ? document.getElementById("watch-video") : null;
+                this._persist(p, video, true);
+              },
+            };
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
           SkeletonUI: SkeletonUI,
           HomeHelpers: { buildHomeOttRows: buildHomeOttRows },
+          AutoResume: AutoResume,
           Utils: {
             esc: esc,
             normalizeTitle: normalizeTitle,
@@ -3895,6 +4184,7 @@
             normalizeBootstrapPayload: normalizeBootstrapPayload,
             statusBadgeClass: statusBadgeClass,
             formatRatingText: formatRatingText,
+            buildQuickAddPayload: buildQuickAddPayload,
           },
         };
       })(typeof window !== "undefined" ? window : globalThis);
@@ -3942,6 +4232,7 @@
         const AppConfig = window.OmniverseModules.Config;
         const ClientCache = window.OmniverseModules.ClientCache;
         const SkeletonUI = window.OmniverseModules.SkeletonUI;
+        const AutoResume = window.OmniverseModules.AutoResume;
         const {
           esc,
           normalizeTitle,
@@ -3951,6 +4242,7 @@
           normalizeBootstrapPayload,
           statusBadgeClass,
           formatRatingText,
+          buildQuickAddPayload,
         } = window.OmniverseModules.Utils;
         const STATUSES = AppConfig.VALID_STATUSES;
         const ANIME_TAB = AppConfig.SHEET_NAME;
@@ -4197,36 +4489,7 @@
           });
         }
 
-        function buildQuickAddPayload(item, targetStatus) {
-          const knownEps = typeof item.episode_count === "number" && item.episode_count > 0 ? item.episode_count : null;
-          let epNow = 0;
-          let epTotal = 0;
-          if (targetStatus === "Ongoing") {
-            epTotal = knownEps ?? 1;
-            epNow = 0;
-          } else if (targetStatus === "Plan to Watch") {
-            epTotal = knownEps ?? 0;
-            epNow = 0;
-          } else {
-            epTotal = knownEps ?? 1;
-            epNow = epTotal;
-          }
-          return {
-            name: String(item.title || "").trim(),
-            status: targetStatus,
-            episode_watching_now: epNow,
-            episodes_in_season: epTotal,
-            genre: (item.genres || []).slice(0, 3).join(", "),
-            platform: "",
-            rating: null,
-            notes: "",
-            franchise: "",
-            catalogue_poster_url: item.poster_url || null,
-            catalogue_synopsis: String(item.synopsis || "").trim(),
-            catalogue_release_year: item.release_year || null,
-            catalogue_source_url: buildAnikotoWatchUrl(item.slug || item.watch_url) || item.watch_url || item.source_url || null,
-          };
-        }
+        /* buildQuickAddPayload moved cleanly to OmniverseModules.Utils above */
 
         /* ---------------- Navigation & Mobile Gesture Back ---------------- */
         let internalBrowserDepth = 0;
@@ -6365,7 +6628,7 @@
             });
             EpisodeListView.bindRowClicks(listEl, (ep) => this.playEpisode(ep));
           },
-          playEpisode(epNumber) {
+          playEpisode(epNumber, autoResume = false) {
             const d = state.detail;
             const rec = this.findActiveRecord();
             const metaItem = this.buildMetaItem(rec);
@@ -6377,6 +6640,7 @@
               slug: resolvedSlug,
               audioType: d.audioType || "sub",
               metaItem,
+              autoResume,
             });
           },
           render() {
@@ -6569,7 +6833,7 @@
             });
             modal.querySelector("#detail-watch-primary-btn")?.addEventListener("click", () => {
               const epToPlay = rec && rec.status === "Completed" ? 1 : nextEp;
-              this.playEpisode(epToPlay);
+              this.playEpisode(epToPlay, !(rec && rec.status === "Completed"));
             });
             modal.querySelector("#detail-complete-btn")?.addEventListener("click", () => void this.markCompleted());
             modal.querySelector("#detail-watch-later-btn")?.addEventListener("click", () => void this.markWatchLater());
@@ -6783,6 +7047,7 @@
                 title: rec.name,
                 episode: resumeEp,
                 slug: savedSlug,
+                autoResume: rec.status !== "Completed",
                 metaItem: {
                   title: rec.name,
                   source_url: rec.catalogue_source_url || null,
@@ -6810,6 +7075,7 @@
                 episode: resumeEp,
                 slug: item.slug || extractAnikotoSlugFromUrl(matchedRec?.catalogue_source_url),
                 metaItem: item,
+                autoResume: !matchedRec || matchedRec.status !== "Completed",
               });
             };
           });
@@ -8181,7 +8447,7 @@
             });
             document.getElementById("player-overlay-next-ep")?.addEventListener("click", (e) => {
               e.stopPropagation();
-              const maxEp = state.player.data?.total_episodes || state.player.episode;
+              const maxEp = state.player.data?.total_episodes || (state.player.data?.episodes || []).length || state.player.episode;
               if (state.player.episode < maxEp) {
                 void PlayerEngine.loadEpisode(state.player.episode + 1, state.player.audioType, false);
               }
@@ -8584,7 +8850,8 @@
             const p = state.player;
             const totalEp = p.data?.total_episodes || (p.data?.episodes || []).length || p.episode;
             return Boolean(
-              p.open &&
+              AppConfig.FEATURES.AUTO_RESUME &&
+                p.open &&
                 p.autoNextEnabled &&
                 p.episode < totalEp &&
                 p.autoNextCancelledEp !== p.episode
@@ -8751,6 +9018,7 @@
           },
         };
         PlayerPlugins.register(SmartWatchTrackerPlugin);
+        PlayerPlugins.register(AutoResume.createPlugin());
 
         const PlayerEngine = {
           _loadSeq: 0,
@@ -8784,7 +9052,7 @@
               } catch {}
             }
           },
-          async open({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime" }) {
+          async open({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime", autoResume = false }) {
             this.cleanupMedia();
             try {
               if (!state.player.open && window.history?.pushState) {
@@ -8792,7 +9060,8 @@
                 window.history.pushState({ omniverseInternal: true, watchPlayer: true }, "");
               }
             } catch {}
-            PlayerState.resetForOpen({ slug, title, episode, audioType, metaItem, mediaType });
+            const startEp = AutoResume.resolveOpenEpisode({ slug, title, episode, metaItem, autoResume });
+            PlayerState.resetForOpen({ slug, title, episode: startEp, audioType, metaItem, mediaType });
             const drawer = document.getElementById("watch-player-drawer");
             if (drawer) drawer.classList.remove("hidden");
             updateHeaderAndNavChrome();
@@ -8829,6 +9098,9 @@
             state.player.failedServers = {};
             state.player.fallbackPrompt = null;
             state.player.pendingSeekTime = savedTime;
+            if (!preserveTime && savedTime === null) {
+              AutoResume.onLoadEpisode(state.player, pushToast);
+            }
             state.player.forceEmbedFallback = false;
             state.player.settingsOpen = false;
             state.player.trackPromptDismissedEp = null;
@@ -8877,6 +9149,7 @@
               state.player.slug = resolved.slug;
               state.player.title = resolved.title || state.player.title;
               state.player.audioType = resolved.audio_type;
+              AutoResume.onResolved(state.player, preserveTime);
               if (state.detail.open && resolved.slug) {
                 state.detail.slug = resolved.slug;
               }
@@ -9724,7 +9997,7 @@
               if (state.player.episode > 1) void this.loadEpisode(state.player.episode - 1, state.player.audioType, false);
             });
             document.getElementById("watch-next-ep")?.addEventListener("click", () => {
-              const maxEp = state.player.data?.total_episodes || state.player.episode;
+              const maxEp = state.player.data?.total_episodes || (state.player.data?.episodes || []).length || state.player.episode;
               if (state.player.episode < maxEp) void this.loadEpisode(state.player.episode + 1, state.player.audioType, false);
             });
             document.getElementById("watch-mark-ep-btn")?.addEventListener("click", () => void this.syncEpisodeToSheet());
@@ -9857,7 +10130,7 @@
           Api: { call: gasCall, triggerUniversalCatalogSearch },
           UIComponents: { HeaderNav, HomeFeed, ContinueWatchingView, SearchOverlay, EpisodeListView, DetailModal, SkeletonUI, render },
           Player: { Plugins: PlayerPlugins, State: PlayerState, OverlayTimer: PlayerOverlayTimer, Fullscreen: PlayerFullscreen, Controls: PlayerControls, Gestures: PlayerGestures, Engine: PlayerEngine },
-          Utils: { ...window.OmniverseModules.Utils, isProxyConfigured, buildProxiedUrl, SearchMatcher, findCatalogItemById, isInWatchlist, buildQuickAddPayload },
+          Utils: { ...window.OmniverseModules.Utils, isProxyConfigured, buildProxiedUrl, SearchMatcher, findCatalogItemById, isInWatchlist },
         });
 
         function setupWatchKeyboardShortcuts() {
