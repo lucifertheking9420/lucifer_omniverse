@@ -1096,6 +1096,7 @@
         flex-direction: column;
         gap: 8px;
         max-width: 340px;
+        pointer-events: none;
       }
 
       .toast-item {
@@ -1107,6 +1108,42 @@
         background: rgba(15, 23, 42, 0.96);
         color: var(--text);
         box-shadow: 0 12px 24px rgba(0, 0, 0, 0.4);
+        pointer-events: auto;
+      }
+
+      .toast-item.has-action {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+
+      .toast-msg {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .toast-undo-btn {
+        flex: 0 0 auto;
+        border: 1px solid rgba(34, 211, 238, 0.45);
+        background: rgba(34, 211, 238, 0.14);
+        color: var(--cyan);
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 700;
+        padding: 4px 10px;
+        border-radius: 999px;
+        cursor: pointer;
+        transition: background 0.15s ease, transform 0.12s ease;
+      }
+
+      .toast-undo-btn:active {
+        transform: scale(0.95);
+      }
+
+      .toast-undo-btn:disabled {
+        opacity: 0.55;
+        cursor: default;
       }
 
       .toast-item.success {
@@ -3705,6 +3742,7 @@
             LOCK_HINT_HIDE_DELAY_MS: 3000,
             IFRAME_LOAD_TIMEOUT_MS: 8000,
             AUTO_NEXT_COUNTDOWN_SEC: 5,
+            TOAST_UNDO_DURATION_MS: 6500,
           },
           CACHE: {
             BOOTSTRAP_KEY: "omniverse_bootstrap_cache_v1",
@@ -3720,6 +3758,7 @@
             CLIENT_CACHE: true,
             LOADING_SKELETONS: true,
             AUTO_RESUME: true,
+            AUTO_WATCH: true,
           },
         };
 
@@ -4169,12 +4208,385 @@
           },
         };
 
+        var AutoWatch = {
+          _lastUndo: null,
+          _removeRecordLocally: function (rowNumber, deps) {
+            var state = deps && deps.state;
+            if (!state || !state.bootstrap || !Array.isArray(state.bootstrap.records)) return;
+            state.bootstrap.records = state.bootstrap.records.filter(function (r) {
+              return r.row_number !== rowNumber;
+            });
+            var normalized = normalizeBootstrapPayload({ records: state.bootstrap.records });
+            state.bootstrap.kpis = normalized.kpis;
+            var recs = state.bootstrap.records;
+            if (state.bootstrap.capacity) {
+              var pUsed = recs.filter(function (r) { return r.row_number >= 9 && r.row_number <= 58; }).length;
+              var rUsed = recs.filter(function (r) { return r.row_number >= 59 && r.row_number <= 77; }).length;
+              state.bootstrap.capacity.used_slots = recs.length;
+              state.bootstrap.capacity.primary_used = pUsed;
+              state.bootstrap.capacity.primary_remaining = Math.max(0, 50 - pUsed);
+              state.bootstrap.capacity.reserved_used = rUsed;
+              state.bootstrap.capacity.reserved_remaining = Math.max(0, 19 - rUsed);
+            }
+            if (state.detail && state.detail.open && state.detail.rowNumber === rowNumber) {
+              state.detail.rowNumber = null;
+            }
+            if (typeof deps.render === "function") deps.render();
+            if (state.player && state.player.open && deps.PlayerEngine) {
+              deps.PlayerEngine.refreshSyncSlot();
+              deps.PlayerEngine.refreshEpisodeTiles();
+            }
+            ClientCache.writeBootstrap(state.bootstrap);
+          },
+          getLastUndo: function () {
+            return this._lastUndo;
+          },
+          clearUndo: function () {
+            this._lastUndo = null;
+          },
+          renderToastNode: function (el, text, opts, dismissFn) {
+            if (!opts || typeof opts.onUndo !== "function") {
+              el.textContent = text;
+              return AppConfig.TIMINGS.TOAST_DURATION_MS || 4200;
+            }
+            el.className += " has-action";
+            el.innerHTML =
+              '<span class="toast-msg">' +
+              esc(text) +
+              '</span><button type="button" class="toast-undo-btn">' +
+              esc(opts.undoLabel || "Undo") +
+              "</button>";
+            var btn = typeof el.querySelector === "function" ? el.querySelector(".toast-undo-btn") : null;
+            if (btn && typeof btn.addEventListener === "function") {
+              btn.addEventListener("click", function (ev) {
+                if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+                btn.disabled = true;
+                btn.textContent = "Undoing...";
+                Promise.resolve(opts.onUndo()).finally(function () {
+                  if (typeof dismissFn === "function") dismissFn();
+                });
+              });
+            }
+            return opts.durationMs || AppConfig.TIMINGS.TOAST_UNDO_DURATION_MS || 6500;
+          },
+          undoEntry: function (entry, deps) {
+            var self = this;
+            if (!entry || !deps || typeof deps.gasCall !== "function") return Promise.resolve(false);
+            if (self._lastUndo === entry) self._lastUndo = null;
+            var state = deps.state;
+            if (entry.kind === "delete") {
+              return deps
+                .gasCall("omniverseDeleteAnime", [{ rowNumber: entry.rowNumber, expectedName: entry.name }], "Undoing auto-add for " + entry.name + "...")
+                .then(function () {
+                  if (state && state.player && state.player.open) {
+                    state.player.track85TriggeredEp = state.player.episode;
+                  }
+                  self._removeRecordLocally(entry.rowNumber, deps);
+                  if (typeof deps.pushToast === "function") {
+                    deps.pushToast("info", "Undone: removed '" + entry.name + "' from Sheet");
+                  }
+                  if (typeof deps.loadBootstrap === "function") return deps.loadBootstrap(true);
+                })
+                .then(function () {
+                  return true;
+                })
+                .catch(function (err) {
+                  if (typeof deps.pushToast === "function") {
+                    deps.pushToast("error", err && err.message ? err.message : "Failed to undo watch change.");
+                  }
+                  return false;
+                });
+            }
+            return deps
+              .gasCall(
+                "omniverseUpdateAnime",
+                [{
+                  rowNumber: entry.rowNumber,
+                  expectedName: entry.name,
+                  status: entry.prevStatus,
+                  episode_watching_now: entry.prevEp,
+                  episodes_in_season: entry.prevTotal,
+                }],
+                "Undoing Ep mark for " + entry.name + "..."
+              )
+              .then(function (res) {
+                var restored = (res && res.record) || res;
+                if (state && state.player && state.player.open) {
+                  state.player.track85TriggeredEp = state.player.episode;
+                }
+                if (restored && restored.row_number && typeof deps.applyRecordLocally === "function") {
+                  deps.applyRecordLocally(restored);
+                }
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast("info", "Undone: '" + entry.name + "' reverted to Ep " + entry.prevEp + "/" + (entry.prevTotal || "?"));
+                }
+                if (typeof deps.loadBootstrap === "function") return deps.loadBootstrap(true);
+              })
+              .then(function () {
+                return true;
+              })
+              .catch(function (err) {
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast("error", err && err.message ? err.message : "Failed to undo watch change.");
+                }
+                return false;
+              });
+          },
+          undoLast: function (deps) {
+            if (!this._lastUndo) return Promise.resolve(false);
+            return this.undoEntry(this._lastUndo, deps);
+          },
+          notifyAfterPersist: function (info, deps) {
+            var self = this;
+            if (!info || !info.record || !deps || typeof deps.pushToast !== "function") return;
+            var rec = info.record;
+            var isAuto = Boolean(info.autoPlay || info.autoTriggered);
+            if (info.kind === "create") {
+              if (AppConfig.FEATURES.AUTO_WATCH && isAuto) {
+                var createEntry = {
+                  kind: "delete",
+                  rowNumber: rec.row_number,
+                  name: rec.name,
+                  episode: rec.episode_watching_now,
+                };
+                self._lastUndo = createEntry;
+                deps.pushToast("success", "Auto-added '" + rec.name + "' (Ep " + rec.episode_watching_now + " watched)", {
+                  onUndo: function () { return self.undoEntry(createEntry, deps); },
+                });
+              } else {
+                deps.pushToast("success", "Added '" + rec.name + "' (Row " + rec.row_number + ", Ep " + rec.episode_watching_now + ")");
+              }
+              return;
+            }
+            var prev = info.prev;
+            var trackedChange = Boolean(prev && (rec.episode_watching_now !== prev.ep || rec.status !== prev.status));
+            if (isAuto) {
+              if (AppConfig.FEATURES.AUTO_WATCH && trackedChange) {
+                var updEntry = {
+                  kind: "update",
+                  rowNumber: rec.row_number,
+                  name: rec.name,
+                  prevEp: prev.ep,
+                  prevTotal: prev.total,
+                  prevStatus: prev.status,
+                  episode: rec.episode_watching_now,
+                };
+                self._lastUndo = updEntry;
+                var label = info.autoTriggered ? "Auto-tracked" : "Marked watched";
+                var suffix = rec.status === "Completed" && prev.status !== "Completed" ? " (Completed)" : "";
+                deps.pushToast(
+                  "success",
+                  label + ": '" + rec.name + "' Ep " + rec.episode_watching_now + "/" + (rec.episodes_in_season || "?") + suffix,
+                  { onUndo: function () { return self.undoEntry(updEntry, deps); } }
+                );
+              } else if (info.autoTriggered) {
+                deps.pushToast("success", "Auto-tracked: '" + rec.name + "' Ep " + rec.episode_watching_now + " / " + rec.episodes_in_season);
+              }
+            } else {
+              deps.pushToast("success", "Synced '" + rec.name + "' Ep " + rec.episode_watching_now + " / " + rec.episodes_in_season);
+            }
+          },
+        };
+
+        var EpisodeListView = {
+          getRanges: function (episodes) {
+            var ranges = [];
+            if (episodes.length > 100) {
+              var maxNum = (episodes[episodes.length - 1] && episodes[episodes.length - 1].episode_number) || episodes.length;
+              for (var start = 1; start <= maxNum; start += 100) {
+                var end = Math.min(maxNum, start + 99);
+                ranges.push({ start: start, label: String(start).padStart(3, "0") + "–" + String(end).padStart(3, "0") });
+              }
+            }
+            return ranges;
+          },
+          renderRowsHtml: function (opts) {
+            var episodes = (opts && opts.episodes) || [];
+            var currentWatchedEp = (opts && opts.currentWatchedEp) || 0;
+            var totalEpisodes = (opts && opts.totalEpisodes) || 0;
+            var rangeStart = (opts && opts.rangeStart) || 1;
+            var filterQuery = (opts && opts.filterQuery) || "";
+            var q = String(filterQuery || "").trim();
+            var visible = episodes;
+            if (q) {
+              var qLower = q.toLowerCase();
+              visible = episodes.filter(function (ep) {
+                return (
+                  String(ep.episode_number).indexOf(q) !== -1 ||
+                  (ep.title && String(ep.title).toLowerCase().indexOf(qLower) !== -1)
+                );
+              });
+            } else if (episodes.length > 100) {
+              var start = rangeStart || 1;
+              var end = start + 99;
+              visible = episodes.filter(function (ep) {
+                return ep.episode_number >= start && ep.episode_number <= end;
+              });
+            }
+            if (!visible.length) {
+              return '<div class="empty-box" style="padding:14px;">No episodes match "' + esc(q) + '".</div>';
+            }
+            var maxEp = totalEpisodes || (episodes[episodes.length - 1] && episodes[episodes.length - 1].episode_number) || episodes.length;
+            var upNextEp = currentWatchedEp < maxEp ? currentWatchedEp + 1 : null;
+            var exactNum = q ? Number.parseInt(q, 10) : null;
+            return visible
+              .map(function (ep) {
+                var n = ep.episode_number;
+                var isWatched = currentWatchedEp > 0 && n <= currentWatchedEp;
+                var isUpNext = upNextEp === n;
+                var isHighlight = exactNum === n;
+                var customTitle =
+                  ep.title &&
+                  normalizeTitle(ep.title) !== normalizeTitle("Episode " + n) &&
+                  normalizeTitle(ep.title) !== String(n)
+                    ? " · " + ep.title
+                    : "";
+                var pillHtml = isUpNext
+                  ? '<span class="ep-status-pill up-next">Up Next</span>'
+                  : isWatched
+                  ? '<span class="ep-status-pill watched">✓ Watched</span>'
+                  : "";
+                return (
+                  '<div class="ep-row-item ' +
+                  (isWatched ? "is-watched " : "") +
+                  (isUpNext ? "is-up-next " : "") +
+                  (isHighlight ? "is-highlight" : "") +
+                  '" data-detail-play-ep="' +
+                  n +
+                  '" role="button" tabindex="0" aria-label="Play Episode ' +
+                  n +
+                  '"><span class="ep-num-badge">' +
+                  n +
+                  '</span><div class="ep-row-meta"><div class="ep-row-title">Episode ' +
+                  n +
+                  esc(customTitle) +
+                  '</div><div class="ep-row-tags"><span class="ep-lang-tag">' +
+                  (ep.dub_available ? "SUB • DUB" : "SUB") +
+                  "</span>" +
+                  pillHtml +
+                  '</div></div><button type="button" class="ep-play-btn" data-detail-play-ep="' +
+                  n +
+                  '" aria-label="Watch Episode ' +
+                  n +
+                  '">▶ Play</button></div>'
+                );
+              })
+              .join("");
+          },
+          renderSectionHtml: function (opts) {
+            var episodes = (opts && opts.episodes) || [];
+            var currentWatchedEp = (opts && opts.currentWatchedEp) || 0;
+            var totalEpisodes = (opts && opts.totalEpisodes) || 0;
+            var audioType = (opts && opts.audioType) || "sub";
+            var rangeStart = (opts && opts.rangeStart) || 1;
+            var filterQuery = (opts && opts.filterQuery) || "";
+            var loading = Boolean(opts && opts.loading);
+            var error = opts && opts.error;
+            var dubSupported = episodes.some(function (ep) { return ep.dub_available; });
+            var ranges = this.getRanges(episodes);
+            var rangeHtml =
+              ranges.length > 1
+                ? '<select id="detail-ep-range-select" class="episode-range-select" aria-label="Episode range">' +
+                  ranges
+                    .map(function (rg) {
+                      return '<option value="' + rg.start + '" ' + (rg.start === rangeStart ? "selected" : "") + ">" + esc(rg.label) + "</option>";
+                    })
+                    .join("") +
+                  "</select>"
+                : "";
+            var bodyHtml = loading
+              ? '<div class="empty-box" style="display:flex;align-items:center;justify-content:center;gap:8px;padding:18px;"><span class="sync-spinner"></span><span>Fetching episodes via Anikoto...</span></div>'
+              : error
+              ? '<div class="alert-error" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0;"><span>' +
+                esc(error) +
+                '</span><button id="detail-ep-retry-btn" type="button" class="btn-secondary">Retry</button></div>'
+              : episodes.length === 0
+              ? '<div class="empty-box">No episodes available yet for this title.</div>'
+              : '<div id="detail-ep-list" class="ep-list-vertical">' +
+                this.renderRowsHtml({ episodes: episodes, currentWatchedEp: currentWatchedEp, totalEpisodes: totalEpisodes, rangeStart: rangeStart, filterQuery: filterQuery }) +
+                "</div>";
+            return (
+              '<section class="detail-ep-section" aria-label="Episodes"><div class="ep-v-toolbar"><div class="ep-v-toolbar-left"><h3 class="section-title" style="margin:0;">Episodes' +
+              (episodes.length ? " (" + episodes.length + ")" : "") +
+              '</h3><div class="ep-audio-toggle" role="group" aria-label="Audio Type"><button type="button" class="ep-audio-btn ' +
+              (audioType === "sub" ? "active" : "") +
+              '" data-detail-audio="sub">SUB</button><button type="button" class="ep-audio-btn ' +
+              (audioType === "dub" ? "active" : "") +
+              '" data-detail-audio="dub" ' +
+              (episodes.length && !dubSupported ? 'disabled title="DUB unavailable on Anikoto for this title"' : "") +
+              ">DUB</button></div>" +
+              rangeHtml +
+              '</div><div class="ep-v-toolbar-right"><input id="detail-ep-jump-input" class="episode-find-input" type="search" inputmode="numeric" value="' +
+              esc(filterQuery) +
+              '" placeholder="Jump to Ep" aria-label="Jump to Episode" /></div></div>' +
+              bodyHtml +
+              "</section>"
+            );
+          },
+          bind: function (container, handlers) {
+            if (!container) return;
+            container.querySelectorAll("[data-detail-audio]").forEach(function (btn) {
+              btn.addEventListener("click", function (e) {
+                e.stopPropagation();
+                var lang = btn.getAttribute("data-detail-audio");
+                if (lang && handlers && typeof handlers.onAudioChange === "function") handlers.onAudioChange(lang);
+              });
+            });
+            var rangeSel = container.querySelector("#detail-ep-range-select");
+            if (rangeSel) {
+              rangeSel.addEventListener("change", function (e) {
+                if (handlers && typeof handlers.onRangeChange === "function") handlers.onRangeChange(Number(e.target.value) || 1);
+              });
+            }
+            var jumpInput = container.querySelector("#detail-ep-jump-input");
+            if (jumpInput) {
+              jumpInput.addEventListener("input", function (e) {
+                if (handlers && typeof handlers.onFilterChange === "function") handlers.onFilterChange(String(e.target.value || ""));
+              });
+              jumpInput.addEventListener("keydown", function (e) {
+                if (e.key !== "Enter") return;
+                e.preventDefault();
+                var targetEp = Number.parseInt(String(e.target.value || "").trim(), 10);
+                if (targetEp >= 1 && handlers && typeof handlers.onJumpEnter === "function") handlers.onJumpEnter(targetEp);
+              });
+            }
+            var retryBtn = container.querySelector("#detail-ep-retry-btn");
+            if (retryBtn) {
+              retryBtn.addEventListener("click", function () {
+                if (handlers && typeof handlers.onRetry === "function") handlers.onRetry();
+              });
+            }
+            this.bindRowClicks(container, handlers && handlers.onPlayEpisode);
+          },
+          bindRowClicks: function (container, onPlayEpisode) {
+            if (!container || !onPlayEpisode) return;
+            container.querySelectorAll("[data-detail-play-ep]").forEach(function (el) {
+              el.addEventListener("click", function (e) {
+                e.stopPropagation();
+                var ep = Number(el.getAttribute("data-detail-play-ep"));
+                if (ep) onPlayEpisode(ep);
+              });
+              if (el.classList.contains("ep-row-item")) {
+                el.addEventListener("keydown", function (e) {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    var ep = Number(el.getAttribute("data-detail-play-ep"));
+                    if (ep) onPlayEpisode(ep);
+                  }
+                });
+              }
+            });
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
           SkeletonUI: SkeletonUI,
           HomeHelpers: { buildHomeOttRows: buildHomeOttRows },
+          EpisodeListView: EpisodeListView,
           AutoResume: AutoResume,
+          AutoWatch: AutoWatch,
           Utils: {
             esc: esc,
             normalizeTitle: normalizeTitle,
@@ -4233,6 +4645,7 @@
         const ClientCache = window.OmniverseModules.ClientCache;
         const SkeletonUI = window.OmniverseModules.SkeletonUI;
         const AutoResume = window.OmniverseModules.AutoResume;
+        const AutoWatch = window.OmniverseModules.AutoWatch;
         const {
           esc,
           normalizeTitle,
@@ -4372,16 +4785,19 @@
           }
         }
 
-        function pushToast(type, text) {
+        function pushToast(type, text, opts = null) {
           const stack = document.getElementById("toast-stack");
           if (!stack) return;
           const el = document.createElement("div");
           el.className = `toast-item ${type}`;
-          el.textContent = text;
-          stack.appendChild(el);
-          setTimeout(() => {
+          let timerId = null;
+          const dismiss = () => {
+            if (timerId !== null) clearTimeout(timerId);
             el.remove();
-          }, 4200);
+          };
+          const ttl = AutoWatch.renderToastNode(el, text, opts, dismiss);
+          stack.appendChild(el);
+          timerId = setTimeout(dismiss, ttl);
         }
 
         function gasCall(fnName, args = [], label = "Syncing with Google Apps Script...") {
@@ -6092,191 +6508,7 @@
           },
         };
 
-        const EpisodeListView = {
-          getRanges(episodes) {
-            const ranges = [];
-            if (episodes.length > 100) {
-              const maxNum = episodes[episodes.length - 1]?.episode_number || episodes.length;
-              for (let start = 1; start <= maxNum; start += 100) {
-                const end = Math.min(maxNum, start + 99);
-                ranges.push({ start, label: `${String(start).padStart(3, "0")}–${String(end).padStart(3, "0")}` });
-              }
-            }
-            return ranges;
-          },
-          renderRowsHtml({ episodes, currentWatchedEp, totalEpisodes, rangeStart, filterQuery }) {
-            const q = String(filterQuery || "").trim();
-            let visible = episodes;
-            if (q) {
-              const qLower = q.toLowerCase();
-              visible = episodes.filter(
-                (ep) =>
-                  String(ep.episode_number).includes(q) ||
-                  (ep.title && String(ep.title).toLowerCase().includes(qLower))
-              );
-            } else if (episodes.length > 100) {
-              const start = rangeStart || 1;
-              const end = start + 99;
-              visible = episodes.filter((ep) => ep.episode_number >= start && ep.episode_number <= end);
-            }
-            if (!visible.length) {
-              return `<div class="empty-box" style="padding:14px;">No episodes match "${esc(q)}".</div>`;
-            }
-
-            const maxEp = totalEpisodes || episodes[episodes.length - 1]?.episode_number || episodes.length;
-            const upNextEp = currentWatchedEp < maxEp ? currentWatchedEp + 1 : null;
-            const exactNum = q ? Number.parseInt(q, 10) : null;
-
-            return visible
-              .map((ep) => {
-                const n = ep.episode_number;
-                const isWatched = currentWatchedEp > 0 && n <= currentWatchedEp;
-                const isUpNext = upNextEp === n;
-                const isHighlight = exactNum === n;
-                const customTitle =
-                  ep.title &&
-                  normalizeTitle(ep.title) !== normalizeTitle(`Episode ${n}`) &&
-                  normalizeTitle(ep.title) !== String(n)
-                    ? ` · ${ep.title}`
-                    : "";
-                return `
-                  <div
-                    class="ep-row-item ${isWatched ? "is-watched" : ""} ${isUpNext ? "is-up-next" : ""} ${isHighlight ? "is-highlight" : ""}"
-                    data-detail-play-ep="${n}"
-                    role="button"
-                    tabindex="0"
-                    aria-label="Play Episode ${n}"
-                  >
-                    <span class="ep-num-badge">${n}</span>
-                    <div class="ep-row-meta">
-                      <div class="ep-row-title">Episode ${n}${esc(customTitle)}</div>
-                      <div class="ep-row-tags">
-                        <span class="ep-lang-tag">${ep.dub_available ? "SUB • DUB" : "SUB"}</span>
-                        ${
-                          isUpNext
-                            ? `<span class="ep-status-pill up-next">Up Next</span>`
-                            : isWatched
-                            ? `<span class="ep-status-pill watched">✓ Watched</span>`
-                            : ""
-                        }
-                      </div>
-                    </div>
-                    <button type="button" class="ep-play-btn" data-detail-play-ep="${n}" aria-label="Watch Episode ${n}">▶ Play</button>
-                  </div>
-                `;
-              })
-              .join("");
-          },
-          renderSectionHtml({ episodes, currentWatchedEp, totalEpisodes, audioType, rangeStart, filterQuery, loading, error }) {
-            const dubSupported = episodes.some((ep) => ep.dub_available);
-            const ranges = this.getRanges(episodes);
-            return `
-              <section class="detail-ep-section" aria-label="Episodes">
-                <div class="ep-v-toolbar">
-                  <div class="ep-v-toolbar-left">
-                    <h3 class="section-title" style="margin:0;">Episodes${episodes.length ? ` (${episodes.length})` : ""}</h3>
-                    <div class="ep-audio-toggle" role="group" aria-label="Audio Type">
-                      <button type="button" class="ep-audio-btn ${audioType === "sub" ? "active" : ""}" data-detail-audio="sub">SUB</button>
-                      <button
-                        type="button"
-                        class="ep-audio-btn ${audioType === "dub" ? "active" : ""}"
-                        data-detail-audio="dub"
-                        ${episodes.length && !dubSupported ? 'disabled title="DUB unavailable on Anikoto for this title"' : ""}
-                      >DUB</button>
-                    </div>
-                    ${
-                      ranges.length > 1
-                        ? `<select id="detail-ep-range-select" class="episode-range-select" aria-label="Episode range">
-                            ${ranges
-                              .map(
-                                (rg) =>
-                                  `<option value="${rg.start}" ${rg.start === rangeStart ? "selected" : ""}>${esc(rg.label)}</option>`
-                              )
-                              .join("")}
-                          </select>`
-                        : ""
-                    }
-                  </div>
-                  <div class="ep-v-toolbar-right">
-                    <input
-                      id="detail-ep-jump-input"
-                      class="episode-find-input"
-                      type="search"
-                      inputmode="numeric"
-                      value="${esc(filterQuery)}"
-                      placeholder="Jump to Ep"
-                      aria-label="Jump to Episode"
-                    />
-                  </div>
-                </div>
-
-                ${
-                  loading
-                    ? `<div class="empty-box" style="display:flex;align-items:center;justify-content:center;gap:8px;padding:18px;">
-                        <span class="sync-spinner"></span>
-                        <span>Fetching episodes via Anikoto...</span>
-                      </div>`
-                    : error
-                    ? `<div class="alert-error" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0;">
-                        <span>${esc(error)}</span>
-                        <button id="detail-ep-retry-btn" type="button" class="btn-secondary">Retry</button>
-                      </div>`
-                    : episodes.length === 0
-                    ? `<div class="empty-box">No episodes available yet for this title.</div>`
-                    : `<div id="detail-ep-list" class="ep-list-vertical">
-                        ${this.renderRowsHtml({ episodes, currentWatchedEp, totalEpisodes, rangeStart, filterQuery })}
-                      </div>`
-                }
-              </section>
-            `;
-          },
-          bind(container, handlers) {
-            if (!container) return;
-            container.querySelectorAll("[data-detail-audio]").forEach((btn) => {
-              btn.addEventListener("click", (e) => {
-                e.stopPropagation();
-                const lang = btn.getAttribute("data-detail-audio");
-                if (lang) handlers.onAudioChange?.(lang);
-              });
-            });
-            container.querySelector("#detail-ep-range-select")?.addEventListener("change", (e) => {
-              handlers.onRangeChange?.(Number(e.target.value) || 1);
-            });
-            const jumpInput = container.querySelector("#detail-ep-jump-input");
-            jumpInput?.addEventListener("input", (e) => {
-              handlers.onFilterChange?.(String(e.target.value || ""));
-            });
-            jumpInput?.addEventListener("keydown", (e) => {
-              if (e.key !== "Enter") return;
-              e.preventDefault();
-              const targetEp = Number.parseInt(String(e.target.value || "").trim(), 10);
-              if (targetEp >= 1) handlers.onJumpEnter?.(targetEp);
-            });
-            container.querySelector("#detail-ep-retry-btn")?.addEventListener("click", () => {
-              handlers.onRetry?.();
-            });
-            this.bindRowClicks(container, handlers.onPlayEpisode);
-          },
-          bindRowClicks(container, onPlayEpisode) {
-            if (!container || !onPlayEpisode) return;
-            container.querySelectorAll("[data-detail-play-ep]").forEach((el) => {
-              el.addEventListener("click", (e) => {
-                e.stopPropagation();
-                const ep = Number(el.getAttribute("data-detail-play-ep"));
-                if (ep) onPlayEpisode(ep);
-              });
-              if (el.classList.contains("ep-row-item")) {
-                el.addEventListener("keydown", (e) => {
-                  if (e.key === "Enter" || e.key === " ") {
-                    e.preventDefault();
-                    const ep = Number(el.getAttribute("data-detail-play-ep"));
-                    if (ep) onPlayEpisode(ep);
-                  }
-                });
-              }
-            });
-          },
-        };
+        const EpisodeListView = window.OmniverseModules.EpisodeListView;
 
         const DetailModal = {
           _epFetchSeq: 0,
@@ -8960,6 +9192,12 @@
             if (!rec) return true;
             return p.episode > rec.episode_watching_now;
           },
+          _needsFinalCompletion() {
+            const p = state.player;
+            if (!p.open) return false;
+            const rec = PlayerState.findSheetRecord();
+            return Boolean(rec && rec.episodes_in_season > 0 && p.episode >= rec.episodes_in_season && rec.status !== "Completed");
+          },
           _removePrompt() {
             document.getElementById("watch-track-prompt-card")?.remove();
             document.getElementById("player-stage")?.classList.remove("has-track-prompt");
@@ -9004,13 +9242,22 @@
             const p = state.player;
             if (!p.open || p.track85TriggeredEp === p.episode) return;
             const progressRatio = video.currentTime / video.duration;
-            if (progressRatio >= 0.85 && this._isCurrentEpUntracked()) {
+            if (progressRatio >= 0.85 && (this._isCurrentEpUntracked() || this._needsFinalCompletion())) {
               p.track85TriggeredEp = p.episode;
-              if (p.autoTrack85Enabled) {
+              if (p.autoTrack85Enabled && AppConfig.FEATURES.AUTO_WATCH) {
                 void PlayerEngine.syncEpisodeToSheet({ autoTriggered: true });
-              } else {
+              } else if (this._isCurrentEpUntracked()) {
                 this._renderPrompt();
               }
+            }
+          },
+          onEnded() {
+            if (!AppConfig.FEATURES.AUTO_WATCH) return;
+            const p = state.player;
+            if (!p.open || p.track85TriggeredEp === p.episode) return;
+            if (this._isCurrentEpUntracked() || this._needsFinalCompletion()) {
+              p.track85TriggeredEp = p.episode;
+              void PlayerEngine.syncEpisodeToSheet({ autoTriggered: true });
             }
           },
           onCleanup() {
@@ -9130,7 +9377,7 @@
                 0
             );
             let persistedOnStart = false;
-            if (!preserveTime && knownTotalBeforeResolve > 0) {
+            if (!preserveTime && knownTotalBeforeResolve > 0 && AppConfig.FEATURES.AUTO_WATCH) {
               persistedOnStart = true;
               void this.persistEpisodeProgress(state.player.episode, {
                 autoPlay: true,
@@ -9162,7 +9409,7 @@
               state.player.loading = false;
               this.render();
               this.mountMedia();
-              if (!preserveTime) {
+              if (!preserveTime && AppConfig.FEATURES.AUTO_WATCH) {
                 void this.persistEpisodeProgress(state.player.episode, {
                   autoPlay: true,
                   snapshot: {
@@ -9174,7 +9421,7 @@
                 });
               }
             } catch (err) {
-              if (!preserveTime && !persistedOnStart) {
+              if (!preserveTime && !persistedOnStart && AppConfig.FEATURES.AUTO_WATCH) {
                 void this.persistEpisodeProgress(state.player.episode, {
                   autoPlay: true,
                   snapshot: epSnapshot,
@@ -9303,6 +9550,12 @@
               if (state.player.open) this.refreshSyncSlot();
               try {
                 if (rec) {
+                  const prevSnap = {
+                    ep: rec.episode_watching_now,
+                    total: rec.episodes_in_season,
+                    status: rec.status,
+                  };
+                  const autoDeps = { gasCall, applyRecordLocally, loadBootstrap, state, render, pushToast, PlayerEngine: this };
                   const patchBody = { rowNumber: rec.row_number, expectedName: rec.name };
                   let changed = false;
 
@@ -9381,12 +9634,7 @@
                   );
                   const updated = res.record || res;
                   if (updated && updated.row_number) applyRecordLocally(updated);
-                  if (!autoPlay || autoTriggered) {
-                    pushToast(
-                      "success",
-                      `${autoTriggered ? "Auto-tracked: " : "Synced "}'${updated.name}' Ep ${updated.episode_watching_now} / ${updated.episodes_in_season}`
-                    );
-                  }
+                  AutoWatch.notifyAfterPersist({ kind: "update", prev: prevSnap, record: updated, autoPlay, autoTriggered }, autoDeps);
                   if (refreshBoot) await loadBootstrap(true);
                   return updated;
                 }
@@ -9415,7 +9663,10 @@
                   }
                   applyRecordLocally(created);
                 }
-                pushToast("success", `Added '${created.name}' (Row ${created.row_number}, Ep ${created.episode_watching_now})`);
+                AutoWatch.notifyAfterPersist(
+                  { kind: "create", record: created, autoPlay, autoTriggered },
+                  { gasCall, applyRecordLocally, loadBootstrap, state, render, pushToast, PlayerEngine: this }
+                );
                 if (refreshBoot) await loadBootstrap(true);
                 return created;
               } catch (err) {

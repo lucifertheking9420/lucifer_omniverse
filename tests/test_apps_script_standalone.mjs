@@ -3304,6 +3304,227 @@ test('STEP 4 Feature 1: Auto-Resume stores episode & timestamp behind AUTO_RESUM
   assert.ok(html.includes('id="watch-next-ep"'));
 });
 
+test('STEP 4 Feature 2: Auto-Watch marks episodes watched on open & finish behind AUTO_WATCH flag with working Undo', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(html.includes('toast-undo-btn'));
+
+  const gasCalls = [];
+  const toastNodes = [];
+  const sheetRecords = [
+    {
+      row_number: 9,
+      name: 'Solo Leveling',
+      status: 'Ongoing',
+      episode_watching_now: 3,
+      episodes_in_season: 12,
+      progress_percent: 25,
+      genre: 'Action, Fantasy',
+      platform: 'Anikoto',
+      rating: 9.0,
+      notes: '',
+      franchise: '',
+      resolved_poster_url: null,
+      catalogue_poster_url: null,
+      catalogue_synopsis: '',
+      catalogue_release_year: null,
+      catalogue_source_url: 'https://anikoto.cz/watch/solo-leveling-1',
+    },
+  ];
+
+  const makeEl = (id = '') => {
+    const attrs = { id };
+    const listeners = {};
+    let htmlVal = '';
+    const el = {
+      id,
+      className: '',
+      textContent: '',
+      disabled: false,
+      style: { setProperty: () => {}, removeProperty: () => {}, getPropertyValue: () => '' },
+      classList: {
+        _set: new Set(['hidden']),
+        add: (...cs) => cs.forEach((c) => el.classList._set.add(c)),
+        remove: (...cs) => cs.forEach((c) => el.classList._set.delete(c)),
+        toggle: (c, f) => (f === undefined ? (el.classList._set.has(c) ? el.classList._set.delete(c) : el.classList._set.add(c)) : (f ? el.classList._set.add(c) : el.classList._set.delete(c))),
+        contains: (c) => el.classList._set.has(c),
+      },
+      setAttribute: (k, v) => { attrs[k] = String(v); },
+      getAttribute: (k) => attrs[k] ?? null,
+      addEventListener: (t, fn) => { (listeners[t] ||= []).push(fn); },
+      dispatch: (t) => { (listeners[t] || []).forEach((fn) => fn({ stopPropagation: () => {}, preventDefault: () => {} })); },
+      querySelector: (sel) => {
+        if (sel === '.toast-undo-btn' && htmlVal.includes('toast-undo-btn')) {
+          if (!el._undoBtn) el._undoBtn = makeEl('undo-btn');
+          return el._undoBtn;
+        }
+        return null;
+      },
+      querySelectorAll: () => [],
+      appendChild: (child) => { toastNodes.push(child); },
+      insertAdjacentHTML: () => {},
+      remove: () => {},
+      get innerHTML() { return htmlVal; },
+      set innerHTML(v) { htmlVal = String(v || ''); },
+    };
+    return el;
+  };
+
+  const toastStackEl = makeEl('toast-stack');
+  const elements = {
+    'toast-stack': toastStackEl,
+    'main-content': makeEl('main-content'),
+    'watch-player-drawer': makeEl('watch-player-drawer'),
+    'watch-player-content': makeEl('watch-player-content'),
+  };
+
+  const makeRunner = () => {
+    let okCb = () => {};
+    let errCb = () => {};
+    const api = {
+      withSuccessHandler(fn) { okCb = fn; return api; },
+      withFailureHandler(fn) { errCb = fn; return api; },
+      watchResolveEpisode(slug, ep, audioType, title) {
+        gasCalls.push({ fn: 'watchResolveEpisode', args: [slug, ep, audioType, title] });
+        okCb({
+          ok: true,
+          slug: slug || 'solo-leveling-1',
+          title,
+          episode: ep,
+          audio_type: audioType || 'sub',
+          total_episodes: 12,
+          source_page_url: `https://anikoto.cz/watch/${slug || 'solo-leveling-1'}`,
+          servers: [{ server_label: 'Server 1', provider_server_name: 'HD-1', playback_mode: 'embed', embed_url: 'https://embed.example/e/4', healthy: true }],
+          episodes: Array.from({ length: 12 }, (_, i) => ({ episode_number: i + 1 })),
+        });
+      },
+      omniverseUpdateAnime(payload) {
+        gasCalls.push({ fn: 'omniverseUpdateAnime', args: [payload] });
+        const idx = sheetRecords.findIndex((r) => r.row_number === payload.rowNumber);
+        const cur = sheetRecords[idx];
+        const nextEp = payload.episode_watching_now ?? cur.episode_watching_now;
+        const nextTotal = payload.episodes_in_season ?? cur.episodes_in_season;
+        sheetRecords[idx] = {
+          ...cur,
+          status: payload.status ?? cur.status,
+          episode_watching_now: nextEp,
+          episodes_in_season: nextTotal,
+          progress_percent: nextTotal > 0 ? Math.round((nextEp / nextTotal) * 100) : 0,
+        };
+        okCb({ ok: true, record: sheetRecords[idx] });
+      },
+      omniverseAddAnime(payload) {
+        gasCalls.push({ fn: 'omniverseAddAnime', args: [payload] });
+        const created = {
+          row_number: 59,
+          ...payload,
+          progress_percent: payload.episodes_in_season > 0 ? Math.round((payload.episode_watching_now / payload.episodes_in_season) * 100) : 0,
+        };
+        sheetRecords.push(created);
+        okCb({ ok: true, record: created });
+      },
+      omniverseDeleteAnime(payload) {
+        gasCalls.push({ fn: 'omniverseDeleteAnime', args: [payload] });
+        const idx = sheetRecords.findIndex((r) => r.row_number === payload.rowNumber);
+        if (idx >= 0) sheetRecords.splice(idx, 1);
+        okCb({ ok: true, row_number: payload.rowNumber });
+      },
+      getOmniverseWebAppBootstrap() {
+        gasCalls.push({ fn: 'getOmniverseWebAppBootstrap', args: [] });
+        okCb({ ok: true, records: sheetRecords.map((r) => ({ ...r })), kpis: { total_seasons: sheetRecords.length, completed_anime: 0, episodes_watched: 0, hours_watched: 0, active_series: 1, average_rating: 9 }, capacity: { used_slots: sheetRecords.length, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 } });
+      },
+    };
+    return api;
+  };
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    google: { script: { run: makeRunner() } },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: makeEl('body').classList, style: {} },
+      documentElement: { classList: makeEl('doc').classList, style: {} },
+      createElement: () => makeEl('toast'),
+      addEventListener: () => {},
+      getElementById: (id) => elements[id] || null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_2 = { AppConfig, AutoWatch, SmartWatchTrackerPlugin, PlayerEngine, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, AutoWatch, SmartWatchTrackerPlugin, PlayerEngine, state } = sandbox.__step4_2;
+  assert.equal(AppConfig.FEATURES.AUTO_WATCH, true);
+  state.bootstrap = { records: sheetRecords.map((r) => ({ ...r })), kpis: {}, capacity: { used_slots: 1, total_slots: 69 } };
+
+  // 1. Opening Ep 4 auto-marks Ep 4 watched with an Undo toast button
+  await PlayerEngine.open({ slug: 'solo-leveling-1', title: 'Solo Leveling', episode: 4 });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(state.bootstrap.records[0].episode_watching_now, 4);
+  const undoToast = toastNodes.find((t) => t.innerHTML.includes('toast-undo-btn') && t.innerHTML.includes('Ep 4/12'));
+  assert.ok(undoToast, 'Expected Undo toast after auto-marking opened episode');
+
+  // Click Undo button on toast -> reverts Ep 4 back to Ep 3 in Sheet & local state
+  undoToast._undoBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(state.bootstrap.records[0].episode_watching_now, 3);
+  assert.equal(state.bootstrap.records[0].status, 'Ongoing');
+
+  // 2. Finishing final episode (onEnded on Ep 12) auto-marks Completed & Undo reverts back
+  await PlayerEngine.loadEpisode(12, 'sub', false);
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(state.bootstrap.records[0].episode_watching_now, 12);
+  assert.equal(state.bootstrap.records[0].status, 'Ongoing');
+  SmartWatchTrackerPlugin.onEnded();
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(state.bootstrap.records[0].status, 'Completed');
+  // Undo via last toast button reverts Completed -> Ongoing
+  const finishToast = toastNodes.find((t) => t.innerHTML.includes('Completed') && t._undoBtn);
+  assert.ok(finishToast);
+  finishToast._undoBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(state.bootstrap.records[0].status, 'Ongoing');
+
+  // 3. Auto-adding a brand new anime via open & undoing deletes the auto-added row
+  await PlayerEngine.open({ slug: 'new-show-99', title: 'Brand New Show', episode: 1 });
+  await new Promise((r) => setTimeout(r, 25));
+  assert.ok(state.bootstrap.records.some((r) => r.name === 'Brand New Show'));
+  const addToast = toastNodes.find((t) => t.innerHTML.includes('Brand New Show') && t._undoBtn);
+  assert.ok(addToast);
+  addToast._undoBtn.dispatch('click');
+  await new Promise((r) => setTimeout(r, 25));
+  assert.equal(state.bootstrap.records.some((r) => r.name === 'Brand New Show'), false);
+
+  // 4. Disabling AppConfig.FEATURES.AUTO_WATCH stops auto-tracking on open & finish
+  AppConfig.FEATURES.AUTO_WATCH = false;
+  const callsBefore = gasCalls.filter((c) => c.fn === 'omniverseUpdateAnime').length;
+  await PlayerEngine.open({ slug: 'solo-leveling-1', title: 'Solo Leveling', episode: 12 });
+  await new Promise((r) => setTimeout(r, 25));
+  state.player.episode = 12;
+  state.player.track85TriggeredEp = null;
+  SmartWatchTrackerPlugin.onEnded();
+  await new Promise((r) => setTimeout(r, 25));
+  const callsAfter = gasCalls.filter((c) => c.fn === 'omniverseUpdateAnime').length;
+  assert.equal(callsAfter, callsBefore);
+});
+
+
 
 
 
