@@ -3149,5 +3149,64 @@ test('Real Chrome E2E: stalled hls.js CDN does not block app init or button bind
   }
 });
 
+test('STEP 3: OTT-style UI tokens, transitions, nav indicator, More Info CTA, and Top Rated / Recently Added / Genre carousels', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(html.includes('--radius-card:'));
+  assert.ok(html.includes('--ease-ott:'));
+  assert.ok(html.includes('.nav-btn.active::after'));
+  assert.ok(html.includes('@keyframes ottFadeUp'));
+  assert.ok(html.includes('scroll-snap-type: x mandatory'));
+  assert.ok(html.includes('padding-top: env(safe-area-inset-top)'));
+
+  const mainEl = { innerHTML: '' };
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: (id) => (id === 'main-content' ? mainEl : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step3 = { HomeFeed };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const out = sandbox.__step3.HomeFeed.render({
+    records: [
+      { row_number: 9, name: 'Bleach', status: 'Ongoing', episode_watching_now: 12, episodes_in_season: 26, progress_percent: 46, rating: 8.9, genre: 'Action, Supernatural', resolved_poster_url: 'https://example.com/1.jpg' },
+      { row_number: 59, name: 'Solo Leveling', status: 'Completed', episode_watching_now: 12, episodes_in_season: 12, progress_percent: 100, rating: 9.2, genre: 'Action, Fantasy', resolved_poster_url: 'https://example.com/2.jpg' },
+      { row_number: 60, name: 'Frieren', status: 'Plan to Watch', episode_watching_now: 0, episodes_in_season: 28, progress_percent: 0, rating: 9.5, genre: 'Fantasy, Adventure', resolved_poster_url: 'https://example.com/3.jpg' },
+    ],
+    kpis: { total_seasons: 3, completed_anime: 1, episodes_watched: 24, hours_watched: 9.6, active_series: 1, average_rating: 9.2 },
+    capacity: { used_slots: 3, total_slots: 69, reserved_remaining: 17 },
+  });
+
+  assert.ok(out.includes('ⓘ More Info'));
+  assert.ok(out.includes('Up Next (1)'));
+  assert.ok(out.includes('Plan to Watch (1)'));
+  assert.ok(out.includes('Top Rated &amp; Completed (1)'));
+  assert.ok(out.includes('Top Rated (3)'));
+  assert.ok(out.includes('Recently Added (3)'));
+  assert.ok(out.includes('Action (2)') || out.includes('Fantasy (2)'));
+});
+
 
 
