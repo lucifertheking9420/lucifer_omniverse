@@ -424,7 +424,10 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
     assert.ok(cssSrc.includes('.player-stage.controls-hidden'));
     assert.ok(cssSrc.includes('.player-stage.is-css-fullscreen'));
     assert.ok(cssSrc.includes('.player-stage.is-css-landscape'));
+    assert.ok(cssSrc.includes('.player-stage-inner'));
+    assert.ok(cssSrc.includes('.player-stage.is-css-landscape .player-stage-inner'));
     assert.ok(cssSrc.includes('body.watch-fs-lock'));
+    assert.ok(cssSrc.includes('body.watch-fs-lock .header-bar'));
     assert.ok(cssSrc.includes('.player-gesture-layer'));
     assert.ok(cssSrc.includes('.player-stage.has-auto-next .player-plugin-stage-slot'));
     assert.ok(cssSrc.includes('.player-stage.video-fit-cover'));
@@ -2570,6 +2573,243 @@ test('Real Chrome browser E2E: initial render, all top/bottom buttons, DetailMod
     assert.equal(v.refreshTriggered, true);
     assert.ok(v.errorBannerText.includes('Simulated boom'));
     assert.ok(v.errorBannerText.includes('line 42'));
+  } finally {
+    try { ws?.close(); } catch {}
+    try { chrome.kill(); } catch {}
+    try { server.close(); } catch {}
+    try { fs.rmSync(userDataDir, { recursive: true, force: true }); } catch {}
+  }
+});
+
+test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscreen, anchored controls, and clean exit', async (t) => {
+  const chromeBin = ['/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser'].find((p) => fs.existsSync(p));
+  if (!chromeBin) {
+    t.skip('No headless Chrome/Chromium binary available');
+    return;
+  }
+
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const port = server.address().port;
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omniverse-chrome-fs-'));
+
+  const chrome = spawn(
+    chromeBin,
+    ['--headless', '--no-sandbox', '--disable-gpu', '--remote-debugging-port=0', `--user-data-dir=${userDataDir}`, 'about:blank'],
+    { stdio: ['ignore', 'pipe', 'pipe'] }
+  );
+
+  let ws;
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Chrome DevTools startup timeout')), 10000);
+      const onData = (buf) => {
+        const m = buf.toString().match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) {
+          clearTimeout(timer);
+          resolve(m[1]);
+        }
+      };
+      chrome.stderr.on('data', onData);
+      chrome.stdout.on('data', onData);
+    });
+
+    const targets = await (await fetch(wsUrl.replace(/^ws:/, 'http:').replace(/\/devtools\/browser\/.*/, '/json/list'))).json();
+    ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+    await new Promise((r) => ws.addEventListener('open', r));
+
+    let idSeq = 0;
+    const pending = new Map();
+    const exceptions = [];
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(ev.data);
+      if (msg.id && pending.has(msg.id)) {
+        const { resolve, reject } = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) reject(new Error(JSON.stringify(msg.error)));
+        else resolve(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        exceptions.push(msg.params);
+      }
+    });
+    const send = (method, params = {}) =>
+      new Promise((resolve, reject) => {
+        const id = ++idSeq;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params }));
+      });
+
+    await send('Page.enable');
+    await send('Runtime.enable');
+    await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+    await send('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        window.__pageErrors = [];
+        window.addEventListener('error', (e) => window.__pageErrors.push(e.message));
+        window.addEventListener('unhandledrejection', (e) => window.__pageErrors.push(String(e.reason)));
+        window.google = {
+          script: {
+            run: (() => {
+              const makeRunner = (okCb = () => {}, failCb = () => {}) => ({
+                withSuccessHandler(fn) { return makeRunner(fn, failCb); },
+                withFailureHandler(fn) { return makeRunner(okCb, fn); },
+                getOmniverseWebAppBootstrap() {
+                  setTimeout(() => okCb({
+                    ok: true,
+                    records: [
+                      { row_number: 9, name: 'Naruto: Shippuden', status: 'Ongoing', episode_watching_now: 1, episodes_in_season: 220, progress_percent: 0.5, genre: 'Action', platform: 'Anikoto', rating: 8.7, notes: '', franchise: 'Naruto', resolved_poster_url: '', catalogue_poster_url: '', catalogue_synopsis: 'Ninja journey.', catalogue_release_year: 2007, catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-g83' }
+                    ],
+                    kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 1, hours_watched: 0.4, active_series: 1, average_rating: 8.7 },
+                    capacity: { used_slots: 1, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 }
+                  }), 5);
+                },
+                getWatchProxyConfig() {
+                  setTimeout(() => okCb({ configured: true, proxyUrl: 'https://proxy.example.workers.dev', proxyToken: 'tok', hasToken: true }), 5);
+                },
+                watchGetEpisodes(slug, title) {
+                  setTimeout(() => okCb({ ok: true, slug: slug || 'naruto-shippuden-g83', title, total_episodes: 220, episodes: [{ episode_number: 1, sub_available: true, dub_available: true }, { episode_number: 2, sub_available: true, dub_available: true }] }), 5);
+                },
+                watchResolveEpisode(slug, ep, audio, title) {
+                  setTimeout(() => okCb({
+                    ok: true,
+                    slug: slug || 'naruto-shippuden-g83',
+                    title: title || 'Naruto: Shippuden',
+                    episode_number: ep || 1,
+                    audio_type: audio || 'sub',
+                    total_episodes: 220,
+                    available_audio_types: ['sub', 'dub'],
+                    episodes: [{ episode_number: 1 }, { episode_number: 2 }],
+                    servers: [{ server_label: 'Server 1', provider_server_name: 'Megaplay', playback_mode: 'hls', stream_url: 'https://cdn.example/master.m3u8', subtitles: [], healthy: true }]
+                  }), 5);
+                },
+                omniverseSaveProgress() {
+                  setTimeout(() => okCb({ ok: true }), 5);
+                }
+              });
+              return makeRunner();
+            })()
+          }
+        };
+      `,
+    });
+
+    await send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
+    await new Promise((r) => setTimeout(r, 400));
+
+    const evalRes = await send('Runtime.evaluate', {
+      awaitPromise: true,
+      returnByValue: true,
+      expression: `(async () => {
+        const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+        const rectOf = (el) => {
+          if (!el) return null;
+          const b = el.getBoundingClientRect();
+          return { x: Math.round(b.x * 10) / 10, y: Math.round(b.y * 10) / 10, w: Math.round(b.width * 10) / 10, h: Math.round(b.height * 10) / 10 };
+        };
+        const insideViewport = (r) => Boolean(r && r.w > 0 && r.h > 0 && r.x >= -1 && r.y >= -1 && r.x + r.w <= 391 && r.y + r.h <= 845);
+
+        document.body.style.overflow = 'auto';
+        document.querySelector('[data-detail-row="9"]')?.click();
+        await wait(80);
+        document.getElementById('detail-watch-primary-btn')?.click();
+        await wait(220);
+
+        document.getElementById('ctrl-fs-btn')?.click();
+        await wait(220);
+
+        const stage = document.getElementById('player-stage');
+        const inner = document.getElementById('player-stage-inner');
+        const video = document.getElementById('watch-video');
+        const controlIds = [
+          'player-center-play', 'player-overlay-prev-ep', 'player-overlay-next-ep',
+          'player-controls-bar', 'seek-slider', 'ctrl-back10-btn', 'ctrl-fwd10-btn',
+          'ctrl-cc-btn', 'ctrl-settings-btn', 'ctrl-fs-btn', 'ctrl-lock-btn'
+        ];
+        const controlsInside = controlIds.every((id) => insideViewport(rectOf(document.getElementById(id))));
+
+        const fsState = {
+          stageClass: stage?.className || '',
+          stageRect: rectOf(stage),
+          innerRect: rectOf(inner),
+          innerOffsetW: inner?.offsetWidth,
+          innerOffsetH: inner?.offsetHeight,
+          videoRect: rectOf(video),
+          controlsInside,
+          headerHidden: getComputedStyle(document.querySelector('.header-bar')).display === 'none',
+          mainHidden: getComputedStyle(document.getElementById('main-content')).display === 'none',
+          bottomNavHidden: getComputedStyle(document.querySelector('.bottom-nav')).display === 'none',
+          detailModalHidden: getComputedStyle(document.getElementById('anime-detail-modal')).display === 'none',
+          bodyOverflow: document.body.style.overflow,
+          hasWatchFsLock: document.body.classList.contains('watch-fs-lock'),
+        };
+
+        // Next Episode while in CSS Landscape Fullscreen preserves fullscreen classes & Exit label
+        document.getElementById('player-overlay-next-ep')?.click();
+        await wait(160);
+        const afterNextEp = {
+          stillCssLandscape: document.getElementById('player-stage')?.classList.contains('is-css-landscape'),
+          stillCssFs: document.getElementById('player-stage')?.classList.contains('is-css-fullscreen'),
+          fsBtnActive: document.getElementById('ctrl-fs-btn')?.classList.contains('active'),
+          fsBtnLabel: document.getElementById('ctrl-fs-btn')?.getAttribute('aria-label'),
+        };
+
+        // Exit fullscreen restores body overflow & all underlying elements
+        document.getElementById('ctrl-fs-btn')?.click();
+        await wait(100);
+        const stageAfter = document.getElementById('player-stage');
+        const exitState = {
+          isCssLandscape: stageAfter?.classList.contains('is-css-landscape'),
+          isCssFs: stageAfter?.classList.contains('is-css-fullscreen'),
+          stageRect: rectOf(stageAfter),
+          bodyOverflow: document.body.style.overflow,
+          hasWatchFsLock: document.body.classList.contains('watch-fs-lock'),
+          headerDisplay: getComputedStyle(document.querySelector('.header-bar')).display,
+          mainDisplay: getComputedStyle(document.getElementById('main-content')).display,
+          bottomNavDisplay: getComputedStyle(document.querySelector('.bottom-nav')).display,
+          detailModalDisplay: getComputedStyle(document.getElementById('anime-detail-modal')).display,
+          pageErrors: [...window.__pageErrors],
+        };
+
+        return { fsState, afterNextEp, exitState };
+      })()`,
+    });
+
+    const v = evalRes.result.value;
+    assert.deepEqual(exceptions, []);
+    assert.deepEqual(v.exitState.pageErrors, []);
+    assert.ok(v.fsState.stageClass.includes('is-css-fullscreen'));
+    assert.ok(v.fsState.stageClass.includes('is-css-landscape'));
+    assert.deepEqual(v.fsState.stageRect, { x: 0, y: 0, w: 390, h: 844 });
+    assert.deepEqual(v.fsState.innerRect, { x: 0, y: 0, w: 390, h: 844 });
+    assert.equal(v.fsState.innerOffsetW, 844);
+    assert.equal(v.fsState.innerOffsetH, 390);
+    assert.deepEqual(v.fsState.videoRect, { x: 0, y: 0, w: 390, h: 844 });
+    assert.equal(v.fsState.controlsInside, true);
+    assert.equal(v.fsState.headerHidden, true);
+    assert.equal(v.fsState.mainHidden, true);
+    assert.equal(v.fsState.bottomNavHidden, true);
+    assert.equal(v.fsState.detailModalHidden, true);
+    assert.equal(v.fsState.bodyOverflow, 'hidden');
+    assert.equal(v.fsState.hasWatchFsLock, true);
+
+    assert.equal(v.afterNextEp.stillCssLandscape, true);
+    assert.equal(v.afterNextEp.stillCssFs, true);
+    assert.equal(v.afterNextEp.fsBtnActive, true);
+    assert.equal(v.afterNextEp.fsBtnLabel, 'Exit Fullscreen');
+
+    assert.equal(v.exitState.isCssLandscape, false);
+    assert.equal(v.exitState.isCssFs, false);
+    assert.ok(v.exitState.stageRect.w <= 390 && v.exitState.stageRect.h < 300);
+    assert.equal(v.exitState.bodyOverflow, 'auto');
+    assert.equal(v.exitState.hasWatchFsLock, false);
+    assert.notEqual(v.exitState.headerDisplay, 'none');
+    assert.notEqual(v.exitState.mainDisplay, 'none');
+    assert.notEqual(v.exitState.bottomNavDisplay, 'none');
+    assert.notEqual(v.exitState.detailModalDisplay, 'none');
   } finally {
     try { ws?.close(); } catch {}
     try { chrome.kill(); } catch {}

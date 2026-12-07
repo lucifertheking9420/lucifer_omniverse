@@ -1806,6 +1806,7 @@
     _switchingToCssLandscape: false,
     _landscapeCheckTimer: null,
     _savedDrawerScrollTop: null,
+    _savedWindowScrollY: null,
     _savedBodyOverflow: null,
     _savedHtmlOverflow: null,
     _onChangeHandler: null,
@@ -1868,6 +1869,10 @@
       if (drawer && this._savedDrawerScrollTop === null) {
         this._savedDrawerScrollTop = Number(drawer.scrollTop || 0);
       }
+      if (this._savedWindowScrollY === null) {
+        const sy = Number(window.scrollY || window.pageYOffset || 0);
+        if (sy > 0) this._savedWindowScrollY = sy;
+      }
       if (document.body) {
         if (this._savedBodyOverflow === null && document.body.style) {
           this._savedBodyOverflow = document.body.style.overflow || "";
@@ -1904,6 +1909,15 @@
           drawer.scrollTop = this._savedDrawerScrollTop;
         }
         this._savedDrawerScrollTop = null;
+      }
+      if (this._savedWindowScrollY !== null) {
+        const sy = this._savedWindowScrollY;
+        this._savedWindowScrollY = null;
+        try {
+          if (typeof window.scrollTo === "function") {
+            window.scrollTo(0, sy);
+          }
+        } catch {}
       }
     },
     _exitNativeForCssLandscape() {
@@ -1945,9 +1959,9 @@
         stage.classList.toggle("is-css-landscape", Boolean(state.player.cssLandscape));
       }
       if (drawer) {
-        drawer.classList.toggle("is-css-fullscreen", useCssFs);
+        drawer.classList.toggle("is-css-fullscreen", Boolean(useCssFs || active));
       }
-      if (active && useCssFs) {
+      if (active) {
         this._lockBodyScroll();
       } else {
         this._restoreBodyScroll();
@@ -2005,6 +2019,12 @@
           }
         } else if (typeof stage.webkitRequestFullscreen === "function") {
           stage.webkitRequestFullscreen();
+          nativeSyncActive = Boolean(this.getNativeElement());
+        } else if (typeof stage.mozRequestFullScreen === "function") {
+          stage.mozRequestFullScreen();
+          nativeSyncActive = Boolean(this.getNativeElement());
+        } else if (typeof stage.msRequestFullscreen === "function") {
+          stage.msRequestFullscreen();
           nativeSyncActive = Boolean(this.getNativeElement());
         }
       } catch {}
@@ -2205,7 +2225,7 @@
       }
     },
     showStageRipple(side, label) {
-      const stage = document.getElementById("player-stage");
+      const stage = document.getElementById("player-stage-inner") || document.getElementById("player-stage");
       if (!stage) return;
       stage.querySelectorAll(".seek-ripple").forEach((el) => el.remove());
       const el = document.createElement("div");
@@ -2506,6 +2526,10 @@
       seekWrap?.addEventListener("pointerdown", (e) => {
         if (!state.player.cssLandscape) return;
         landscapeScrubbing = true;
+        if (e.cancelable) e.preventDefault();
+        try {
+          if (e.pointerId !== undefined) seekWrap.setPointerCapture?.(e.pointerId);
+        } catch {}
         scrubAtPoint(e.clientX, e.clientY);
       });
       seekWrap?.addEventListener("pointermove", (e) => {
@@ -2544,6 +2568,7 @@
       seekSlider?.addEventListener("pointerdown", () => PlayerOverlayTimer.setScrubbing(true, video));
       seekSlider?.addEventListener("touchstart", () => PlayerOverlayTimer.setScrubbing(true, video), { passive: true });
       seekSlider?.addEventListener("input", (e) => {
+        if (landscapeScrubbing || state.player.cssLandscape) return;
         if (!Number.isFinite(video.duration) || video.duration <= 0) return;
         const frac = Number(e.target.value) / 1000;
         video.currentTime = frac * video.duration;
@@ -2901,11 +2926,13 @@
 
   const PlayerEngine = {
     _loadSeq: 0,
-    cleanupMedia() {
+    cleanupMedia({ preserveFullscreen = false } = {}) {
       PlayerOverlayTimer.cleanup();
       PlayerControls.cleanup();
       PlayerGestures.cleanup();
-      PlayerFullscreen.cleanup();
+      if (!preserveFullscreen) {
+        PlayerFullscreen.cleanup();
+      }
       PlayerPlugins.notify("onCleanup", { state: state.player });
       if (state.player.hlsInstance) {
         try {
@@ -2959,7 +2986,7 @@
       const videoEl = document.getElementById("watch-video");
       const savedTime = preserveTime && videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : null;
       const seq = ++this._loadSeq;
-      this.cleanupMedia();
+      this.cleanupMedia({ preserveFullscreen: true });
       state.player.loading = true;
       state.player.error = null;
       state.player.episode = Math.max(1, Number(episode) || 1);
@@ -3019,7 +3046,7 @@
       if (idx < 0 || idx >= servers.length) return;
       const videoEl = document.getElementById("watch-video");
       const savedTime = videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0 ? videoEl.currentTime : null;
-      this.cleanupMedia();
+      this.cleanupMedia({ preserveFullscreen: true });
       state.player.serverIdx = idx;
       state.player.pendingSeekTime = savedTime;
       state.player.useProxy = Boolean(servers[idx]?.requires_proxy);
@@ -3266,7 +3293,8 @@
             : ""
         }
 
-        <div id="player-stage" class="player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}">
+        <div id="player-stage" class="player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.isFullscreen ? "is-fullscreen" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}">
+          <div id="player-stage-inner" class="player-stage-inner">
           ${
             p.loading
               ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
@@ -3335,6 +3363,21 @@
                     <span class="player-settings-label">Touch Lock</span>
                     <button id="ctrl-popover-lock-btn" type="button" class="ctrl-btn">🔒 Lock</button>
                   </div>
+                  ${
+                    (data?.available_audio_types || []).length > 1
+                      ? `<div class="player-settings-row">
+                          <div class="player-settings-label"><span>Audio</span><span>${esc(p.audioType.toUpperCase())}</span></div>
+                          <div class="player-settings-pills">
+                            ${(data?.available_audio_types || [])
+                              .map(
+                                (lang) =>
+                                  `<button type="button" class="ctrl-btn ${p.audioType === lang ? "active" : ""}" data-settings-audio-lang="${lang}">${lang.toUpperCase()}</button>`
+                              )
+                              .join("")}
+                          </div>
+                        </div>`
+                      : ""
+                  }
                 </div>
                 <div id="player-controls-bar" class="player-controls-bar" aria-hidden="false">
                   <div class="seek-track-wrap">
@@ -3386,9 +3429,11 @@
                   ${p.popupBlockEnabled ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' : ""}
                   allow="fullscreen; autoplay; encrypted-media; picture-in-picture"
                   allowfullscreen
-                ></iframe>`
+                ></iframe>
+                <button id="player-iframe-exit-fs" type="button" class="ctrl-btn player-iframe-exit-fs" aria-label="Exit Fullscreen">✕ Exit Fullscreen</button>`
               : `<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>`
           }
+          </div>
         </div>
 
         <div class="server-bar-card">
@@ -3495,13 +3540,15 @@
         void this.loadEpisode(state.player.episode, state.player.audioType, false);
       });
       document.getElementById("watch-fs-fallback")?.addEventListener("click", () => PlayerFullscreen.toggle());
+      document.getElementById("player-iframe-exit-fs")?.addEventListener("click", () => PlayerFullscreen.exit());
 
       document.querySelectorAll("[data-server-idx]").forEach((btn) => {
         btn.addEventListener("click", () => this.switchServer(Number(btn.getAttribute("data-server-idx"))));
       });
-      document.querySelectorAll("[data-audio-lang]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          const lang = btn.getAttribute("data-audio-lang");
+      document.querySelectorAll("[data-audio-lang], [data-settings-audio-lang]").forEach((btn) => {
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const lang = btn.getAttribute("data-audio-lang") || btn.getAttribute("data-settings-audio-lang");
           if (lang && lang !== state.player.audioType) {
             void this.loadEpisode(state.player.episode, lang, true);
           }
@@ -3548,6 +3595,9 @@
       document.getElementById("watch-add-sheet-btn")?.addEventListener("click", () => void this.addAnimeToSheet());
 
       PlayerFullscreen.bind();
+      if (PlayerFullscreen.isActive()) {
+        PlayerFullscreen.syncUi();
+      }
 
       const video = document.getElementById("watch-video");
       if (!video) return;
