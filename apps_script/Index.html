@@ -974,6 +974,80 @@
         color: var(--muted);
       }
 
+      .smart-filter-bar {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+        margin-bottom: 12px;
+      }
+
+      .smart-filter-select {
+        height: 32px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.9);
+        color: var(--text);
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 600;
+        padding: 0 9px;
+      }
+
+      .smart-empty-card {
+        border-radius: 18px;
+        border: 1px dashed rgba(51, 65, 85, 0.9);
+        background: linear-gradient(180deg, rgba(17, 24, 39, 0.72), rgba(15, 23, 42, 0.52));
+        padding: 24px 18px;
+        text-align: center;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .smart-empty-icon {
+        width: 40px;
+        height: 40px;
+        border-radius: 12px;
+        background: rgba(34, 211, 238, 0.1);
+        border: 1px solid rgba(34, 211, 238, 0.28);
+        color: var(--cyan);
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 18px;
+      }
+
+      .smart-empty-title {
+        font-size: 14px;
+        font-weight: 700;
+        color: var(--text);
+      }
+
+      .smart-empty-desc {
+        font-size: 12px;
+        color: var(--muted);
+        max-width: 380px;
+      }
+
+      .smart-empty-chips {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 6px;
+      }
+
+      .smart-empty-chip {
+        font-size: 11px;
+        font-weight: 600;
+        padding: 3px 9px;
+        border-radius: 999px;
+        background: rgba(30, 41, 59, 0.85);
+        border: 1px solid var(--border);
+        color: #cbd5e1;
+      }
+
       .error-box {
         max-width: 520px;
         margin: 24px auto;
@@ -3759,6 +3833,7 @@
             LOADING_SKELETONS: true,
             AUTO_RESUME: true,
             AUTO_WATCH: true,
+            SMART_SEARCH: true,
           },
         };
 
@@ -4579,6 +4654,395 @@
           },
         };
 
+        var SmartSearch = {
+          extractGenres: function (items) {
+            var seen = {};
+            (Array.isArray(items) ? items : []).forEach(function (it) {
+              if (!it) return;
+              if (Array.isArray(it.genres)) {
+                it.genres.forEach(function (g) {
+                  var s = String(g || "").trim();
+                  if (s) seen[s.toLowerCase()] = s;
+                });
+              } else if (it.genre) {
+                String(it.genre).split(/[,/]+/).forEach(function (g) {
+                  var s = g.trim();
+                  if (s) seen[s.toLowerCase()] = s;
+                });
+              }
+            });
+            return Object.keys(seen).map(function (k) { return seen[k]; }).sort(function (a, b) { return a.localeCompare(b); });
+          },
+          extractYears: function (items) {
+            var seen = {};
+            (Array.isArray(items) ? items : []).forEach(function (it) {
+              if (!it) return;
+              var yr = Number(it.catalogue_release_year || it.release_year || 0);
+              if (Number.isFinite(yr) && yr >= 1950 && yr <= 2100) {
+                seen[yr] = yr;
+              }
+            });
+            return Object.keys(seen).map(Number).sort(function (a, b) { return b - a; });
+          },
+          tokenize: function (q) {
+            return String(q || "")
+              .toLowerCase()
+              .replace(/['’]/g, "")
+              .replace(/[^a-z0-9]+/g, " ")
+              .trim()
+              .split(/\s+/)
+              .filter(Boolean);
+          },
+          _getItemGenres: function (it) {
+            if (!it) return [];
+            if (Array.isArray(it.genres)) return it.genres.map(function (g) { return String(g || "").trim().toLowerCase(); }).filter(Boolean);
+            return String(it.genre || "").split(/[,/]+/).map(function (g) { return g.trim().toLowerCase(); }).filter(Boolean);
+          },
+          _getItemYear: function (it) {
+            var yr = Number((it && (it.catalogue_release_year || it.release_year)) || 0);
+            return Number.isFinite(yr) && yr >= 1950 ? yr : null;
+          },
+          computeScore: function (it, tokens, rawQ) {
+            if (!tokens.length) return 1;
+            var title = String((it && (it.name || it.title)) || "").toLowerCase();
+            var normTitle = title.replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+            var yr = this._getItemYear(it);
+            var metaText = [
+              normTitle,
+              String((it && it.subtitle) || "").toLowerCase(),
+              this._getItemGenres(it).join(" "),
+              String((it && it.franchise) || "").toLowerCase(),
+              String((it && it.platform) || "").toLowerCase(),
+              String((it && it.notes) || "").toLowerCase(),
+              String((it && it.status) || "").toLowerCase(),
+              yr ? String(yr) : "",
+            ]
+              .join(" ")
+              .replace(/['’]/g, "")
+              .replace(/[^a-z0-9]+/g, " ");
+            var qNorm = this.tokenize(rawQ).join(" ");
+            for (var i = 0; i < tokens.length; i++) {
+              if (metaText.indexOf(tokens[i]) === -1) return 0;
+            }
+            var score = 10;
+            if (qNorm && normTitle === qNorm) score += 120;
+            else if (qNorm && normTitle.indexOf(qNorm) === 0) score += 80;
+            else if (qNorm && normTitle.indexOf(qNorm) !== -1) score += 55;
+            else if (rawQ && title.indexOf(rawQ.toLowerCase()) !== -1) score += 45;
+            tokens.forEach(function (tok) {
+              if (normTitle.indexOf(tok) !== -1) score += 15;
+              else score += 5;
+            });
+            return score;
+          },
+          sortItems: function (list, sortBy, scoreMap) {
+            var arr = (Array.isArray(list) ? list : []).slice();
+            var mode = sortBy || "row";
+            var self = this;
+            var statusRank = { Ongoing: 0, "Plan to Watch": 1, "On Hold": 2, Completed: 3, Dropped: 4 };
+            arr.sort(function (a, b) {
+              if (mode === "relevance" && scoreMap) {
+                var sb = (scoreMap.get(b) || 0) - (scoreMap.get(a) || 0);
+                if (sb !== 0) return sb;
+              }
+              if (mode === "progress") return (Number(b.progress_percent) || 0) - (Number(a.progress_percent) || 0);
+              if (mode === "rating") return (b.rating !== null && b.rating !== undefined ? Number(b.rating) : -1) - (a.rating !== null && a.rating !== undefined ? Number(a.rating) : -1);
+              if (mode === "rating_asc") return (a.rating !== null && a.rating !== undefined ? Number(a.rating) : 999) - (b.rating !== null && b.rating !== undefined ? Number(b.rating) : 999);
+              if (mode === "year_desc") return (self._getItemYear(b) || -1) - (self._getItemYear(a) || -1);
+              if (mode === "year_asc") return (self._getItemYear(a) || 9999) - (self._getItemYear(b) || 9999);
+              if (mode === "name") return String(a.name || a.title || "").localeCompare(String(b.name || b.title || ""));
+              if (mode === "genre") {
+                var ga = self._getItemGenres(a)[0] || "zzz";
+                var gb = self._getItemGenres(b)[0] || "zzz";
+                return ga.localeCompare(gb) || String(a.name || a.title || "").localeCompare(String(b.name || b.title || ""));
+              }
+              if (mode === "status") {
+                var ra = Object.prototype.hasOwnProperty.call(statusRank, a.status) ? statusRank[a.status] : 9;
+                var rb = Object.prototype.hasOwnProperty.call(statusRank, b.status) ? statusRank[b.status] : 9;
+                return ra - rb || String(a.name || a.title || "").localeCompare(String(b.name || b.title || ""));
+              }
+              if (a.row_number && b.row_number) return a.row_number - b.row_number;
+              return 0;
+            });
+            return arr;
+          },
+          filterAndSortRecords: function (records, opts) {
+            var recs = Array.isArray(records) ? records : [];
+            var o = opts || {};
+            var q = String(o.query || "").trim();
+            var status = o.status || "All";
+            var smartOn = Boolean(AppConfig.FEATURES.SMART_SEARCH);
+            if (!smartOn) {
+              var cleaned = q.toLowerCase();
+              var basic = recs.filter(function (r) {
+                if (status !== "All" && r.status !== status) return false;
+                if (!cleaned) return true;
+                return (
+                  String(r.name || "").toLowerCase().indexOf(cleaned) !== -1 ||
+                  String(r.genre || "").toLowerCase().indexOf(cleaned) !== -1 ||
+                  String(r.platform || "").toLowerCase().indexOf(cleaned) !== -1 ||
+                  String(r.franchise || "").toLowerCase().indexOf(cleaned) !== -1 ||
+                  String(r.notes || "").toLowerCase().indexOf(cleaned) !== -1
+                );
+              });
+              return this.sortItems(basic, o.sortBy || "row", null);
+            }
+            var genre = o.genre && o.genre !== "All" ? String(o.genre).trim().toLowerCase() : "";
+            var year = o.year && o.year !== "All" ? Number(o.year) : 0;
+            var minRating = Number(o.minRating || 0);
+            var tokens = this.tokenize(q);
+            var scoreMap = new Map();
+            var self = this;
+            var filtered = recs.filter(function (r) {
+              if (status !== "All" && r.status !== status) return false;
+              if (genre && self._getItemGenres(r).indexOf(genre) === -1) return false;
+              if (year && self._getItemYear(r) !== year) return false;
+              if (minRating > 0 && !(r.rating !== null && r.rating !== undefined && Number(r.rating) >= minRating)) return false;
+              if (tokens.length > 0) {
+                var sc = self.computeScore(r, tokens, q);
+                if (sc <= 0) return false;
+                scoreMap.set(r, sc);
+              }
+              return true;
+            });
+            var effectiveSort = o.sortBy && o.sortBy !== "row" ? o.sortBy : tokens.length > 0 && !o.sortBy ? "relevance" : o.sortBy || "row";
+            return this.sortItems(filtered, effectiveSort, scoreMap);
+          },
+          filterAndSortCatalog: function (items, opts) {
+            var list = Array.isArray(items) ? items : [];
+            if (!AppConfig.FEATURES.SMART_SEARCH) return list;
+            var o = opts || {};
+            var genre = o.genre && o.genre !== "All" ? String(o.genre).trim().toLowerCase() : "";
+            var year = o.year && o.year !== "All" ? Number(o.year) : 0;
+            var minRating = Number(o.minRating || 0);
+            var self = this;
+            var filtered = list.filter(function (it) {
+              if (genre && self._getItemGenres(it).indexOf(genre) === -1) return false;
+              if (year && self._getItemYear(it) !== year) return false;
+              if (minRating > 0 && !(it.rating !== null && it.rating !== undefined && Number(it.rating) >= minRating)) return false;
+              return true;
+            });
+            if (!o.sortBy || o.sortBy === "relevance") return filtered;
+            return this.sortItems(filtered, o.sortBy, null);
+          },
+          renderNoResultsHtml: function (opts) {
+            var o = opts || {};
+            var q = String(o.query || "").trim();
+            var chips = [];
+            if (q) chips.push('Search: "' + esc(q) + '"');
+            if (o.status && o.status !== "All") chips.push("Status: " + esc(o.status));
+            if (o.genre && o.genre !== "All") chips.push("Genre: " + esc(o.genre));
+            if (o.year && o.year !== "All") chips.push("Year: " + esc(o.year));
+            if (Number(o.minRating) > 0) chips.push("Rating: ★" + Number(o.minRating) + "+");
+            var title = esc(o.title || (q ? 'No results for "' + q + '"' : "No anime match these filters"));
+            var desc = esc(o.description || "Try clearing or loosening one of your active filters below.");
+            var chipHtml = chips.length
+              ? '<div class="smart-empty-chips">' +
+                chips.map(function (c) { return '<span class="smart-empty-chip">' + c + "</span>"; }).join("") +
+                "</div>"
+              : "";
+            var resetBtn = o.resetBtnId
+              ? '<button id="' + esc(o.resetBtnId) + '" type="button" class="btn-chip btn-chip-cyan">Reset Filters</button>'
+              : "";
+            var altBtn = o.altBtnId && o.altBtnLabel
+              ? '<button id="' + esc(o.altBtnId) + '" type="button" class="btn-ghost">' + esc(o.altBtnLabel) + "</button>"
+              : "";
+            return (
+              '<div class="smart-empty-card" role="status" aria-live="polite">' +
+              '<div class="smart-empty-icon" aria-hidden="true">⌕</div>' +
+              '<div class="smart-empty-title">' + title + "</div>" +
+              '<div class="smart-empty-desc">' + desc + "</div>" +
+              chipHtml +
+              (resetBtn || altBtn ? '<div class="btn-group">' + resetBtn + altBtn + "</div>" : "") +
+              "</div>"
+            );
+          },
+          renderOverlayFilterBarHtml: function (mode, searchState, records, statuses) {
+            if (!AppConfig.FEATURES.SMART_SEARCH) return "";
+            var pool = mode === "plan" || mode === "library" ? (records || []) : ((searchState && searchState.results) || []);
+            var genres = this.extractGenres(pool);
+            var years = this.extractYears(pool);
+            var s = searchState || {};
+            var hasActive =
+              (mode === "library" && s.status !== "All") ||
+              s.genre !== "All" ||
+              s.year !== "All" ||
+              Number(s.minRating) > 0 ||
+              s.sortBy !== "relevance";
+            var statusSel =
+              mode === "library"
+                ? '<select id="overlay-status-filter" class="smart-filter-select" aria-label="Filter by Status"><option value="All" ' +
+                  (s.status === "All" ? "selected" : "") +
+                  ">All Status</option>" +
+                  (statuses || []).map(function (st) {
+                    return '<option value="' + esc(st) + '" ' + (s.status === st ? "selected" : "") + ">" + esc(st) + "</option>";
+                  }).join("") +
+                  "</select>"
+                : "";
+            var genreSel =
+              '<select id="overlay-genre-filter" class="smart-filter-select" aria-label="Filter by Genre"><option value="All" ' +
+              (s.genre === "All" ? "selected" : "") +
+              ">All Genres</option>" +
+              genres.map(function (g) {
+                return '<option value="' + esc(g) + '" ' + (String(s.genre || "").toLowerCase() === g.toLowerCase() ? "selected" : "") + ">" + esc(g) + "</option>";
+              }).join("") +
+              "</select>";
+            var yearSel =
+              '<select id="overlay-year-filter" class="smart-filter-select" aria-label="Filter by Year"><option value="All" ' +
+              (s.year === "All" ? "selected" : "") +
+              ">All Years</option>" +
+              years.map(function (y) {
+                return '<option value="' + y + '" ' + (String(s.year) === String(y) ? "selected" : "") + ">" + y + "</option>";
+              }).join("") +
+              "</select>";
+            var ratingSel =
+              '<select id="overlay-rating-filter" class="smart-filter-select" aria-label="Minimum Rating">' +
+              '<option value="0" ' + (Number(s.minRating) === 0 ? "selected" : "") + ">Any ★</option>" +
+              '<option value="7" ' + (Number(s.minRating) === 7 ? "selected" : "") + ">★ 7.0+</option>" +
+              '<option value="8" ' + (Number(s.minRating) === 8 ? "selected" : "") + ">★ 8.0+</option>" +
+              '<option value="9" ' + (Number(s.minRating) === 9 ? "selected" : "") + ">★ 9.0+</option>" +
+              "</select>";
+            var sortSel =
+              '<select id="overlay-sort-select" class="smart-filter-select" aria-label="Sort Search Results">' +
+              '<option value="relevance" ' + (s.sortBy === "relevance" ? "selected" : "") + ">Sort: Best Match</option>" +
+              '<option value="rating" ' + (s.sortBy === "rating" ? "selected" : "") + ">Sort: Rating ↓</option>" +
+              '<option value="year_desc" ' + (s.sortBy === "year_desc" ? "selected" : "") + ">Sort: Year ↓</option>" +
+              '<option value="name" ' + (s.sortBy === "name" ? "selected" : "") + ">Sort: Title A–Z</option>" +
+              "</select>";
+            var resetHtml = hasActive ? '<button id="overlay-reset-filters-header" type="button" class="link-btn" style="font-size:11px;">Reset</button>' : "";
+            return '<div class="smart-filter-bar" style="margin:8px 0 0;">' + statusSel + genreSel + yearSel + ratingSel + sortSel + resetHtml + "</div>";
+          },
+          renderWatchlistToolbarHtml: function (opts) {
+            var o = opts || {};
+            var records = o.records || [];
+            var q = o.query || "";
+            var smart = Boolean(AppConfig.FEATURES.SMART_SEARCH);
+            var genres = smart ? this.extractGenres(records) : [];
+            var years = smart ? this.extractYears(records) : [];
+            var hasExtra =
+              o.status !== "All" ||
+              o.genre !== "All" ||
+              o.year !== "All" ||
+              Number(o.minRating) > 0 ||
+              Boolean(String(q).trim());
+            var pills = ["All"].concat(o.statuses || [])
+              .map(function (st) {
+                var count = st === "All" ? records.length : records.filter(function (r) { return r.status === st; }).length;
+                return '<button type="button" class="pill-btn ' + (o.status === st ? "active" : "") + '" data-status-pill="' + esc(st) + '">' + esc(st) + " (" + count + ")</button>";
+              })
+              .join("");
+            var sortOptions =
+              '<option value="row" ' + (o.sortBy === "row" ? "selected" : "") + ">Sort: Sheet Row</option>" +
+              (smart ? '<option value="relevance" ' + (o.sortBy === "relevance" ? "selected" : "") + ">Sort: Best Match</option>" : "") +
+              '<option value="progress" ' + (o.sortBy === "progress" ? "selected" : "") + ">Sort: Progress %</option>" +
+              '<option value="rating" ' + (o.sortBy === "rating" ? "selected" : "") + ">Sort: Rating ↓</option>" +
+              (smart ? '<option value="rating_asc" ' + (o.sortBy === "rating_asc" ? "selected" : "") + ">Sort: Rating ↑</option>" : "") +
+              (smart ? '<option value="year_desc" ' + (o.sortBy === "year_desc" ? "selected" : "") + ">Sort: Year ↓</option>" : "") +
+              (smart ? '<option value="year_asc" ' + (o.sortBy === "year_asc" ? "selected" : "") + ">Sort: Year ↑</option>" : "") +
+              '<option value="name" ' + (o.sortBy === "name" ? "selected" : "") + ">Sort: Title A–Z</option>" +
+              (smart ? '<option value="genre" ' + (o.sortBy === "genre" ? "selected" : "") + ">Sort: Genre</option>" : "") +
+              (smart ? '<option value="status" ' + (o.sortBy === "status" ? "selected" : "") + ">Sort: Status</option>" : "");
+            var extraBar = smart
+              ? '<div class="smart-filter-bar" aria-label="Smart Library Filters">' +
+                '<select id="watchlist-genre-select" class="smart-filter-select" aria-label="Filter by Genre"><option value="All" ' +
+                (o.genre === "All" ? "selected" : "") +
+                ">Genre: All</option>" +
+                genres.map(function (g) {
+                  return '<option value="' + esc(g) + '" ' + (String(o.genre || "").toLowerCase() === g.toLowerCase() ? "selected" : "") + ">" + esc(g) + "</option>";
+                }).join("") +
+                '</select><select id="watchlist-year-select" class="smart-filter-select" aria-label="Filter by Year"><option value="All" ' +
+                (o.year === "All" ? "selected" : "") +
+                ">Year: All</option>" +
+                years.map(function (y) {
+                  return '<option value="' + y + '" ' + (String(o.year) === String(y) ? "selected" : "") + ">" + y + "</option>";
+                }).join("") +
+                '</select><select id="watchlist-rating-select" class="smart-filter-select" aria-label="Minimum Rating">' +
+                '<option value="0" ' + (Number(o.minRating) === 0 ? "selected" : "") + ">Rating: Any</option>" +
+                '<option value="7" ' + (Number(o.minRating) === 7 ? "selected" : "") + ">Rating: ★7.0+</option>" +
+                '<option value="8" ' + (Number(o.minRating) === 8 ? "selected" : "") + ">Rating: ★8.0+</option>" +
+                '<option value="9" ' + (Number(o.minRating) === 9 ? "selected" : "") + ">Rating: ★9.0+</option>" +
+                "</select>" +
+                (hasExtra ? '<button id="watchlist-clear-filters-btn" type="button" class="link-btn" style="font-size:11px;">Reset Filters</button>' : "") +
+                "</div>"
+              : "";
+            return (
+              '<div class="toolbar-row"><div class="search-wrap" style="flex:1;"><input id="watchlist-search-input" class="search-input" type="search" value="' +
+              esc(q) +
+              '" placeholder="Search title, genre, studio, year, notes..." />' +
+              (q ? '<button id="watchlist-search-clear" class="search-clear" type="button">✕</button>' : "") +
+              '</div><div class="toolbar-controls"><button id="group-franchise-btn" type="button" class="btn-ghost">' +
+              (o.groupByFranchise ? "Franchises: On" : "Franchises") +
+              '</button><select id="sort-select" class="select-input">' +
+              sortOptions +
+              '</select></div></div><div class="filter-pills">' +
+              pills +
+              "</div>" +
+              extraBar
+            );
+          },
+          bindOverlayFilters: function (root, searchState, onUpdate, onReset) {
+            if (!root) return;
+            var bindSel = function (id, fn) {
+              var el = root.querySelector(id);
+              if (el) el.addEventListener("change", function (e) { fn(e.target.value); onUpdate(); });
+            };
+            bindSel("#overlay-status-filter", function (v) { searchState.status = v || "All"; });
+            bindSel("#overlay-genre-filter", function (v) { searchState.genre = v || "All"; });
+            bindSel("#overlay-year-filter", function (v) { searchState.year = v || "All"; });
+            bindSel("#overlay-rating-filter", function (v) { searchState.minRating = Number(v) || 0; });
+            bindSel("#overlay-sort-select", function (v) { searchState.sortBy = v || "relevance"; });
+            var rst = root.querySelector("#overlay-reset-filters-header");
+            if (rst) rst.addEventListener("click", onReset);
+          },
+          bindWatchlistControls: function (doc, state, opts) {
+            var bindSel = function (id, fn) {
+              var el = doc.getElementById(id);
+              if (el) el.addEventListener("change", function (e) { fn(e.target.value); opts.render(); });
+            };
+            bindSel("watchlist-genre-select", function (v) { state.watchlistGenre = v || "All"; });
+            bindSel("watchlist-year-select", function (v) { state.watchlistYear = v || "All"; });
+            bindSel("watchlist-rating-select", function (v) { state.watchlistMinRating = Number(v) || 0; });
+            var clr = doc.getElementById("watchlist-clear-filters-btn");
+            if (clr) clr.addEventListener("click", opts.reset);
+            var rst = doc.getElementById("watchlist-reset-filters-btn");
+            if (rst) rst.addEventListener("click", opts.reset);
+            var alt = doc.getElementById("watchlist-empty-search-anikoto");
+            if (alt) alt.addEventListener("click", opts.openAnikoto);
+          },
+        };
+
+        var SearchMatcherCore = {
+          normalizeKey: function (t) {
+            return String(t || "").toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+          },
+          stripSeasonKey: function (t) {
+            var key = this.normalizeKey(t);
+            if (!key) return "";
+            var suffixRe = /\s+(?:the final season|final season|season \d+|s\d+|part \d+|cour \d+|\d+(?:st|nd|rd|th) season|ova|specials?|movie \d*|(?:19|20)\d{2}|ii|iii|iv|v|[2-5])$/;
+            for (var i = 0; i < 3; i += 1) {
+              var next = key.replace(suffixRe, "").trim();
+              if (!next || next === key || next.length < 4) break;
+              key = next;
+            }
+            return key;
+          },
+          findExactRecord: function (item, records) {
+            if (!item || !Array.isArray(records) || records.length === 0) return null;
+            var self = this;
+            var titleKey = this.normalizeKey(item.title);
+            var subKey = item.subtitle ? this.normalizeKey(item.subtitle) : "";
+            return (
+              records.find(function (r) {
+                if (item.source_url && r.catalogue_source_url === item.source_url) return true;
+                if (item.watch_url && r.catalogue_source_url === item.watch_url) return true;
+                var recKey = self.normalizeKey(r.name);
+                if (!recKey) return false;
+                return recKey === titleKey || (subKey && recKey === subKey);
+              }) || null
+            );
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
@@ -4587,6 +5051,8 @@
           EpisodeListView: EpisodeListView,
           AutoResume: AutoResume,
           AutoWatch: AutoWatch,
+          SmartSearch: SmartSearch,
+          SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
             normalizeTitle: normalizeTitle,
@@ -4646,6 +5112,7 @@
         const SkeletonUI = window.OmniverseModules.SkeletonUI;
         const AutoResume = window.OmniverseModules.AutoResume;
         const AutoWatch = window.OmniverseModules.AutoWatch;
+        const SmartSearch = window.OmniverseModules.SmartSearch;
         const {
           esc,
           normalizeTitle,
@@ -4664,6 +5131,9 @@
           domain: "anime",
           tab: "dashboard",
           watchlistFilter: "All",
+          watchlistGenre: "All",
+          watchlistYear: "All",
+          watchlistMinRating: 0,
           sortBy: "row",
           groupByFranchise: false,
           dashboardQuery: "",
@@ -4695,6 +5165,11 @@
             open: false,
             query: "",
             filterMode: "all",
+            status: "All",
+            genre: "All",
+            year: "All",
+            minRating: 0,
+            sortBy: "relevance",
             results: [],
             loading: false,
             error: null,
@@ -4841,44 +5316,13 @@
         }
 
         const SearchMatcher = {
-          normalizeKey(t) {
-            return String(t || "")
-              .toLowerCase()
-              .replace(/['’]/g, "")
-              .replace(/[^a-z0-9]+/g, " ")
-              .trim();
-          },
-          stripSeasonKey(t) {
-            let key = this.normalizeKey(t);
-            if (!key) return "";
-            const suffixRe = /\s+(?:the final season|final season|season \d+|s\d+|part \d+|cour \d+|\d+(?:st|nd|rd|th) season|ova|specials?|movie \d*|(?:19|20)\d{2}|ii|iii|iv|v|[2-5])$/;
-            for (let i = 0; i < 3; i += 1) {
-              const next = key.replace(suffixRe, "").trim();
-              if (!next || next === key || next.length < 4) break;
-              key = next;
-            }
-            return key;
-          },
-          findExactRecord(item, records = state.bootstrap?.records || []) {
-            if (!item || !Array.isArray(records) || records.length === 0) return null;
-            const titleKey = this.normalizeKey(item.title);
-            const subKey = item.subtitle ? this.normalizeKey(item.subtitle) : "";
-            return (
-              records.find((r) => {
-                if (item.source_url && r.catalogue_source_url === item.source_url) return true;
-                if (item.watch_url && r.catalogue_source_url === item.watch_url) return true;
-                const recKey = this.normalizeKey(r.name);
-                if (!recKey) return false;
-                return recKey === titleKey || (subKey && recKey === subKey);
-              }) || null
-            );
-          },
-          findMatchingRecord(item, records = state.bootstrap?.records || []) {
-            return this.findExactRecord(item, records);
-          },
-          isExcludedByUnwatchedDefault() {
-            return false;
-          },
+          normalizeKey: (t) => window.OmniverseModules.SearchMatcherCore.normalizeKey(t),
+          stripSeasonKey: (t) => window.OmniverseModules.SearchMatcherCore.stripSeasonKey(t),
+          findExactRecord: (item, records = state.bootstrap?.records || []) =>
+            window.OmniverseModules.SearchMatcherCore.findExactRecord(item, records),
+          findMatchingRecord: (item, records = state.bootstrap?.records || []) =>
+            window.OmniverseModules.SearchMatcherCore.findExactRecord(item, records),
+          isExcludedByUnwatchedDefault: () => false,
         };
 
         function findCatalogItemById(extId) {
@@ -5687,17 +6131,21 @@
         }
 
         function filterRecords(records, q, statusFilter = "All") {
-          const cleaned = q.trim().toLowerCase();
-          return records.filter((r) => {
-            if (statusFilter !== "All" && r.status !== statusFilter) return false;
-            if (!cleaned) return true;
-            return (
-              r.name.toLowerCase().includes(cleaned) ||
-              r.genre.toLowerCase().includes(cleaned) ||
-              r.platform.toLowerCase().includes(cleaned) ||
-              r.franchise.toLowerCase().includes(cleaned) ||
-              r.notes.toLowerCase().includes(cleaned)
-            );
+          return SmartSearch.filterAndSortRecords(records, {
+            query: q,
+            status: statusFilter,
+            sortBy: "row",
+          });
+        }
+
+        function getWatchlistFilteredSorted(records) {
+          return SmartSearch.filterAndSortRecords(records, {
+            query: state.watchlistQuery,
+            status: state.watchlistFilter,
+            genre: state.watchlistGenre,
+            year: state.watchlistYear,
+            minRating: state.watchlistMinRating,
+            sortBy: state.sortBy,
           });
         }
 
@@ -6026,9 +6474,10 @@
             document.querySelectorAll("[data-search-filter]").forEach((btn) => {
               btn.classList.toggle("active", btn.getAttribute("data-search-filter") === mode);
             });
+            this.renderFilterBarOnly();
             this.renderResultsOnly();
             const q = state.search.query.trim();
-            if (mode !== "plan" && q.length >= 2 && state.search.results.length === 0 && !state.search.loading) {
+            if (mode === "all" && q.length >= 2 && state.search.results.length === 0 && !state.search.loading) {
               this.triggerSearch(q);
             }
           },
@@ -6078,26 +6527,67 @@
             const records = state.bootstrap?.records || [];
             const mode = state.search.filterMode || "all";
             const rawCatalog = state.search.results || [];
+            const smart = Boolean(AppConfig.FEATURES.SMART_SEARCH);
 
-            if (mode === "plan") {
-              const planMatches = filterRecords(records, q, "Plan to Watch");
-              return { mode, q, planMatches, sheetMatches: [], visibleCatalog: [], hiddenCount: 0 };
+            if (mode === "plan" || mode === "library") {
+              const targetStatus = mode === "plan" ? "Plan to Watch" : (state.search.status || "All");
+              const libraryMatches = smart
+                ? SmartSearch.filterAndSortRecords(records, {
+                    query: q,
+                    status: targetStatus,
+                    genre: state.search.genre,
+                    year: state.search.year,
+                    minRating: state.search.minRating,
+                    sortBy: state.search.sortBy === "relevance" && !q ? "row" : state.search.sortBy,
+                  })
+                : filterRecords(records, q, targetStatus);
+              return { mode, q, planMatches: libraryMatches, sheetMatches: [], visibleCatalog: [], hiddenCount: 0 };
             }
-            // Direct Anikoto search: display all matching anime returned from Anikoto as-is
-            return { mode: "all", q, planMatches: [], sheetMatches: [], visibleCatalog: rawCatalog, hiddenCount: 0 };
+            // Direct Anikoto search: preserve Anikoto order unless SMART_SEARCH filters/sort are applied
+            const visibleCatalog = smart
+              ? SmartSearch.filterAndSortCatalog(rawCatalog, {
+                  genre: state.search.genre,
+                  year: state.search.year,
+                  minRating: state.search.minRating,
+                  sortBy: state.search.sortBy,
+                })
+              : rawCatalog;
+            return { mode: "all", q, planMatches: [], sheetMatches: [], visibleCatalog, hiddenCount: 0 };
+          },
+          renderFilterControlsHtml(mode) {
+            return SmartSearch.renderOverlayFilterBarHtml(mode, state.search, state.bootstrap?.records || [], STATUSES);
+          },
+          renderFilterBarOnly() {
+            const box = document.getElementById("search-overlay-filters");
+            if (!box || !state.search.open) return;
+            box.innerHTML = this.renderFilterControlsHtml(state.search.filterMode || "all");
+            SmartSearch.bindOverlayFilters(box, state.search, () => this.renderResultsOnly(), () => this.resetFilters());
           },
           renderResultsHtml() {
             const { mode, q, planMatches, visibleCatalog } = this.getFilteredViewData();
+            const smart = Boolean(AppConfig.FEATURES.SMART_SEARCH);
 
-            if (mode === "plan") {
+            if (mode === "plan" || mode === "library") {
+              const titleLabel = mode === "plan" ? "Plan to Watch" : "My Library";
               return `
-                <div class="section-header" style="margin-bottom:2px;">
-                  <h3 class="section-title indigo">Plan to Watch (${planMatches.length})</h3>
+                <div class="section-header" style="margin-bottom:6px;">
+                  <h3 class="section-title indigo">${titleLabel} (${planMatches.length})</h3>
                   ${q ? `<span class="hero-sub">Filtered by "${esc(q)}"</span>` : ""}
                 </div>
                 ${
                   planMatches.length === 0
-                    ? `<div class="empty-box">${q ? `No Plan to Watch shows matching "${esc(q)}".` : "Your Plan to Watch queue is empty."}</div>`
+                    ? smart
+                      ? SmartSearch.renderNoResultsHtml({
+                          query: q,
+                          status: mode === "plan" ? "Plan to Watch" : state.search.status,
+                          genre: state.search.genre,
+                          year: state.search.year,
+                          minRating: state.search.minRating,
+                          resetBtnId: "overlay-reset-filters-btn",
+                          altBtnId: q ? "overlay-try-anikoto-btn" : "",
+                          altBtnLabel: q ? "Search Anikoto Instead →" : "",
+                        })
+                      : `<div class="empty-box">${q ? `No Plan to Watch shows matching "${esc(q)}".` : "Your Plan to Watch queue is empty."}</div>`
                     : `<div class="cards-grid">${planMatches.map(renderAnimeCard).join("")}</div>`
                 }
               `;
@@ -6131,7 +6621,18 @@
               : state.search.error
               ? `<div class="alert-error">${esc(state.search.error)}</div>`
               : visibleCatalog.length === 0
-              ? `<div class="empty-box">No anime found on Anikoto for "${esc(q)}".</div>`
+              ? smart
+                ? SmartSearch.renderNoResultsHtml({
+                    query: q,
+                    genre: state.search.genre,
+                    year: state.search.year,
+                    minRating: state.search.minRating,
+                    description: state.search.results.length > 0
+                      ? "Anikoto returned results, but none matched your active Genre / Year / Rating filters."
+                      : `No anime found on Anikoto matching "${q}". Try another spelling or browse Your Library.`,
+                    resetBtnId: "overlay-reset-filters-btn",
+                  })
+                : `<div class="empty-box">No anime found on Anikoto for "${esc(q)}".</div>`
               : `<div class="cards-grid">${visibleCatalog.map(renderUniversalCatalogCard).join("")}</div>`;
 
             return `
@@ -6175,9 +6676,11 @@
                     </div>
                   </div>
                   <div class="search-filter-chips" role="tablist" aria-label="Search Scope">
-                    <button type="button" class="search-filter-chip ${mode !== "plan" ? "active" : ""}" data-search-filter="all">All</button>
+                    <button type="button" class="search-filter-chip ${mode === "all" ? "active" : ""}" data-search-filter="all">All</button>
+                    ${AppConfig.FEATURES.SMART_SEARCH ? `<button type="button" class="search-filter-chip ${mode === "library" ? "active" : ""}" data-search-filter="library">My Library</button>` : ""}
                     <button type="button" class="search-filter-chip ${mode === "plan" ? "active" : ""}" data-search-filter="plan">Watch Later</button>
                   </div>
+                  <div id="search-overlay-filters">${this.renderFilterControlsHtml(mode)}</div>
                 </div>
               </div>
               <div class="search-overlay-body">
@@ -6219,9 +6722,24 @@
             overlay.querySelectorAll("[data-search-filter]").forEach((btn) => {
               btn.onclick = () => this.setFilterMode(btn.getAttribute("data-search-filter"));
             });
+            SmartSearch.bindOverlayFilters(overlay, state.search, () => this.renderResultsOnly(), () => this.resetFilters());
+          },
+          resetFilters() {
+            state.search.query = "";
+            state.search.status = "All";
+            state.search.genre = "All";
+            state.search.year = "All";
+            state.search.minRating = 0;
+            state.search.sortBy = "relevance";
+            this.render();
           },
           bindResultsEvents(root) {
             bindCardActionEvents(root);
+            root.querySelector("#overlay-reset-filters-btn")?.addEventListener("click", () => this.resetFilters());
+            root.querySelector("#overlay-try-anikoto-btn")?.addEventListener("click", () => {
+              this.setFilterMode("all");
+              if (state.search.query.trim().length >= 2) this.triggerSearch(state.search.query);
+            });
             root.querySelectorAll("[data-switch-search-filter]").forEach((btn) => {
               btn.onclick = () => this.setFilterMode(btn.getAttribute("data-switch-search-filter"));
             });
@@ -6244,41 +6762,20 @@
 
         function renderWatchlist(boot) {
           const q = state.watchlistQuery;
-          const filtered = filterRecords(boot.records, q, state.watchlistFilter).sort((a, b) => {
-            if (state.sortBy === "progress") return b.progress_percent - a.progress_percent;
-            if (state.sortBy === "rating") return (b.rating ?? -1) - (a.rating ?? -1);
-            if (state.sortBy === "name") return a.name.localeCompare(b.name);
-            return a.row_number - b.row_number;
+          const filtered = getWatchlistFilteredSorted(boot.records);
+          const toolbarHtml = SmartSearch.renderWatchlistToolbarHtml({
+            records: boot.records,
+            query: q,
+            status: state.watchlistFilter,
+            genre: state.watchlistGenre,
+            year: state.watchlistYear,
+            minRating: state.watchlistMinRating,
+            sortBy: state.sortBy,
+            groupByFranchise: state.groupByFranchise,
+            statuses: STATUSES,
           });
-
-          const pills = ["All", ...STATUSES]
-            .map((st) => {
-              const count = st === "All" ? boot.records.length : boot.records.filter((r) => r.status === st).length;
-              return `<button type="button" class="pill-btn ${state.watchlistFilter === st ? "active" : ""}" data-status-pill="${esc(st)}">${esc(st)} (${count})</button>`;
-            })
-            .join("");
-
           return `
-            <div class="toolbar-row">
-              <div class="search-wrap" style="flex:1;">
-                <input id="watchlist-search-input" class="search-input" type="search" value="${esc(q)}" placeholder="Search watchlist or discover new anime..." />
-                ${q ? `<button id="watchlist-search-clear" class="search-clear" type="button">✕</button>` : ""}
-              </div>
-              <div class="toolbar-controls">
-                <button id="group-franchise-btn" type="button" class="btn-ghost">${
-                  state.groupByFranchise ? "Franchises: On" : "Franchises"
-                }</button>
-                <select id="sort-select" class="select-input">
-                  <option value="row" ${state.sortBy === "row" ? "selected" : ""}>Sort: Sheet Row</option>
-                  <option value="progress" ${state.sortBy === "progress" ? "selected" : ""}>Sort: Progress %</option>
-                  <option value="rating" ${state.sortBy === "rating" ? "selected" : ""}>Sort: Rating</option>
-                  <option value="name" ${state.sortBy === "name" ? "selected" : ""}>Sort: Title A–Z</option>
-                </select>
-              </div>
-            </div>
-
-            <div class="filter-pills">${pills}</div>
-
+            ${toolbarHtml}
             <div id="watchlist-search-container">
               ${renderWatchlistResults(filtered, q)}
             </div>
@@ -6288,7 +6785,18 @@
         function renderWatchlistResults(filtered, q) {
           let listHtml = "";
           if (filtered.length === 0) {
-            listHtml = `<div class="empty-box">No matching anime entries found in your watchlist.</div>`;
+            listHtml = AppConfig.FEATURES.SMART_SEARCH
+              ? SmartSearch.renderNoResultsHtml({
+                  query: q,
+                  status: state.watchlistFilter,
+                  genre: state.watchlistGenre,
+                  year: state.watchlistYear,
+                  minRating: state.watchlistMinRating,
+                  resetBtnId: "watchlist-reset-filters-btn",
+                  altBtnId: q.trim() ? "watchlist-empty-search-anikoto" : "",
+                  altBtnLabel: q.trim() ? `Search Anikoto for "${q.trim()}" →` : "",
+                })
+              : `<div class="empty-box">No matching anime entries found in your watchlist.</div>`;
           } else if (state.groupByFranchise) {
             const buckets = {};
             filtered.forEach((r) => {
@@ -6412,7 +6920,7 @@
           if (state.tab === "watchlist" && state.bootstrap) {
             const container = document.getElementById("watchlist-search-container");
             if (!container) return;
-            const filtered = filterRecords(state.bootstrap.records, state.watchlistQuery, state.watchlistFilter);
+            const filtered = getWatchlistFilteredSorted(state.bootstrap.records);
             container.innerHTML = renderWatchlistResults(filtered, state.watchlistQuery);
             bindDynamicContentEvents();
           } else if (state.tab === "discover") {
@@ -7402,6 +7910,23 @@
               render();
             };
           }
+          SmartSearch.bindWatchlistControls(document, state, {
+            render,
+            reset: () => {
+              state.watchlistQuery = "";
+              state.watchlistFilter = "All";
+              state.watchlistGenre = "All";
+              state.watchlistYear = "All";
+              state.watchlistMinRating = 0;
+              state.sortBy = "row";
+              triggerUniversalCatalogSearch("");
+              render();
+            },
+            openAnikoto: () => {
+              state.search.filterMode = "all";
+              SearchOverlay.open(state.watchlistQuery);
+            },
+          });
 
           bindCardActionEvents(mainRoot);
 

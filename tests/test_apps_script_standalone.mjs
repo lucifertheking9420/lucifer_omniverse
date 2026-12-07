@@ -3524,6 +3524,108 @@ test('STEP 4 Feature 2: Auto-Watch marks episodes watched on open & finish behin
   assert.equal(callsAfter, callsBefore);
 });
 
+test('STEP 4 Feature 3: Smart Search, Genre/Status/Rating/Year filters, multi-sort, clear No Results state, and SMART_SEARCH flag', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(html.includes('smart-empty-card'));
+  assert.ok(html.includes('watchlist-genre-select'));
+  assert.ok(html.includes('watchlist-year-select'));
+  assert.ok(html.includes('watchlist-rating-select'));
+
+  const records = [
+    { row_number: 9, name: 'Frieren: Beyond Journey\'s End', status: 'Ongoing', genre: 'Adventure, Fantasy', platform: 'Crunchyroll', franchise: 'Frieren', notes: 'Aura arc', rating: 9.2, progress_percent: 42.8, episode_watching_now: 12, episodes_in_season: 28, catalogue_release_year: 2023 },
+    { row_number: 10, name: 'Solo Leveling', status: 'Completed', genre: 'Action, Fantasy', platform: 'Anikoto', franchise: '', notes: 'Jeju', rating: 8.8, progress_percent: 100, episode_watching_now: 12, episodes_in_season: 12, catalogue_release_year: 2024 },
+    { row_number: 11, name: 'Dandadan', status: 'Plan to Watch', genre: 'Action, Sci-Fi, Comedy', platform: 'Netflix', franchise: '', notes: '', rating: 8.5, progress_percent: 0, episode_watching_now: 0, episodes_in_season: 12, catalogue_release_year: 2024 },
+    { row_number: 12, name: 'Monster', status: 'Completed', genre: 'Mystery, Psychological', platform: 'Netflix', franchise: '', notes: 'Classic', rating: 9.4, progress_percent: 100, episode_watching_now: 74, episodes_in_season: 74, catalogue_release_year: 2004 },
+  ];
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_3 = { AppConfig, SmartSearch, renderWatchlist, SearchOverlay, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, SmartSearch, renderWatchlist, SearchOverlay, state } = sandbox.__step4_3;
+  assert.equal(AppConfig.FEATURES.SMART_SEARCH, true);
+
+  // Genre & year extraction
+  assert.deepEqual(Array.from(SmartSearch.extractYears(records)), [2024, 2023, 2004]);
+  assert.ok(SmartSearch.extractGenres(records).includes('Fantasy'));
+  assert.ok(SmartSearch.extractGenres(records).includes('Sci-Fi'));
+
+  // Smart multi-field token search ("fantasy 2024" matches Solo Leveling across genre + year)
+  const tokenRes = SmartSearch.filterAndSortRecords(records, { query: 'fantasy 2024' });
+  assert.deepEqual(tokenRes.map((r) => r.name), ['Solo Leveling']);
+
+  // Combined filters: Genre=Action + Status=Plan to Watch + Year=2024 + MinRating=8
+  const filtered = SmartSearch.filterAndSortRecords(records, {
+    status: 'Plan to Watch',
+    genre: 'Action',
+    year: '2024',
+    minRating: 8,
+  });
+  assert.deepEqual(filtered.map((r) => r.name), ['Dandadan']);
+
+  // Sorting: rating desc, year desc, year asc, genre, status
+  assert.equal(SmartSearch.filterAndSortRecords(records, { sortBy: 'rating' })[0].name, 'Monster');
+  assert.equal(SmartSearch.filterAndSortRecords(records, { sortBy: 'year_asc' })[0].name, 'Monster');
+  assert.equal(SmartSearch.filterAndSortRecords(records, { sortBy: 'genre' })[0].genre.startsWith('Action'), true);
+  assert.equal(SmartSearch.filterAndSortRecords(records, { sortBy: 'status' })[0].status, 'Ongoing');
+
+  // Watchlist clear "no results" state displays active filter chips & Reset button
+  state.bootstrap = { records };
+  state.watchlistQuery = 'NonexistentShow';
+  state.watchlistGenre = 'Action';
+  state.watchlistYear = '2024';
+  state.watchlistMinRating = 9;
+  const wlHtml = renderWatchlist(state.bootstrap);
+  assert.ok(wlHtml.includes('smart-empty-card'));
+  assert.ok(wlHtml.includes('Genre: Action'));
+  assert.ok(wlHtml.includes('Year: 2024'));
+  assert.ok(wlHtml.includes('Rating: ★9+'));
+  assert.ok(wlHtml.includes('watchlist-reset-filters-btn'));
+  assert.ok(wlHtml.includes('watchlist-empty-search-anikoto'));
+
+  // SearchOverlay My Library mode filters records cleanly
+  state.search.filterMode = 'library';
+  state.search.query = 'fantasy';
+  state.search.status = 'Completed';
+  const overlayData = SearchOverlay.getFilteredViewData();
+  assert.deepEqual(overlayData.planMatches.map((r) => r.name), ['Solo Leveling']);
+
+  // SMART_SEARCH = false turns off extra filters cleanly
+  AppConfig.FEATURES.SMART_SEARCH = false;
+  const wlDisabledHtml = renderWatchlist(state.bootstrap);
+  assert.equal(wlDisabledHtml.includes('watchlist-genre-select'), false);
+  assert.equal(wlDisabledHtml.includes('smart-empty-card'), false);
+  // Multi-field cross-column token query no longer matches when basic mode is active
+  assert.equal(SmartSearch.filterAndSortRecords(records, { query: 'fantasy 2024' }).length, 0);
+});
+
+
 
 
 
