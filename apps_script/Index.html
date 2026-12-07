@@ -63,6 +63,7 @@
         font-weight: 600;
         padding: 6px 12px;
         backdrop-filter: blur(8px);
+        pointer-events: none;
       }
 
       .sync-spinner {
@@ -1365,6 +1366,11 @@
         display: inline-flex;
         align-items: center;
         gap: 4px;
+      }
+
+      body.search-open-lock {
+        overflow: hidden !important;
+        overscroll-behavior: none !important;
       }
 
       html.watch-fs-lock,
@@ -5188,7 +5194,7 @@
             }
             const overlay = document.getElementById("search-overlay");
             if (overlay) overlay.classList.remove("hidden");
-            document.body?.classList?.add("watch-fs-lock");
+            document.body?.classList?.add("search-open-lock");
             this.render();
             updateHeaderAndNavChrome();
             const focusNow = () => {
@@ -5216,7 +5222,7 @@
               overlay.innerHTML = "";
             }
             if (!state.player.open) {
-              document.body?.classList?.remove("watch-fs-lock");
+              document.body?.classList?.remove("search-open-lock");
             }
             updateHeaderAndNavChrome();
             try {

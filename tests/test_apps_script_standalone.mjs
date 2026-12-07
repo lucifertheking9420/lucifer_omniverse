@@ -2530,9 +2530,27 @@ test('Real Chrome browser E2E: initial render, all top/bottom buttons, DetailMod
         out.homeHasNaruto = document.getElementById('main-content')?.innerHTML.includes('Naruto: Shippuden');
         out.noBootErrBanner = !document.getElementById('omniverse-boot-error-banner');
 
-        // 2. Click Search icon -> SearchOverlay opens at top
-        document.getElementById('header-search-btn')?.click();
-        out.searchOpened = !document.getElementById('search-overlay')?.classList.contains('hidden');
+        // 2. Even while #sync-banner is visible, #header-search-btn stays clickable & opens visible #search-overlay
+        const syncBanner = document.getElementById('sync-banner');
+        const wasSyncHidden = syncBanner?.classList.contains('hidden');
+        syncBanner?.classList.remove('hidden');
+        const sBtn = document.getElementById('header-search-btn');
+        const sRect = sBtn?.getBoundingClientRect();
+        const hitEl = sRect ? document.elementFromPoint(sRect.left + sRect.width / 2, sRect.top + sRect.height / 2) : null;
+        out.searchBtnHitWhileSyncing = Boolean(sBtn && hitEl && sBtn.contains(hitEl));
+        if (wasSyncHidden) syncBanner?.classList.add('hidden');
+
+        sBtn?.click();
+        const overlayEl = document.getElementById('search-overlay');
+        const searchInpEl = document.getElementById('overlay-search-input');
+        out.searchOpened = Boolean(
+          overlayEl &&
+          !overlayEl.classList.contains('hidden') &&
+          getComputedStyle(overlayEl).display !== 'none' &&
+          !document.body.classList.contains('watch-fs-lock') &&
+          searchInpEl &&
+          searchInpEl.getBoundingClientRect().height > 0
+        );
         document.getElementById('search-overlay-back')?.click();
         await wait(50);
         out.searchClosed = document.getElementById('search-overlay')?.classList.contains('hidden');
@@ -2597,6 +2615,7 @@ test('Real Chrome browser E2E: initial render, all top/bottom buttons, DetailMod
     assert.equal(v.pillText, 'Continue Watching (1)');
     assert.equal(v.homeHasNaruto, true);
     assert.equal(v.noBootErrBanner, true);
+    assert.equal(v.searchBtnHitWhileSyncing, true);
     assert.equal(v.searchOpened, true);
     assert.equal(v.searchClosed, true);
     assert.equal(v.continueView, true);
