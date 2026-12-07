@@ -22,8 +22,8 @@
 // Custom Asta (Black Clover) app favicon URL for Google Apps Script web app shortcuts
 const APP_ICON_URL = 'https://raw.githubusercontent.com/lucifertheking9420/lucifer_omniverse/main/pwa/icons/asta-192.png';
 
-// Global configuration constants
-const CONFIG = {
+// Unified global configuration constants (single source of truth; legacy CONFIG / OMNIVERSE_CONFIG aliases preserved)
+const APP_CONFIG = {
   SHEET_NAME: 'Anime Watchlist',
   HEADER_ROW: 8,
   MIN_RECORD_ROW: 9,
@@ -51,6 +51,7 @@ const CONFIG = {
     RELEASE_YEAR: 15,// Col O (Catalogue release year)
     SOURCE_URL: 16   // Col P (Catalogue source URL)
   },
+  PROTECTED_COLS: { 2: 'B', 6: 'F', 7: 'G' },
   KPIS: {
     TOTAL_SEASONS: 'A5',
     COMPLETED_ANIME: 'B5',
@@ -58,8 +59,28 @@ const CONFIG = {
     HOURS_WATCHED: 'F5',
     ACTIVE_SERIES: 'H5',
     AVERAGE_RATING: 'J5'
+  },
+  CACHE: {
+    BOOTSTRAP_KEY: 'omniverse:sheet:bootstrap:v1',
+    BOOTSTRAP_TTL_SECONDS: 120,
+    MAX_BYTES: 95000,
+    WATCH_TTL_SECONDS: 300
+  },
+  WATCH_PROXY_PROPS: {
+    URL_KEY: 'WATCH_PROXY_URL',
+    TOKEN_KEY: 'WATCH_PROXY_TOKEN'
+  },
+  ANIKOTO: {
+    BASE_URL: 'https://anikoto.cz',
+    CACHE_TTL_SECONDS: 300,
+    USER_AGENT: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    MEGAPLAY_KEY_STR: 'i?LMTAx0Q6,:}50U',
+    MEGAPLAY_IV_STR: "W0;27ToaUpl_P%'c"
   }
 };
+
+// Legacy alias preserved for backward compatibility
+const CONFIG = APP_CONFIG;
 
 // ============================================================================
 // 1. CONNECTION & SETUP
@@ -194,6 +215,17 @@ function getDashboardStatistics() {
   try {
     const sheet = getTargetSheet_();
 
+    // Batched read of Row 5 (A5:J5) replaces 6 individual sheet.getRange().getValue() round-trips
+    const kpiRow = sheet.getRange(5, 1, 1, 10).getValues()[0];
+    const rawStats = {
+      totalSeasons: kpiRow[0],
+      completedAnime: kpiRow[1],
+      episodesWatched: kpiRow[3],
+      hoursWatched: kpiRow[5],
+      activeSeries: kpiRow[7],
+      averageRating: kpiRow[9]
+    };
+    /* Deprecated cell-by-cell KPI reads (kept commented per Golden Rule):
     const rawStats = {
       totalSeasons: sheet.getRange(CONFIG.KPIS.TOTAL_SEASONS).getValue(),
       completedAnime: sheet.getRange(CONFIG.KPIS.COMPLETED_ANIME).getValue(),
@@ -202,6 +234,7 @@ function getDashboardStatistics() {
       activeSeries: sheet.getRange(CONFIG.KPIS.ACTIVE_SERIES).getValue(),
       averageRating: sheet.getRange(CONFIG.KPIS.AVERAGE_RATING).getValue()
     };
+    */
 
     const isStrictFiniteNumber = (val) => typeof val === 'number' && Number.isFinite(val) && !isNaN(val) && val >= 0;
 
@@ -438,6 +471,7 @@ function updateAnime(payload) {
     });
 
     SpreadsheetApp.flush();
+    SheetCacheService.invalidateBootstrap();
 
     return {
       success: true,
@@ -559,6 +593,25 @@ function addAnime(payload) {
       }
     }
 
+    // Batched writes on writable contiguous ranges A, C:E, H:P (never touching protected B, F, G)
+    sheet.getRange(targetRow, CONFIG.COLUMNS.NAME, 1, 1).setValues([[validatedData.name]]);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.STATUS, 1, 3).setValues([[
+      validatedData.status,
+      validatedData.currentEpisode,
+      validatedData.totalEpisodes
+    ]]);
+    sheet.getRange(targetRow, CONFIG.COLUMNS.GENRE, 1, 9).setValues([[
+      validatedData.genre,
+      validatedData.platform,
+      validatedData.rating,
+      validatedData.notes,
+      validatedData.franchise,
+      catalogueFields.posterUrl || '',
+      catalogueFields.synopsis || '',
+      catalogueFields.releaseYear || '',
+      catalogueFields.sourceUrl || ''
+    ]]);
+    /* Deprecated cell-by-cell addAnime writes (kept commented per Golden Rule):
     sheet.getRange(targetRow, CONFIG.COLUMNS.NAME).setValue(validatedData.name);
     sheet.getRange(targetRow, CONFIG.COLUMNS.STATUS).setValue(validatedData.status);
     sheet.getRange(targetRow, CONFIG.COLUMNS.CURRENT_EP).setValue(validatedData.currentEpisode);
@@ -572,8 +625,10 @@ function addAnime(payload) {
     sheet.getRange(targetRow, CONFIG.COLUMNS.SYNOPSIS).setValue(catalogueFields.synopsis || '');
     sheet.getRange(targetRow, CONFIG.COLUMNS.RELEASE_YEAR).setValue(catalogueFields.releaseYear || '');
     sheet.getRange(targetRow, CONFIG.COLUMNS.SOURCE_URL).setValue(catalogueFields.sourceUrl || '');
+    */
 
     SpreadsheetApp.flush();
+    SheetCacheService.invalidateBootstrap();
 
     return {
       success: true,
@@ -633,6 +688,7 @@ function deleteAnime(payload) {
     }
 
     SpreadsheetApp.flush();
+    SheetCacheService.invalidateBootstrap();
 
     return {
       success: true,
@@ -1551,6 +1607,7 @@ function enrichAnimeMetadata(rowNumber, expectedName) {
       if (!existing && candidate) sheet.getRange(row, column).setValue(candidate);
     });
     SpreadsheetApp.flush();
+    SheetCacheService.invalidateBootstrap();
 
     const current = getAnimeById(row, actualName);
     if (!current || !current.success) throw new Error(current && current.error || 'Could not reload the enriched record.');
@@ -1595,22 +1652,80 @@ function testMetadataSummary() {
 // ============================================================================
 
 var OMNIVERSE_CONFIG = {
-  ANIME_SHEET_TAB: 'Anime Watchlist',
-  HEADER_ROW: 8,
-  FIRST_RECORD_ROW: 9,
-  PRIMARY_END_ROW: 58,
-  RESERVED_START_ROW: 59,
-  LAST_RECORD_ROW: 77,
+  ANIME_SHEET_TAB: APP_CONFIG.SHEET_NAME,
+  HEADER_ROW: APP_CONFIG.HEADER_ROW,
+  FIRST_RECORD_ROW: APP_CONFIG.MIN_RECORD_ROW,
+  PRIMARY_END_ROW: APP_CONFIG.ACTIVE_END_ROW,
+  RESERVED_START_ROW: APP_CONFIG.RESERVED_START_ROW,
+  LAST_RECORD_ROW: APP_CONFIG.MAX_RECORD_ROW,
   KPI_CELLS: {
-    total_seasons: 'A5',
-    completed_anime: 'B5',
-    episodes_watched: 'D5',
-    hours_watched: 'F5',
-    active_series: 'H5',
-    average_rating: 'J5',
+    total_seasons: APP_CONFIG.KPIS.TOTAL_SEASONS,
+    completed_anime: APP_CONFIG.KPIS.COMPLETED_ANIME,
+    episodes_watched: APP_CONFIG.KPIS.EPISODES_WATCHED,
+    hours_watched: APP_CONFIG.KPIS.HOURS_WATCHED,
+    active_series: APP_CONFIG.KPIS.ACTIVE_SERIES,
+    average_rating: APP_CONFIG.KPIS.AVERAGE_RATING,
   },
-  ALLOWED_STATUSES: ['Completed', 'Ongoing', 'Plan to Watch', 'On Hold', 'Dropped'],
-  PROTECTED_COLS: { 2: 'B', 6: 'F', 7: 'G' },
+  ALLOWED_STATUSES: APP_CONFIG.VALID_STATUSES,
+  PROTECTED_COLS: APP_CONFIG.PROTECTED_COLS,
+};
+
+var SheetCacheService = {
+  getBootstrap: function () {
+    try {
+      if (typeof CacheService === 'undefined') return null;
+      var raw = CacheService.getScriptCache().get(APP_CONFIG.CACHE.BOOTSTRAP_KEY);
+      if (!raw) return null;
+      var parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_err) {
+      return null;
+    }
+  },
+  setBootstrap: function (payload) {
+    try {
+      if (typeof CacheService === 'undefined' || !payload) return;
+      var serialized = JSON.stringify(payload);
+      if (serialized.length <= APP_CONFIG.CACHE.MAX_BYTES) {
+        CacheService.getScriptCache().put(
+          APP_CONFIG.CACHE.BOOTSTRAP_KEY,
+          serialized,
+          APP_CONFIG.CACHE.BOOTSTRAP_TTL_SECONDS
+        );
+      }
+    } catch (_err) {}
+  },
+  invalidateBootstrap: function () {
+    try {
+      if (typeof CacheService === 'undefined') return;
+      CacheService.getScriptCache().remove(APP_CONFIG.CACHE.BOOTSTRAP_KEY);
+    } catch (_err) {}
+  },
+};
+
+var SheetService = {
+  getAnimeSheet: function () {
+    return getAnimeSheet_();
+  },
+  writeBlockSafe: function (sheet, rowNum, startCol, rowValues) {
+    for (var offset = 0; offset < rowValues.length; offset++) {
+      var colNum = startCol + offset;
+      if (OMNIVERSE_CONFIG.PROTECTED_COLS[colNum]) {
+        throw makeError_(
+          "Refused write to protected column '" + OMNIVERSE_CONFIG.PROTECTED_COLS[colNum] + "'.",
+          'protected_cell_violation',
+          500
+        );
+      }
+    }
+    sheet.getRange(rowNum, startCol, 1, rowValues.length).setValues([rowValues]);
+  },
+};
+
+var ApiService = {
+  dispatch: function (action, payload) {
+    return dispatchAction_(action, payload);
+  },
 };
 
 /**
@@ -1780,7 +1895,15 @@ function getAnimeSheet_() {
   return { ss: ss, sheet: sheet };
 }
 
-function handleBootstrap_() {
+function handleBootstrap_(options) {
+  var bypassCache = Boolean(options && options.bypassCache);
+  if (!bypassCache) {
+    var cachedBoot = SheetCacheService.getBootstrap();
+    if (cachedBoot && Array.isArray(cachedBoot.records)) {
+      return Object.assign({}, cachedBoot, { cached: true });
+    }
+  }
+
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
   var kpis = readKpis_(sheet);
@@ -1801,7 +1924,7 @@ function handleBootstrap_() {
     }
   }
 
-  return {
+  var result = {
     ok: true,
     domain: 'anime',
     kpis: kpis.summary,
@@ -1809,7 +1932,10 @@ function handleBootstrap_() {
     capacity: computeCapacity_(populatedRows),
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),
+    cached: false,
   };
+  SheetCacheService.setBootstrap(result);
+  return result;
 }
 
 function handleGetStats_() {
@@ -1913,6 +2039,7 @@ function handleAdd_(payload) {
   ]]);
 
   SpreadsheetApp.flush();
+  SheetCacheService.invalidateBootstrap();
   var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
   var createdRow = sheet.getRange(targetRow, 1, 1, 16).getDisplayValues()[0];
   return { ok: true, record: rowToRecord_(targetRow, createdRow, b9Rules) };
@@ -1987,52 +2114,72 @@ function handleUpdate_(payload) {
     }
   }
 
-  // Cell-level updates on writable columns ONLY when changed
+  // Batched updates on contiguous writable blocks A (1), C:E (3..5), H:P (8..16); NEVER touch B, F, or G.
+  var nextGenreVal = hasField_(payload, 'genre') ? String(payload.genre || '').trim() : current.genre;
+  var nextPlatformVal = hasField_(payload, 'platform') ? String(payload.platform || '').trim() : current.platform;
+  var nextRatingVal = hasField_(payload, 'rating')
+    ? parseOptionalRating_(payload.rating)
+    : (current.rating === null ? '' : current.rating);
+  var nextNotesVal = hasField_(payload, 'notes') ? String(payload.notes || '').trim() : current.notes;
+  var nextFranchiseVal = hasField_(payload, 'franchise') ? String(payload.franchise || '').trim() : current.franchise;
+  var nextPosterVal = hasField_(payload, 'catalogue_poster_url')
+    ? sanitizeHttps_(payload.catalogue_poster_url)
+    : (current.catalogue_poster_url || '');
+  var nextSynVal = hasField_(payload, 'catalogue_synopsis')
+    ? String(payload.catalogue_synopsis || '').trim()
+    : current.catalogue_synopsis;
+  var nextYearVal = hasField_(payload, 'catalogue_release_year')
+    ? parseOptionalYear_(payload.catalogue_release_year)
+    : (current.catalogue_release_year === null ? '' : current.catalogue_release_year);
+  var nextSrcVal = hasField_(payload, 'catalogue_source_url')
+    ? sanitizeHttps_(payload.catalogue_source_url)
+    : (current.catalogue_source_url || '');
+
+  if (nextName !== current.name) {
+    SheetService.writeBlockSafe(sheet, rowNum, 1, [nextName]);
+  }
+  if (
+    nextStatus !== current.status ||
+    nextEpNow !== current.episode_watching_now ||
+    nextEpTotal !== current.episodes_in_season
+  ) {
+    SheetService.writeBlockSafe(sheet, rowNum, 3, [nextStatus, nextEpNow, nextEpTotal]);
+  }
+  var curRatingCompare = current.rating === null ? '' : current.rating;
+  var curYearCompare = current.catalogue_release_year === null ? '' : current.catalogue_release_year;
+  if (
+    nextGenreVal !== current.genre ||
+    nextPlatformVal !== current.platform ||
+    nextRatingVal !== curRatingCompare ||
+    nextNotesVal !== current.notes ||
+    nextFranchiseVal !== current.franchise ||
+    nextPosterVal !== (current.catalogue_poster_url || '') ||
+    nextSynVal !== current.catalogue_synopsis ||
+    nextYearVal !== curYearCompare ||
+    nextSrcVal !== (current.catalogue_source_url || '')
+  ) {
+    SheetService.writeBlockSafe(sheet, rowNum, 8, [
+      nextGenreVal,
+      nextPlatformVal,
+      nextRatingVal,
+      nextNotesVal,
+      nextFranchiseVal,
+      nextPosterVal,
+      nextSynVal,
+      nextYearVal,
+      nextSrcVal,
+    ]);
+  }
+  /* Deprecated cell-by-cell handleUpdate_ writes (kept commented per Golden Rule):
   if (nextName !== current.name) writeCellSafe_(sheet, rowNum, 1, nextName);
   if (nextStatus !== current.status) writeCellSafe_(sheet, rowNum, 3, nextStatus);
   if (nextEpNow !== current.episode_watching_now) writeCellSafe_(sheet, rowNum, 4, nextEpNow);
   if (nextEpTotal !== current.episodes_in_season) writeCellSafe_(sheet, rowNum, 5, nextEpTotal);
-
-  if (hasField_(payload, 'genre')) {
-    var nextGenre = String(payload.genre || '').trim();
-    if (nextGenre !== current.genre) writeCellSafe_(sheet, rowNum, 8, nextGenre);
-  }
-  if (hasField_(payload, 'platform')) {
-    var nextPlatform = String(payload.platform || '').trim();
-    if (nextPlatform !== current.platform) writeCellSafe_(sheet, rowNum, 9, nextPlatform);
-  }
-  if (hasField_(payload, 'rating')) {
-    var rVal = parseOptionalRating_(payload.rating);
-    var curR = current.rating === null ? '' : current.rating;
-    if (rVal !== curR) writeCellSafe_(sheet, rowNum, 10, rVal);
-  }
-  if (hasField_(payload, 'notes')) {
-    var nextNotes = String(payload.notes || '').trim();
-    if (nextNotes !== current.notes) writeCellSafe_(sheet, rowNum, 11, nextNotes);
-  }
-  if (hasField_(payload, 'franchise')) {
-    var nextFranchise = String(payload.franchise || '').trim();
-    if (nextFranchise !== current.franchise) writeCellSafe_(sheet, rowNum, 12, nextFranchise);
-  }
-  if (hasField_(payload, 'catalogue_poster_url')) {
-    var nextPoster = sanitizeHttps_(payload.catalogue_poster_url);
-    if (nextPoster !== (current.catalogue_poster_url || '')) writeCellSafe_(sheet, rowNum, 13, nextPoster);
-  }
-  if (hasField_(payload, 'catalogue_synopsis')) {
-    var nextSyn = String(payload.catalogue_synopsis || '').trim();
-    if (nextSyn !== current.catalogue_synopsis) writeCellSafe_(sheet, rowNum, 14, nextSyn);
-  }
-  if (hasField_(payload, 'catalogue_release_year')) {
-    var yVal = parseOptionalYear_(payload.catalogue_release_year);
-    var curY = current.catalogue_release_year === null ? '' : current.catalogue_release_year;
-    if (yVal !== curY) writeCellSafe_(sheet, rowNum, 15, yVal);
-  }
-  if (hasField_(payload, 'catalogue_source_url')) {
-    var nextSrc = sanitizeHttps_(payload.catalogue_source_url);
-    if (nextSrc !== (current.catalogue_source_url || '')) writeCellSafe_(sheet, rowNum, 16, nextSrc);
-  }
+  ...
+  */
 
   SpreadsheetApp.flush();
+  SheetCacheService.invalidateBootstrap();
   var updatedRow = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
   return { ok: true, record: rowToRecord_(rowNum, updatedRow, b9Rules) };
 }
@@ -2065,6 +2212,7 @@ function handleDelete_(payload) {
   sheet.getRange(rowNum, 3, 1, 3).clearContent();
   sheet.getRange(rowNum, 8, 1, 9).clearContent();
   SpreadsheetApp.flush();
+  SheetCacheService.invalidateBootstrap();
 
   return {
     ok: true,
@@ -2113,33 +2261,46 @@ function handleEnrich_(payload) {
 
   ensureBlankMetadataHeaders_(sheet);
   var enrichedFields = [];
+  var mpValues = [
+    current.catalogue_poster_url || '',
+    current.catalogue_synopsis || '',
+    current.catalogue_release_year === null ? '' : current.catalogue_release_year,
+    current.catalogue_source_url || '',
+  ];
   if (!current.catalogue_poster_url && item.poster_url) {
     var safePoster = sanitizeHttps_(item.poster_url);
     if (safePoster) {
-      writeCellSafe_(sheet, rowNum, 13, safePoster);
+      mpValues[0] = safePoster;
       enrichedFields.push('catalogue_poster_url');
     }
   }
   if (!current.catalogue_synopsis && item.synopsis) {
-    writeCellSafe_(sheet, rowNum, 14, String(item.synopsis).trim());
+    mpValues[1] = String(item.synopsis).trim();
     enrichedFields.push('catalogue_synopsis');
   }
   if (current.catalogue_release_year === null && item.release_year !== null && item.release_year !== undefined) {
     var yr = parseOptionalYear_(item.release_year);
     if (yr !== '') {
-      writeCellSafe_(sheet, rowNum, 15, yr);
+      mpValues[2] = yr;
       enrichedFields.push('catalogue_release_year');
     }
   }
   if (!current.catalogue_source_url && item.source_url) {
     var safeSrc = sanitizeHttps_(item.source_url);
     if (safeSrc) {
-      writeCellSafe_(sheet, rowNum, 16, safeSrc);
+      mpValues[3] = safeSrc;
       enrichedFields.push('catalogue_source_url');
     }
   }
-
-  SpreadsheetApp.flush();
+  if (enrichedFields.length > 0) {
+    SheetService.writeBlockSafe(sheet, rowNum, 13, mpValues);
+    SpreadsheetApp.flush();
+    SheetCacheService.invalidateBootstrap();
+  }
+  /* Deprecated cell-by-cell handleEnrich_ writes (kept commented per Golden Rule):
+  if (!current.catalogue_poster_url && item.poster_url) { writeCellSafe_(sheet, rowNum, 13, ...); }
+  ...
+  */
   var updatedRow = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
   return {
     ok: true,
@@ -2345,13 +2506,25 @@ function shiftRowFormula_(formula, fromRow, toRow) {
 
 function readKpis_(sheet) {
   var keys = Object.keys(OMNIVERSE_CONFIG.KPI_CELLS);
+  var colIndexByKey = {
+    total_seasons: 0,
+    completed_anime: 1,
+    episodes_watched: 3,
+    hours_watched: 5,
+    active_series: 7,
+    average_rating: 9,
+  };
+  var kpiDisplayRow = sheet.getRange(5, 1, 1, 10).getDisplayValues()[0];
   var raw = {};
   var values = {};
   var missing = [];
 
   keys.forEach(function (k) {
     var cellRef = OMNIVERSE_CONFIG.KPI_CELLS[k];
+    var display = String(kpiDisplayRow[colIndexByKey[k]] || '').trim();
+    /* Deprecated individual KPI cell read (kept commented per Golden Rule):
     var display = String(sheet.getRange(cellRef).getDisplayValue() || '').trim();
+    */
     raw[cellRef] = display;
     var cleaned = display.replace(/,/g, '').replace(/%$/, '').trim();
     var num = parseFloat(cleaned);
@@ -2605,10 +2778,7 @@ function jsonErrorOutput_(err) {
 // 8. WATCH PROXY CONFIG (SCRIPT PROPERTIES) & WEB APP RPC WRAPPERS
 // ============================================================================
 
-var WATCH_PROXY_PROPS = {
-  URL_KEY: 'WATCH_PROXY_URL',
-  TOKEN_KEY: 'WATCH_PROXY_TOKEN',
-};
+var WATCH_PROXY_PROPS = APP_CONFIG.WATCH_PROXY_PROPS;
 
 /**
  * Returns Cloudflare Worker HLS proxy settings from Script Properties.
@@ -2785,13 +2955,7 @@ function omniverseSearchKitsu(query, limit) {
 // 9. ANIKOTO STREAM PROVIDER & AES-256-CBC DECRYPTION (UrlFetchApp + Cache)
 // ============================================================================
 
-var ANIKOTO_CONFIG = {
-  BASE_URL: 'https://anikoto.cz',
-  CACHE_TTL_SECONDS: 300,
-  USER_AGENT: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  MEGAPLAY_KEY_STR: 'i?LMTAx0Q6,:}50U',
-  MEGAPLAY_IV_STR: "W0;27ToaUpl_P%'c",
-};
+var ANIKOTO_CONFIG = APP_CONFIG.ANIKOTO;
 
 /**
  * Pure-JS AES-256-CBC + PKCS7 decryption for MegaPlay/VidTube `enc` payloads.

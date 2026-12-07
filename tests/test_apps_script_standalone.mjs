@@ -2876,4 +2876,166 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
   }
 });
 
+test('STEP 2: Unified AppConfig, batched Sheet reads/writes, CacheService, localStorage instant boot, and loading skeletons', async () => {
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+
+  // 1. Server-side Code.gs unified config, batched reads/writes, and CacheService
+  assert.ok(codeGs.includes('const APP_CONFIG ='));
+  assert.ok(codeGs.includes('const CONFIG = APP_CONFIG'));
+  assert.ok(codeGs.includes('var SheetCacheService ='));
+  assert.ok(codeGs.includes('var SheetService ='));
+  assert.ok(codeGs.includes('var ApiService ='));
+  assert.ok(codeGs.includes('sheet.getRange(5, 1, 1, 10).getDisplayValues()'));
+  assert.ok(codeGs.includes('SheetCacheService.invalidateBootstrap()'));
+
+  // Test Code.gs batched readKpis_, CacheService bootstrap caching, and writeBlockSafe protection in VM
+  const cacheStore = {};
+  const setCalls = [];
+  const kpiRowDisplay = ['2', '1', '', '103', '', '41.2', '', '1', '', '8.8'];
+  const sheetRows = Array.from({ length: 69 }, (_, idx) =>
+    idx === 0
+      ? ['Naruto', '', 'Ongoing', '79', '500', '15.8%', '', 'Action', 'Anikoto', '8.7', '', 'Naruto', '', 'Ninja', '2007', 'https://anikoto.cz/watch/naruto']
+      : Array(16).fill('')
+  );
+  const fakeSheet = {
+    getName: () => 'Anime Watchlist',
+    getRange: (r, c, nr, nc) => {
+      if (r === 5 && c === 1 && nr === 1 && nc === 10) {
+        return { getDisplayValues: () => [kpiRowDisplay], getValues: () => [[2, 1, '', 103, '', 41.2, '', 1, '', 8.8]] };
+      }
+      if (r === 'B9') return { getFormula: () => '=MAP(A9:A77, LAMBDA(x, ""))' };
+      if (r === 9 && c === 1 && nr === 69 && nc === 16) {
+        return { getDisplayValues: () => sheetRows };
+      }
+      if (typeof r === 'number' && typeof c === 'number') {
+        return {
+          setValues: (vals) => setCalls.push({ r, c, nr, nc, vals }),
+          getDisplayValues: () => [sheetRows[r - 9] || Array(16).fill('')],
+        };
+      }
+      return { getDisplayValues: () => [Array(16).fill('')], getFormula: () => '' };
+    },
+  };
+  let sheetAccessCount = 0;
+  const gsSandbox = {
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => cacheStore[k] ?? null,
+        put: (k, v) => { cacheStore[k] = v; },
+        remove: (k) => { delete cacheStore[k]; },
+      }),
+    },
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => {
+        sheetAccessCount += 1;
+        return { getSheetByName: (name) => (name === 'Anime Watchlist' ? fakeSheet : null) };
+      },
+      flush: () => {},
+    },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) },
+  };
+  vm.runInNewContext(codeGs, gsSandbox, { filename: 'Code.gs' });
+
+  const boot1 = gsSandbox.getOmniverseWebAppBootstrap();
+  assert.equal(boot1.ok, true);
+  assert.equal(boot1.cached, false);
+  assert.equal(boot1.kpis.total_seasons, 2);
+  assert.equal(boot1.kpis.episodes_watched, 103);
+  assert.equal(sheetAccessCount, 1);
+
+  const boot2 = gsSandbox.getOmniverseWebAppBootstrap();
+  assert.equal(boot2.ok, true);
+  assert.equal(boot2.cached, true);
+  assert.equal(sheetAccessCount, 1); // Served from CacheService without hitting SpreadsheetApp
+
+  // Protected columns B(2), F(6), G(7) cannot be overwritten via SheetService.writeBlockSafe
+  assert.throws(() => gsSandbox.SheetService.writeBlockSafe(fakeSheet, 9, 2, ['bad']), /protected column 'B'/i);
+  assert.throws(() => gsSandbox.SheetService.writeBlockSafe(fakeSheet, 9, 5, [12, 'bad']), /protected column 'F'/i);
+  gsSandbox.SheetService.writeBlockSafe(fakeSheet, 9, 3, ['Ongoing', 80, 500]);
+  assert.equal(setCalls.length, 1);
+  assert.equal(setCalls[0].c, 3);
+  assert.equal(setCalls[0].nc, 3);
+
+  // 2. Client-side Index.html AppConfig, SkeletonUI, ClientCache, and OmniverseModules
+  assert.ok(html.includes('const AppConfig ='));
+  assert.ok(html.includes('const ClientCache ='));
+  assert.ok(html.includes('const SkeletonUI ='));
+  assert.ok(html.includes('window.OmniverseModules ='));
+  assert.ok(html.includes('.skeleton-shimmer'));
+
+  const scriptMatch = html.match(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(scriptMatch);
+  const lsMap = new Map();
+  const cachedPayload = {
+    savedAt: Date.now(),
+    data: {
+      ok: true,
+      records: [{ row_number: 9, name: 'Cached Show', status: 'Ongoing', episode_watching_now: 3, episodes_in_season: 12, progress_percent: 25 }],
+      kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 3, hours_watched: 1.2, active_series: 1, average_rating: 0 },
+      capacity: { used_slots: 1, total_slots: 69, primary_used: 1, primary_remaining: 49, reserved_used: 0, reserved_remaining: 19 },
+    },
+  };
+  lsMap.set('omniverse_bootstrap_cache_v1', JSON.stringify(cachedPayload));
+
+  const mainEl = { innerHTML: '' };
+  const exposedCode =
+    scriptMatch[1]
+      .replace(/^\s*\(\(\)\s*=>\s*\{/, '')
+      .replace(/\}\)\(\);\s*$/, '') +
+    '\n;this.__step2Exports = { AppConfig, ClientCache, SkeletonUI, state, render };';
+  const clientSandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      innerWidth: 1280,
+      innerHeight: 720,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      localStorage: {
+        getItem: (k) => lsMap.get(k) ?? null,
+        setItem: (k, v) => lsMap.set(k, String(v)),
+        removeItem: (k) => lsMap.delete(k),
+      },
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: (id) => (id === 'main-content' ? mainEl : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  clientSandbox.window.document = clientSandbox.document;
+  vm.runInNewContext(exposedCode, clientSandbox, { filename: 'Index.html' });
+
+  const ex = clientSandbox.__step2Exports;
+  assert.ok(clientSandbox.window.OmniverseModules.Config === ex.AppConfig);
+  assert.ok(clientSandbox.window.OmniverseModules.ClientCache === ex.ClientCache);
+  assert.ok(clientSandbox.window.OmniverseModules.Player.Engine);
+
+  // Loading skeleton renders instead of plain blank text when loading & uncached
+  ex.state.loading = true;
+  ex.state.bootstrap = null;
+  ex.render();
+  assert.ok(mainEl.innerHTML.includes('skeleton-shimmer'));
+
+  // ClientCache hydrates valid cached bootstrap cleanly
+  const hydrated = ex.ClientCache.readBootstrap();
+  assert.equal(hydrated.records[0].name, 'Cached Show');
+  ex.ClientCache.clearBootstrap();
+  assert.equal(ex.ClientCache.readBootstrap(), null);
+});
+
+
 

@@ -3312,6 +3312,50 @@
         justify-content: center;
         margin-top: 12px;
       }
+
+      /* Loading Skeletons (STEP 2) */
+      @keyframes omniverseShimmer {
+        0% {
+          background-position: 200% 0;
+        }
+        100% {
+          background-position: -200% 0;
+        }
+      }
+
+      .skeleton-shimmer {
+        background: linear-gradient(90deg, rgba(15, 23, 42, 0.9) 25%, rgba(30, 41, 59, 0.85) 50%, rgba(15, 23, 42, 0.9) 75%);
+        background-size: 200% 100%;
+        animation: omniverseShimmer 1.35s ease-in-out infinite;
+        border: 1px solid rgba(30, 41, 59, 0.85);
+      }
+
+      .skeleton-wrap {
+        display: flex;
+        flex-direction: column;
+        gap: 16px;
+      }
+
+      .skeleton-hero {
+        height: 220px;
+        border-radius: 20px;
+      }
+
+      .skeleton-line {
+        height: 16px;
+        border-radius: 8px;
+      }
+
+      .skeleton-row {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+        gap: 12px;
+      }
+
+      .skeleton-card {
+        aspect-ratio: 2 / 3;
+        border-radius: 14px;
+      }
     </style>
   </head>
   <body>
@@ -3593,8 +3637,52 @@
           });
         }
 
-        const STATUSES = ["Ongoing", "Completed", "Plan to Watch", "On Hold", "Dropped"];
-        const ANIME_TAB = "Anime Watchlist";
+        /* ============================================================================
+         * STEP 2: UNIFIED CONFIG, CLIENT CACHE, MODULAR NAMESPACES (NON-BREAKING)
+         * ============================================================================ */
+        const AppConfig = {
+          SHEET_NAME: "Anime Watchlist",
+          HEADER_ROW: 8,
+          MIN_RECORD_ROW: 9,
+          MAX_RECORD_ROW: 77,
+          PRIMARY_END_ROW: 58,
+          RESERVED_START_ROW: 59,
+          TOTAL_SLOTS: 69,
+          VALID_STATUSES: ["Ongoing", "Completed", "Plan to Watch", "On Hold", "Dropped"],
+          COLORS: {
+            bg: "#0b0f17",
+            surface: "#111827",
+            surface2: "#0f172a",
+            border: "#1e293b",
+            cyan: "#22d3ee",
+            indigo: "#818cf8",
+            emerald: "#34d399",
+            amber: "#fbbf24",
+            rose: "#fb7185",
+          },
+          TIMINGS: {
+            TOAST_DURATION_MS: 4200,
+            SEARCH_DEBOUNCE_MS: 350,
+            CONTROLS_HIDE_DELAY_MS: 3500,
+            DOUBLE_TAP_WINDOW_MS: 320,
+            LOCK_HINT_HIDE_DELAY_MS: 3000,
+            IFRAME_LOAD_TIMEOUT_MS: 8000,
+            AUTO_NEXT_COUNTDOWN_SEC: 5,
+          },
+          CACHE: {
+            BOOTSTRAP_KEY: "omniverse_bootstrap_cache_v1",
+            BOOTSTRAP_MAX_AGE_MS: 24 * 60 * 60 * 1000,
+          },
+          PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
+          FEATURES: {
+            CLIENT_CACHE: true,
+            LOADING_SKELETONS: true,
+          },
+        };
+
+        // Backward-compatible constant aliases preserved per Golden Rule
+        const STATUSES = AppConfig.VALID_STATUSES;
+        const ANIME_TAB = AppConfig.SHEET_NAME;
 
         const state = {
           domain: "anime",
@@ -4148,9 +4236,73 @@
           window.addEventListener("touchcancel", resetSwipe, { passive: true });
         }
 
+        const ClientCache = {
+          readBootstrap() {
+            if (!AppConfig.FEATURES.CLIENT_CACHE) return null;
+            try {
+              const ls = typeof window !== "undefined" ? window.localStorage : null;
+              if (!ls || typeof ls.getItem !== "function") return null;
+              const raw = ls.getItem(AppConfig.CACHE.BOOTSTRAP_KEY);
+              if (!raw) return null;
+              const parsed = JSON.parse(raw);
+              if (!parsed || !parsed.data || !Array.isArray(parsed.data.records)) return null;
+              if (parsed.savedAt && Date.now() - Number(parsed.savedAt) > AppConfig.CACHE.BOOTSTRAP_MAX_AGE_MS) {
+                return null;
+              }
+              return parsed.data;
+            } catch {
+              return null;
+            }
+          },
+          writeBootstrap(boot) {
+            if (!AppConfig.FEATURES.CLIENT_CACHE || !boot || !Array.isArray(boot.records)) return;
+            try {
+              const ls = typeof window !== "undefined" ? window.localStorage : null;
+              if (!ls || typeof ls.setItem !== "function") return;
+              ls.setItem(
+                AppConfig.CACHE.BOOTSTRAP_KEY,
+                JSON.stringify({ savedAt: Date.now(), data: boot })
+              );
+            } catch {}
+          },
+          clearBootstrap() {
+            try {
+              const ls = typeof window !== "undefined" ? window.localStorage : null;
+              if (ls && typeof ls.removeItem === "function") {
+                ls.removeItem(AppConfig.CACHE.BOOTSTRAP_KEY);
+              }
+            } catch {}
+          },
+        };
+
         /* ---------------- Data Actions via google.script.run ---------------- */
+        function normalizeBootstrapPayload(boot) {
+          const recs = Array.isArray(boot.records) ? boot.records : [];
+          return {
+            ...boot,
+            records: recs,
+            kpis: boot.kpis || {
+              total_seasons: recs.length,
+              completed_anime: recs.filter((r) => r.status === "Completed").length,
+              episodes_watched: recs.reduce((s, r) => s + (Number(r.episode_watching_now) || 0), 0),
+              hours_watched: 0,
+              active_series: recs.filter((r) => r.status === "Ongoing").length,
+              average_rating: 0,
+            },
+            capacity: boot.capacity || {
+              used_slots: recs.length,
+              total_slots: AppConfig.TOTAL_SLOTS,
+              primary_used: 0,
+              primary_remaining: 50,
+              reserved_used: 0,
+              reserved_remaining: 19,
+            },
+          };
+        }
+
         async function loadBootstrap(refresh = false) {
-          state.loading = !state.bootstrap;
+          const hadBootstrap = Boolean(state.bootstrap);
+          state.loading = !hadBootstrap;
           state.loadError = null;
           render();
           try {
@@ -4162,33 +4314,20 @@
             if (!boot || typeof boot !== "object") {
               throw new Error("Empty response from Google Apps Script.");
             }
-            const recs = Array.isArray(boot.records) ? boot.records : [];
-            state.bootstrap = {
-              ...boot,
-              records: recs,
-              kpis: boot.kpis || {
-                total_seasons: recs.length,
-                completed_anime: recs.filter((r) => r.status === "Completed").length,
-                episodes_watched: recs.reduce((s, r) => s + (Number(r.episode_watching_now) || 0), 0),
-                hours_watched: 0,
-                active_series: recs.filter((r) => r.status === "Ongoing").length,
-                average_rating: 0,
-              },
-              capacity: boot.capacity || {
-                used_slots: recs.length,
-                total_slots: 69,
-                primary_used: 0,
-                primary_remaining: 50,
-                reserved_used: 0,
-                reserved_remaining: 19,
-              },
-            };
+            state.bootstrap = normalizeBootstrapPayload(boot);
             if (boot.proxyConfig) {
               state.proxyConfig = boot.proxyConfig;
               state.proxyConfigLoaded = true;
             }
+            ClientCache.writeBootstrap(state.bootstrap);
           } catch (err) {
-            state.loadError = err instanceof Error ? err.message : "Failed to load watchlist.";
+            const msg = err instanceof Error ? err.message : "Failed to load watchlist.";
+            if (hadBootstrap) {
+              pushToast("error", `Sync refresh failed (showing cached data): ${msg}`);
+            } else {
+              state.loadError = msg;
+              pushToast("error", msg);
+            }
           } finally {
             state.loading = false;
             render();
@@ -4202,7 +4341,9 @@
           try {
             state.health = await gasCall("omniverseDiagnostics", [], "Running Sheet & Formula diagnostics...");
           } catch (err) {
-            state.healthError = err instanceof Error ? err.message : "Diagnostics failed.";
+            const msg = err instanceof Error ? err.message : "Diagnostics failed.";
+            state.healthError = msg;
+            pushToast("error", msg);
           } finally {
             state.healthLoading = false;
             render();
@@ -4280,6 +4421,7 @@
             PlayerEngine.refreshEpisodeTiles();
           }
           if (state.search.open) SearchOverlay.renderResultsOnly();
+          ClientCache.writeBootstrap(state.bootstrap);
         }
 
         async function incrementEpisode(rowNumber) {
@@ -5362,6 +5504,31 @@
           `;
         }
 
+        const SkeletonUI = {
+          renderDashboard() {
+            return `
+              <div class="skeleton-wrap" role="status" aria-label="Loading ${esc(ANIME_TAB)}">
+                <div class="skeleton-shimmer skeleton-hero"></div>
+                <div class="skeleton-shimmer skeleton-line" style="width:160px;"></div>
+                <div class="skeleton-row">
+                  <div class="skeleton-shimmer skeleton-card"></div>
+                  <div class="skeleton-shimmer skeleton-card"></div>
+                  <div class="skeleton-shimmer skeleton-card"></div>
+                  <div class="skeleton-shimmer skeleton-card"></div>
+                </div>
+              </div>
+            `;
+          },
+          renderHealth() {
+            return `
+              <div class="skeleton-wrap" role="status" aria-label="Running diagnostics">
+                <div class="skeleton-shimmer" style="height:120px;border-radius:16px;"></div>
+                <div class="skeleton-shimmer" style="height:120px;border-radius:16px;"></div>
+              </div>
+            `;
+          },
+        };
+
         function renderHealth() {
           const h = state.health;
           return `
@@ -5406,7 +5573,7 @@
                   </dl>
                 </div>
               </div>`
-                : `<div class="empty-box">Running diagnostics...</div>`
+                : SkeletonUI.renderHealth()
             }
           `;
         }
@@ -6354,7 +6521,9 @@
             } else if (state.tab === "discover") {
               main.innerHTML = renderDiscover();
             } else if (state.loading && !state.bootstrap) {
-              main.innerHTML = `<div class="empty-box">Loading ${esc(ANIME_TAB)} via Google Apps Script...</div>`;
+              main.innerHTML = AppConfig.FEATURES.LOADING_SKELETONS
+                ? SkeletonUI.renderDashboard()
+                : `<div class="empty-box">Loading ${esc(ANIME_TAB)} via Google Apps Script...</div>`;
             } else if (state.loadError && !state.bootstrap) {
               main.innerHTML = `
                 <div class="error-box">
@@ -6769,8 +6938,9 @@
                   box.innerHTML = "";
                 };
               });
-            } catch {
+            } catch (err) {
               box.innerHTML = `<span class="hero-sub">Kitsu lookup failed; fill manually.</span>`;
+              pushToast("error", err instanceof Error ? err.message : "Kitsu lookup failed.");
             }
           });
 
@@ -6866,7 +7036,15 @@
           } catch (err) {
             console.error("Keyboard init error:", err);
           }
-          void loadBootstrap(false);
+          const cachedBoot = ClientCache.readBootstrap();
+          if (cachedBoot) {
+            state.bootstrap = normalizeBootstrapPayload(cachedBoot);
+            state.loading = false;
+            render();
+            void loadBootstrap(true);
+          } else {
+            void loadBootstrap(false);
+          }
         }
 
         /* ============================================================================
@@ -6885,7 +7063,7 @@
         const LOCK_HINT_HIDE_DELAY_MS = 3000;
         const IFRAME_LOAD_TIMEOUT_MS = 8000;
         const AUTO_NEXT_COUNTDOWN_SEC = 5;
-        const PLAYBACK_SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+        const PLAYBACK_SPEEDS = AppConfig.PLAYBACK_SPEEDS;
 
         const PlayerPlugins = {
           _plugins: [],
@@ -7313,7 +7491,9 @@
                 if (typeof window.scrollTo === "function") {
                   window.scrollTo(0, sy);
                 }
-              } catch {}
+              } catch (err) {
+                pushToast("error", err instanceof Error ? err.message : "Failed to load proxy settings.");
+              }
             }
           },
           _exitNativeForCssLandscape() {
@@ -8467,7 +8647,9 @@
                 video.pause();
                 video.removeAttribute("src");
                 video.load();
-              } catch {}
+              } catch (err) {
+                pushToast("error", err instanceof Error ? err.message : "Failed to load proxy settings.");
+              }
             }
           },
           async open({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime" }) {
@@ -9538,6 +9720,59 @@
         const mountWatchMedia = () => PlayerEngine.mountMedia();
 
         window.OmniversePlayerPlugins = PlayerPlugins;
+
+        const SheetService = {
+          loadBootstrap,
+          loadHealth,
+          incrementEpisode,
+          enrichRow,
+          quickAddFromCatalog,
+          applyRecordLocally,
+        };
+        const Api = { call: gasCall, triggerUniversalCatalogSearch };
+        const Utils = {
+          esc,
+          normalizeTitle,
+          extractAnikotoSlugFromUrl,
+          buildAnikotoWatchUrl,
+          resolveResumeEpisode,
+          isProxyConfigured,
+          buildProxiedUrl,
+          SearchMatcher,
+          findCatalogItemById,
+          isInWatchlist,
+          buildQuickAddPayload,
+          formatRatingText,
+          statusBadgeClass,
+        };
+        const UIComponents = {
+          HeaderNav,
+          HomeFeed,
+          ContinueWatchingView,
+          SearchOverlay,
+          EpisodeListView,
+          DetailModal,
+          SkeletonUI,
+          render,
+        };
+        const Player = {
+          Plugins: PlayerPlugins,
+          State: PlayerState,
+          OverlayTimer: PlayerOverlayTimer,
+          Fullscreen: PlayerFullscreen,
+          Controls: PlayerControls,
+          Gestures: PlayerGestures,
+          Engine: PlayerEngine,
+        };
+        window.OmniverseModules = {
+          Config: AppConfig,
+          ClientCache,
+          SheetService,
+          Api,
+          UIComponents,
+          Player,
+          Utils,
+        };
 
         function setupWatchKeyboardShortcuts() {
           window.addEventListener("keydown", (e) => {
