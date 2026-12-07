@@ -3600,6 +3600,7 @@
     <script>
       (() => {
         window.__omniverseScriptStarted = true;
+        window.__omniverseBootStage = "script_entered";
         function showGlobalErrorBanner(message, sourceLine = "") {
           try {
             const host = document.getElementById("app") || document.body;
@@ -3630,10 +3631,13 @@
         if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
           window.addEventListener("error", (ev) => {
             const lineInfo = ev?.lineno ? `line ${ev.lineno}` : "";
-            showGlobalErrorBanner(ev?.message || ev?.error?.message || "Uncaught script error", lineInfo);
+            const msg = ev?.message || ev?.error?.message || "Uncaught script error";
+            window.__omniverseBootError = `${msg}${lineInfo ? " (" + lineInfo + ")" : ""}`;
+            showGlobalErrorBanner(msg, lineInfo);
           });
           window.addEventListener("unhandledrejection", (ev) => {
             const msg = ev?.reason instanceof Error ? ev.reason.message : String(ev?.reason || "Unhandled promise rejection");
+            window.__omniverseBootError = window.__omniverseBootError || msg;
             showGlobalErrorBanner(msg, "async");
           });
         }
@@ -6810,6 +6814,7 @@
 
         /* ---------------- Static Chrome Wiring ---------------- */
         function init() {
+          window.__omniverseBootStage = "init_entered";
           const onEl = (id, prop, fn) => {
             const el = document.getElementById(id);
             if (el) el[prop] = fn;
@@ -6844,6 +6849,7 @@
           });
           onEl("fab-add-btn", "onclick", () => openAnimeModal(null, null));
           onEl("proxy-settings-btn", "onclick", () => void openProxyModal());
+          window.__omniverseBootStage = "buttons_wired";
 
           try {
             DetailModal.bindGlobal();
@@ -9772,6 +9778,7 @@
           Player,
           Utils,
         };
+        window.__omniverseBootStage = "modules_defined";
 
         function setupWatchKeyboardShortcuts() {
           window.addEventListener("keydown", (e) => {
@@ -9817,8 +9824,10 @@
           try {
             init();
             window.__omniverseBooted = true;
+            window.__omniverseBootStage = "booted";
           } catch (err) {
             window.__omniverseBootError = err instanceof Error ? err.message : String(err);
+            window.__omniverseBootStage = "init_threw";
             console.error("Omniverse init error:", err);
             const main = document.getElementById("main-content");
             if (main) {
@@ -9844,9 +9853,11 @@
           var main = document.getElementById("main-content");
           if (main) {
             main.innerHTML =
-              '<div class="error-box">' +
-              '<h2>App Startup Interrupted</h2>' +
-              '<p class="muted-note">scriptStarted=' + Boolean(window.__omniverseScriptStarted) +
+              '<div class="error-box" style="text-align:left;color:#f8fafc;">' +
+              '<h2 style="margin:0 0 8px 0;">App Startup Interrupted</h2>' +
+              '<p style="margin:0;font-size:14px;line-height:1.5;color:#fca5a5;word-break:break-word;">' +
+              'started=' + Boolean(window.__omniverseScriptStarted) +
+              ' | stage=' + String(window.__omniverseBootStage || 'not_started') +
               ' | readyState=' + String(document.readyState) +
               ' | error=' + String(window.__omniverseBootError || 'none') +
               '</p></div>';
