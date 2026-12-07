@@ -3425,7 +3425,7 @@
 
       <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-      <main id="main-content" class="main-container"></main>
+      <main id="main-content" class="main-container"><div class="empty-box">Loading Anime Tracker...</div></main>
 
       <!-- Dedicated Full-Screen OTT Search Overlay -->
       <section id="search-overlay" class="search-overlay hidden" role="dialog" aria-modal="true" aria-label="Search Anime"></section>
@@ -3599,6 +3599,7 @@
     <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>
     <script>
       (() => {
+        window.__omniverseScriptStarted = true;
         function showGlobalErrorBanner(message, sourceLine = "") {
           try {
             const host = document.getElementById("app") || document.body;
@@ -9815,7 +9816,9 @@
           didInit = true;
           try {
             init();
+            window.__omniverseBooted = true;
           } catch (err) {
+            window.__omniverseBootError = err instanceof Error ? err.message : String(err);
             console.error("Omniverse init error:", err);
             const main = document.getElementById("main-content");
             if (main) {
@@ -9832,6 +9835,23 @@
         } else {
           safeInit();
         }
+      })();
+    </script>
+    <script>
+      (function () {
+        setTimeout(function () {
+          if (window.__omniverseBooted) return;
+          var main = document.getElementById("main-content");
+          if (main) {
+            main.innerHTML =
+              '<div class="error-box">' +
+              '<h2>App Startup Interrupted</h2>' +
+              '<p class="muted-note">scriptStarted=' + Boolean(window.__omniverseScriptStarted) +
+              ' | readyState=' + String(document.readyState) +
+              ' | error=' + String(window.__omniverseBootError || 'none') +
+              '</p></div>';
+          }
+        }, 1200);
       })();
     </script>
   </body>
