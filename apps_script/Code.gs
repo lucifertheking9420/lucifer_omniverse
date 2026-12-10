@@ -26,6 +26,7 @@ const APP_ICON_URL = 'https://raw.githubusercontent.com/lucifertheking9420/lucif
 const APP_CONFIG = {
   SHEET_NAME: 'Anime Watchlist',
   CUSTOM_LISTS_SHEET_NAME: 'Custom Lists',
+  METADATA_IDS_SHEET_NAME: 'Metadata IDs',
   CUSTOM_LIST_TAGS: ['Favorites', 'Rewatch', 'Dropped', 'On Hold'],
   HEADER_ROW: 8,
   MIN_RECORD_ROW: 9,
@@ -1671,6 +1672,7 @@ var OMNIVERSE_CONFIG = {
   ALLOWED_STATUSES: APP_CONFIG.VALID_STATUSES,
   PROTECTED_COLS: APP_CONFIG.PROTECTED_COLS,
   CUSTOM_LISTS_SHEET_NAME: APP_CONFIG.CUSTOM_LISTS_SHEET_NAME,
+  METADATA_IDS_SHEET_NAME: APP_CONFIG.METADATA_IDS_SHEET_NAME,
   CUSTOM_LIST_TAGS: APP_CONFIG.CUSTOM_LIST_TAGS,
 };
 
@@ -1878,6 +1880,18 @@ function dispatchAction_(action, payload) {
       return withScriptLock_(function () {
         return handleImportLibrary_(payload);
       });
+    case 'getMetadataIds':
+      return handleGetMetadataIds_();
+    case 'syncMetadataIds':
+      return withScriptLock_(function () {
+        return handleSyncMetadataIds_(payload);
+      });
+    case 'scanSheetHealth':
+      return handleDiagnostics_();
+    case 'fixSafeSheetIssues':
+      return withScriptLock_(function () {
+        return handleFixSafeSheetIssues_(payload);
+      });
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
@@ -1955,6 +1969,13 @@ function handleBootstrap_(options) {
     customListsByKey = {};
   }
 
+  var metadataIdsByKey = {};
+  try {
+    metadataIdsByKey = readMetadataIdsMap_(ctx.ss).byKey;
+  } catch (_metaIdErr) {
+    metadataIdsByKey = {};
+  }
+
   var result = {
     ok: true,
     domain: 'anime',
@@ -1962,6 +1983,7 @@ function handleBootstrap_(options) {
     records: records,
     capacity: computeCapacity_(populatedRows),
     custom_lists: customListsByKey,
+    metadata_ids: metadataIdsByKey,
     row_warnings: skippedBadRows,
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),
@@ -2379,6 +2401,12 @@ function handleDiagnostics_() {
 
   var fgHealthy = f9Present && g9Present && rowsMissingFg.length === 0;
   var overallStatus = (kpis.health.valid && b9Valid && fgHealthy) ? 'healthy' : 'degraded';
+  var dataHealth = null;
+  try {
+    dataHealth = scanSheetHealthIssues_(sheet, b9Rules);
+  } catch (_scanErr) {
+    dataHealth = null;
+  }
 
   return {
     ok: true,
@@ -2401,6 +2429,7 @@ function handleDiagnostics_() {
       rows_missing_fg: rowsMissingFg,
     },
     capacity: computeCapacity_(populatedRows),
+    data_health: dataHealth,
     checked_at: new Date().toISOString(),
   };
 }
@@ -3488,6 +3517,374 @@ function omniverseImportLibrary(payload) {
   try {
     return withScriptLock_(function () {
       return handleImportLibrary_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+/* ============================================================================
+ * PHASE 2 (Tier 1): Sheet Health Scanner & Safe Fix + Isolated Metadata IDs
+ * ============================================================================ */
+
+function scanSheetHealthIssues_(sheet, b9Rules) {
+  var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
+  var values = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 16).getDisplayValues();
+  var seenByName = {};
+  var issues = [];
+  var summary = {
+    missing_poster: 0,
+    missing_metadata: 0,
+    duplicate_titles: 0,
+    broken_links: 0,
+  };
+  var totalScanned = 0;
+  var fixableCount = 0;
+
+  for (var i = 0; i < numRows; i++) {
+    var rowNum = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
+    var rawRow = values[i] || [];
+    var rawName = cleanSheetText_(rawRow[0]);
+    if (!rawName) continue;
+    totalScanned += 1;
+
+    var rec = rowToRecord_(rowNum, rawRow, b9Rules);
+    if (!rec) continue;
+
+    var lk = normalizeCustomListKey_(rawName);
+    if (seenByName[lk]) {
+      summary.duplicate_titles += 1;
+      issues.push({
+        row_number: rowNum,
+        name: rawName,
+        type: 'duplicate_titles',
+        severity: 'warn',
+        fixable: false,
+        message: 'Duplicate title also on row ' + seenByName[lk],
+      });
+    } else {
+      seenByName[lk] = rowNum;
+    }
+
+    var rawPoster = cleanSheetText_(rawRow[12]);
+    var rawSource = cleanSheetText_(rawRow[15]);
+    var badPoster = Boolean(rawPoster && !sanitizeHttps_(rawPoster));
+    var badSource = Boolean(rawSource && !sanitizeHttps_(rawSource));
+    if (badPoster || badSource) {
+      summary.broken_links += 1;
+      issues.push({
+        row_number: rowNum,
+        name: rawName,
+        type: 'broken_links',
+        severity: 'warn',
+        fixable: Boolean((rawPoster && /^http:\/\//i.test(rawPoster)) || (rawSource && /^http:\/\//i.test(rawSource))),
+        message: (badPoster ? 'Invalid poster URL (Col M)' : '') + (badPoster && badSource ? ' & ' : '') + (badSource ? 'Invalid source URL (Col P)' : ''),
+      });
+    }
+
+    var missingPoster = !rec.resolved_poster_url;
+    var missingMeta = !rec.catalogue_synopsis || rec.catalogue_release_year === null || !rec.genre;
+    if (missingPoster) {
+      summary.missing_poster += 1;
+      issues.push({
+        row_number: rowNum,
+        name: rawName,
+        type: 'missing_poster',
+        severity: 'info',
+        fixable: true,
+        message: 'Missing poster artwork (Col M / B9)',
+      });
+    }
+    if (missingMeta) {
+      summary.missing_metadata += 1;
+      issues.push({
+        row_number: rowNum,
+        name: rawName,
+        type: 'missing_metadata',
+        severity: 'info',
+        fixable: true,
+        message: 'Empty metadata fields (' + [!rec.genre ? 'Genre' : '', !rec.catalogue_synopsis ? 'Synopsis' : '', rec.catalogue_release_year === null ? 'Year' : ''].filter(Boolean).join(', ') + ')',
+      });
+    }
+    if (missingPoster || missingMeta) fixableCount += 1;
+  }
+
+  return {
+    total_scanned: totalScanned,
+    issues_count: issues.length,
+    fixable_count: fixableCount,
+    summary: summary,
+    issues: issues.slice(0, 80),
+  };
+}
+
+function handleFixSafeSheetIssues_(payload) {
+  var limit = Math.max(1, Math.min(12, parseInt((payload && payload.limit) || 8, 10) || 8));
+  var ctx = getAnimeSheet_();
+  var sheet = ctx.sheet;
+  var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
+  var scan = scanSheetHealthIssues_(sheet, b9Rules);
+  var candidateRows = {};
+  (scan.issues || []).forEach(function (iss) {
+    if (iss.fixable && iss.row_number && !candidateRows[iss.row_number]) {
+      candidateRows[iss.row_number] = iss.name;
+    }
+  });
+  var rowNums = Object.keys(candidateRows).map(Number).sort(function (a, b) { return a - b; }).slice(0, limit);
+  var fixedRows = [];
+  var errors = [];
+
+  rowNums.forEach(function (rNum) {
+    var rName = candidateRows[rNum];
+    try {
+      var res = handleEnrich_({ rowNumber: rNum, expectedName: rName });
+      var currentVals = sheet.getRange(rNum, 1, 1, 16).getDisplayValues()[0];
+      var curRec = rowToRecord_(rNum, currentVals, b9Rules);
+      var extraFields = (res && res.enriched_fields ? res.enriched_fields : []).slice();
+      if (curRec && !curRec.genre) {
+        var kRes = handleSearchKitsu_({ q: rName, limit: 1 });
+        var firstItem = kRes && kRes.results && kRes.results[0];
+        if (firstItem && Array.isArray(firstItem.genres) && firstItem.genres.length) {
+          SheetService.writeBlockSafe(sheet, rNum, 8, [firstItem.genres.slice(0, 3).join(', ')]);
+          extraFields.push('genre');
+        }
+      }
+      if (extraFields.length) {
+        fixedRows.push({ row_number: rNum, name: rName, fields: extraFields });
+      }
+    } catch (fixErr) {
+      errors.push(rName + ': ' + (fixErr && fixErr.message ? fixErr.message : String(fixErr)));
+    }
+  });
+
+  if (fixedRows.length > 0) {
+    if (typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.flush === 'function') SpreadsheetApp.flush();
+    SheetCacheService.invalidateBootstrap();
+  }
+  var afterScan = scanSheetHealthIssues_(sheet, b9Rules);
+  return {
+    ok: true,
+    fixed_count: fixedRows.length,
+    fixed_rows: fixedRows,
+    remaining_fixable: afterScan.fixable_count,
+    data_health: afterScan,
+    errors: errors,
+  };
+}
+
+function omniverseScanSheetHealth() {
+  try {
+    return handleDiagnostics_();
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseFixSafeSheetIssues(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleFixSafeSheetIssues_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function getMetadataIdsSheet_(ss, createIfMissing) {
+  if (!ss) return null;
+  var name = APP_CONFIG.METADATA_IDS_SHEET_NAME || 'Metadata IDs';
+  var sheet = ss.getSheetByName(name);
+  if (!sheet && createIfMissing) {
+    sheet = ss.insertSheet(name);
+    sheet.getRange(1, 1, 1, 6).setValues([['Anime Key', 'Anime Name', 'Row Number', 'MAL ID', 'AniList ID', 'Updated At']]);
+    if (typeof sheet.setFrozenRows === 'function') sheet.setFrozenRows(1);
+    try {
+      var hdr = sheet.getRange(1, 1, 1, 6);
+      if (typeof hdr.setFontWeight === 'function') hdr.setFontWeight('bold');
+    } catch (_hdrErr) {}
+  }
+  return sheet || null;
+}
+
+function readMetadataIdsMap_(ss) {
+  var sheet = getMetadataIdsSheet_(ss, false);
+  var byKey = {};
+  var items = [];
+  if (!sheet) return { byKey: byKey, items: items };
+  var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 0;
+  if (lastRow < 2) return { byKey: byKey, items: items };
+  var values = sheet.getRange(2, 1, lastRow - 1, 6).getValues();
+  for (var i = 0; i < values.length; i++) {
+    var row = values[i] || [];
+    var animeName = String(row[1] || '').trim();
+    var key = normalizeCustomListKey_(row[0] || animeName);
+    if (!key) continue;
+    var malId = parseInt(row[3], 10);
+    var anilistId = parseInt(row[4], 10);
+    if ((isNaN(malId) || malId <= 0) && (isNaN(anilistId) || anilistId <= 0)) continue;
+    var rowNum = parseInt(row[2], 10);
+    var entry = {
+      sheet_row: i + 2,
+      key: key,
+      name: animeName || key,
+      row_number: !isNaN(rowNum) && rowNum > 0 ? rowNum : null,
+      mal_id: !isNaN(malId) && malId > 0 ? malId : null,
+      anilist_id: !isNaN(anilistId) && anilistId > 0 ? anilistId : null,
+      updated_at: row[5] ? String(row[5]) : '',
+    };
+    byKey[key] = entry;
+    items.push(entry);
+  }
+  return { byKey: byKey, items: items };
+}
+
+function resolveExternalIdsForAnime_(title) {
+  var cleaned = String(title || '').trim();
+  if (!cleaned) return null;
+  var cacheKey = watchCacheKey_('extids:', cleaned.toLowerCase());
+  var cached = watchCacheGet_(cacheKey);
+  if (cached) return cached;
+
+  var found = null;
+  try {
+    var gql = 'query ($search: String) { Media(search: $search, type: ANIME, sort: SEARCH_MATCH) { id idMal title { romaji english } } }';
+    var resp = UrlFetchApp.fetch('https://graphql.anilist.co', {
+      method: 'post',
+      contentType: 'application/json',
+      muteHttpExceptions: true,
+      payload: JSON.stringify({ query: gql, variables: { search: cleaned } }),
+      headers: { Accept: 'application/json', 'User-Agent': 'AnimeTrackerPersonalApp/1.0' },
+    });
+    if (resp.getResponseCode() >= 200 && resp.getResponseCode() < 300) {
+      var media = JSON.parse(resp.getContentText())?.data?.Media;
+      if (media && (media.id || media.idMal)) {
+        found = {
+          anilist_id: media.id ? Number(media.id) : null,
+          mal_id: media.idMal ? Number(media.idMal) : null,
+          source: 'anilist',
+        };
+      }
+    }
+  } catch (_aniErr) {}
+
+  if (!found) {
+    try {
+      var jResp = UrlFetchApp.fetch('https://api.jikan.moe/v4/anime?q=' + encodeURIComponent(cleaned) + '&limit=1', {
+        method: 'get',
+        muteHttpExceptions: true,
+        headers: { Accept: 'application/json', 'User-Agent': 'AnimeTrackerPersonalApp/1.0' },
+      });
+      if (jResp.getResponseCode() >= 200 && jResp.getResponseCode() < 300) {
+        var jData = JSON.parse(jResp.getContentText()).data;
+        if (Array.isArray(jData) && jData[0] && jData[0].mal_id) {
+          found = { mal_id: Number(jData[0].mal_id), anilist_id: null, source: 'jikan' };
+        }
+      }
+    } catch (_jikErr) {}
+  }
+
+  if (found) watchCachePut_(cacheKey, found, 86400);
+  return found;
+}
+
+function handleGetMetadataIds_() {
+  var ctx = getAnimeSheet_();
+  var data = readMetadataIdsMap_(ctx.ss);
+  return {
+    ok: true,
+    sheet_name: APP_CONFIG.METADATA_IDS_SHEET_NAME || 'Metadata IDs',
+    items: data.items,
+    byKey: data.byKey,
+  };
+}
+
+function handleSyncMetadataIds_(payload) {
+  var p = payload || {};
+  var ctx = getAnimeSheet_();
+  var sheet = getMetadataIdsSheet_(ctx.ss, true);
+  var existingData = readMetadataIdsMap_(ctx.ss);
+  var nowIso = new Date().toISOString();
+  var targets = [];
+
+  if (p.batch) {
+    var limit = Math.max(1, Math.min(10, parseInt(p.limit || 6, 10) || 6));
+    var boot = handleBootstrap_();
+    (boot.records || []).forEach(function (r) {
+      var lk = normalizeCustomListKey_(r.name);
+      var ex = existingData.byKey[lk];
+      if (!ex || (!ex.mal_id && !ex.anilist_id)) {
+        targets.push({ name: r.name, rowNumber: r.row_number });
+      }
+    });
+    targets = targets.slice(0, limit);
+  } else {
+    var name = String(p.name || '').trim();
+    if (!name) throw makeError_('Anime name is required for Metadata ID sync.', 'validation_rule_error', 422);
+    targets.push({
+      name: name,
+      rowNumber: p.rowNumber || null,
+      mal_id: p.mal_id ? parseInt(p.mal_id, 10) : null,
+      anilist_id: p.anilist_id ? parseInt(p.anilist_id, 10) : null,
+    });
+  }
+
+  var synced = [];
+  var errors = [];
+  targets.forEach(function (t) {
+    var key = normalizeCustomListKey_(t.name);
+    if (!key) return;
+    var cur = existingData.byKey[key];
+    var malId = t.mal_id || (cur && cur.mal_id) || null;
+    var anilistId = t.anilist_id || (cur && cur.anilist_id) || null;
+    if (!malId || !anilistId) {
+      var resolved = resolveExternalIdsForAnime_(t.name);
+      if (resolved) {
+        if (!malId && resolved.mal_id) malId = resolved.mal_id;
+        if (!anilistId && resolved.anilist_id) anilistId = resolved.anilist_id;
+      }
+    }
+    if (!malId && !anilistId) {
+      errors.push("No MAL/AniList ID match found for '" + t.name + "'.");
+      return;
+    }
+    var safeRow = t.rowNumber ? parseInt(t.rowNumber, 10) : (cur && cur.row_number ? cur.row_number : '');
+    if (cur && cur.sheet_row) {
+      sheet.getRange(cur.sheet_row, 1, 1, 6).setValues([[key, t.name, safeRow || '', malId || '', anilistId || '', nowIso]]);
+    } else {
+      var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+      sheet.getRange(nextRow, 1, 1, 6).setValues([[key, t.name, safeRow || '', malId || '', anilistId || '', nowIso]]);
+      existingData = readMetadataIdsMap_(ctx.ss);
+    }
+    synced.push({ key: key, name: t.name, mal_id: malId, anilist_id: anilistId });
+  });
+
+  if (synced.length > 0) {
+    if (typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.flush === 'function') SpreadsheetApp.flush();
+    SheetCacheService.invalidateBootstrap();
+  }
+  var refreshed = readMetadataIdsMap_(ctx.ss);
+  return {
+    ok: true,
+    sheet_name: APP_CONFIG.METADATA_IDS_SHEET_NAME || 'Metadata IDs',
+    synced_count: synced.length,
+    synced: synced,
+    errors: errors,
+    byKey: refreshed.byKey,
+  };
+}
+
+function omniverseGetMetadataIds() {
+  try {
+    return handleGetMetadataIds_();
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseSyncMetadataIds(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleSyncMetadataIds_(payload || {});
     });
   } catch (err) {
     return { ok: false, success: false, error: err && err.message ? err.message : String(err) };

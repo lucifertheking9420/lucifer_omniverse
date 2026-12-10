@@ -4660,6 +4660,260 @@ test('STEP 5: Defensive Sheet validation, Apps Script quota/timeout retries, Pla
   assert.ok(playerContainer.innerHTML.includes('Open in Browser'));
 });
 
+test('PHASE 2 (Tier 1): Sheet Health Scanner + Fix Safe Issues, isolated Metadata IDs sheet, and Optimistic UI Rollback', async () => {
+  // 1. Backend Code.gs test for Health Scanner, Safe Fix, and Metadata IDs sheet
+  const { sandbox: gs } = createAppsScriptSandbox({
+    fetchHandler: (url) => {
+      if (String(url).includes('kitsu.io/api/edge/anime')) {
+        return {
+          status: 200,
+          json: {
+            data: [
+              {
+                id: '42',
+                attributes: {
+                  canonicalTitle: 'Frieren',
+                  synopsis: 'Elf mage journey.',
+                  startDate: '2023-09-29',
+                  slug: 'frieren',
+                  posterImage: { large: 'https://media.kitsu.app/frieren.jpg' },
+                },
+                relationships: { genres: { data: [{ id: '1' }, { id: '2' }] } },
+              },
+            ],
+            included: [
+              { id: '1', type: 'genres', attributes: { name: 'Adventure' } },
+              { id: '2', type: 'genres', attributes: { name: 'Fantasy' } },
+            ],
+          },
+        };
+      }
+      if (String(url).includes('graphql.anilist.co')) {
+        return {
+          status: 200,
+          json: {
+            data: {
+              Media: { id: 154587, idMal: 52991, title: { romaji: 'Sousou no Frieren', english: 'Frieren' } },
+            },
+          },
+        };
+      }
+      return { status: 404, text: 'Not found' };
+    },
+  });
+
+  const animeGrid = Array.from({ length: 78 }, () => Array(16).fill(''));
+  animeGrid[4] = ['3', '0', '', '10', '', '4.0', '', '3', '', '9.0'];
+  animeGrid[7] = ['Name', 'Cover', 'Status', 'Ep Now', 'Ep Total', 'Progress', 'Spark', 'Genre', 'Platform', 'Rating', 'Notes', 'Franchise', 'Poster', 'Synopsis', 'Year', 'Source'];
+  // Row 9: missing poster, synopsis, year, genre (fixable!)
+  animeGrid[8] = ['Frieren', '=MAP(A9:A77)', 'Ongoing', '5', '28', '=IFERROR(D9/E9,0)', '=SPARKLINE(D9)', '', 'Crunchyroll', '9.4', 'User custom note', '', '', '', '', ''];
+  // Row 10: duplicate title + broken non-https link
+  animeGrid[9] = ['Frieren', '', 'Ongoing', '1', '28', '=IFERROR(D10/E10,0)', '=SPARKLINE(D10)', 'Adventure', 'Crunchyroll', '9.4', '', '', 'ftp://broken.test/p.jpg', 'Syn', '2023', ''];
+
+  const sheets = new Map();
+  const protectedWrites = [];
+  const makeSheet = (name, grid) => ({
+    getName: () => name,
+    getLastRow: () => grid.length,
+    setFrozenRows: () => {},
+    getDataRange: () => ({ getValues: () => grid.map((r) => r.slice()) }),
+    getRange: (row, col, numRows = 1, numCols = 1) => {
+      if (typeof row === 'string') {
+        const m = row.match(/^([A-Z]+)(\d+)$/i);
+        if (m) {
+          const c = m[1].toUpperCase().charCodeAt(0) - 64;
+          const r = Number(m[2]);
+          return {
+            getFormula: () => String((grid[r - 1] && grid[r - 1][c - 1]) || ''),
+            getDisplayValue: () => String((grid[r - 1] && grid[r - 1][c - 1]) || ''),
+          };
+        }
+        return { getFormula: () => '', getDisplayValue: () => '' };
+      }
+      return {
+        getFormula: () => String((grid[row - 1] && grid[row - 1][col - 1]) || ''),
+        getFormulas: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => String((grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) || ''))),
+        getValues: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => (grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) ?? '')),
+        getDisplayValues: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => String((grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) ?? ''))),
+        setValue: (v) => {
+          while (grid.length < row) grid.push(Array(16).fill(''));
+          if (name === 'Anime Watchlist' && (col === 2 || col === 6 || col === 7)) protectedWrites.push({ row, col });
+          grid[row - 1][col - 1] = v;
+        },
+        setValues: (vals) => {
+          vals.forEach((rv, rIdx) => {
+            const tr = row - 1 + rIdx;
+            while (grid.length <= tr) grid.push(Array(16).fill(''));
+            rv.forEach((v, cIdx) => {
+              const tc = col + cIdx;
+              if (name === 'Anime Watchlist' && (tc === 2 || tc === 6 || tc === 7)) protectedWrites.push({ row: tr + 1, col: tc });
+              grid[tr][tc - 1] = v;
+            });
+          });
+        },
+        setFontWeight: () => {},
+      };
+    },
+  });
+
+  sheets.set('Anime Watchlist', makeSheet('Anime Watchlist', animeGrid));
+  gs.SpreadsheetApp.getActiveSpreadsheet = () => ({
+    getId: () => 'sheet-test-id',
+    getSheetByName: (n) => (sheets.has(n) ? sheets.get(n) : null),
+    insertSheet: (n) => {
+      const s = makeSheet(n, []);
+      sheets.set(n, s);
+      return s;
+    },
+  });
+
+  // Scan detects missing_poster, missing_metadata, duplicate_titles, broken_links
+  const diag = gs.omniverseScanSheetHealth();
+  assert.equal(diag.ok, true);
+  assert.equal(diag.data_health.total_scanned, 2);
+  assert.equal(diag.data_health.summary.duplicate_titles, 1);
+  assert.equal(diag.data_health.summary.broken_links, 1);
+  assert.ok(diag.data_health.summary.missing_poster >= 1);
+  assert.ok(diag.data_health.summary.missing_metadata >= 1);
+
+  // Fix safe issues backfills ONLY empty M:P & H without touching user Notes (Col K) or protected B/F/G
+  const fixRes = gs.omniverseFixSafeSheetIssues({ limit: 4 });
+  assert.equal(fixRes.ok, true);
+  assert.ok(fixRes.fixed_count >= 1);
+  assert.equal(protectedWrites.length, 0);
+  assert.equal(animeGrid[8][10], 'User custom note');
+  assert.equal(animeGrid[8][12], 'https://media.kitsu.app/frieren.jpg');
+  assert.equal(animeGrid[8][13], 'Elf mage journey.');
+  assert.equal(animeGrid[8][14], 2023);
+  assert.equal(animeGrid[8][7], 'Adventure, Fantasy');
+
+  // Metadata IDs sync writes strictly to isolated 'Metadata IDs' sheet
+  const idRes = gs.omniverseSyncMetadataIds({ name: 'Frieren', rowNumber: 9 });
+  assert.equal(idRes.ok, true);
+  assert.equal(sheets.has('Metadata IDs'), true);
+  assert.equal(idRes.byKey.frieren.mal_id, 52991);
+  assert.equal(idRes.byKey.frieren.anilist_id, 154587);
+  assert.equal(protectedWrites.length, 0);
+
+  const boot = gs.handleBootstrap_({ bypassCache: true });
+  assert.equal(boot.metadata_ids.frieren.mal_id, 52991);
+
+  // 2. Frontend UI + Optimistic Rollback test
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const storageMap = new Map();
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+  let failUpdate = false;
+  let observedOptimisticEp = null;
+  let observedOptimisticTags = null;
+  const toasts = [];
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    localStorage: mockLocalStorage,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    google: {
+      script: {
+        run: {
+          withSuccessHandler(fn) { this._ok = fn; return this; },
+          withFailureHandler(fn) { this._err = fn; return this; },
+          omniverseUpdateAnime() {
+            observedOptimisticEp = sandbox.__p2.state.bootstrap.records[0].episode_watching_now;
+            if (failUpdate) this._err({ message: 'Simulated write failure' });
+            else this._ok({ ok: true, record: sandbox.__p2.state.bootstrap.records[0] });
+          },
+          omniverseSetCustomTags() {
+            observedOptimisticTags = sandbox.__p2.CustomLists.getTagsForName('Frieren', sandbox.__p2.state.bootstrap.custom_lists);
+            this._err({ message: 'Simulated tag write failure' });
+          },
+        },
+      },
+    },
+    window: {
+      localStorage: mockLocalStorage,
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__p2 = { AppConfig, SheetHealthScanner, MetadataIds, OptimisticUI, CustomLists, incrementEpisode, renderHealth, state, gasCall, render, pushToast };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, SheetHealthScanner, MetadataIds, CustomLists, incrementEpisode, renderHealth, state, gasCall, render } = sandbox.__p2;
+  assert.equal(AppConfig.FEATURES.SHEET_HEALTH_SCANNER, true);
+  assert.equal(AppConfig.FEATURES.METADATA_IDS, true);
+  assert.equal(AppConfig.FEATURES.OPTIMISTIC_ROLLBACK, true);
+
+  state.bootstrap = {
+    records: [
+      { row_number: 9, name: 'Frieren', status: 'Ongoing', episode_watching_now: 5, episodes_in_season: 28, progress_percent: 17.9 },
+    ],
+    kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 5, hours_watched: 2, active_series: 1, average_rating: 9.4 },
+    custom_lists: {},
+    metadata_ids: boot.metadata_ids,
+  };
+  state.health = diag;
+  state.lastSyncAt = '2026-12-10T08:15:00.000Z';
+
+  // Health tab renders Data Health Scanner + Last Synced + Metadata IDs count
+  const healthHtml = renderHealth();
+  assert.ok(healthHtml.includes('id="health-data-scanner"'));
+  assert.ok(healthHtml.includes('id="health-fix-safe-btn"'));
+  assert.ok(healthHtml.includes('id="health-sync-ids-btn"'));
+  assert.ok(healthHtml.includes('Last Synced: 2026-12-10 08:15:00 UTC'));
+
+  // Detail badges render MAL & AniList links
+  const badgeHtml = MetadataIds.renderDetailBadgesHtml('Frieren', state.bootstrap.metadata_ids, false);
+  assert.ok(badgeHtml.includes('MAL #52991'));
+  assert.ok(badgeHtml.includes('AniList #154587'));
+
+  // Optimistic incrementEpisode updates immediately to 6 before RPC settles, then rolls back to 5 on failure
+  failUpdate = true;
+  await incrementEpisode(9);
+  assert.equal(observedOptimisticEp, 6);
+  assert.equal(state.bootstrap.records[0].episode_watching_now, 5);
+  assert.equal(state.bootstrap.kpis.episodes_watched, 5);
+
+  // Optimistic custom tag toggle applies immediately before RPC fails, then rolls back cleanly
+  await CustomLists.toggleTagForAnime(
+    { state, gasCall, render, pushToast: (t, m) => toasts.push({ t, m }) },
+    'Frieren',
+    9,
+    'Favorites'
+  );
+  assert.deepEqual(Array.from(observedOptimisticTags), ['Favorites']);
+  assert.deepEqual(Array.from(CustomLists.getTagsForName('Frieren', state.bootstrap.custom_lists)), []);
+
+  // Flags disable features cleanly
+  AppConfig.FEATURES.SHEET_HEALTH_SCANNER = false;
+  AppConfig.FEATURES.METADATA_IDS = false;
+  assert.equal(SheetHealthScanner.renderCardHtml(state), '');
+  assert.equal(MetadataIds.renderDetailBadgesHtml('Frieren', state.bootstrap.metadata_ids, false), '');
+});
+
+
 
 
 

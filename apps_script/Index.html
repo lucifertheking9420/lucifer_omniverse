@@ -4285,6 +4285,7 @@
             SETTINGS_KEY: "omniverse_user_settings_v1",
             DEBUG_LOG_KEY: "omniverse_debug_log_v1",
             DEBUG_LOG_MAX: 40,
+            LAST_SYNC_KEY: "omniverse_last_sync_at_v1",
           },
           RELIABILITY: {
             GAS_TIMEOUT_MS: 28000,
@@ -4302,6 +4303,7 @@
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
           CUSTOM_LISTS_SHEET_NAME: "Custom Lists",
+          METADATA_IDS_SHEET_NAME: "Metadata IDs",
           CUSTOM_LIST_TAGS: ["Favorites", "Rewatch", "Dropped", "On Hold"],
           FEATURES: {
             CLIENT_CACHE: true,
@@ -4314,6 +4316,9 @@
             RELEASE_TRACKER: true,
             BACKUP_EXPORT: true,
             USER_SETTINGS: true,
+            SHEET_HEALTH_SCANNER: true,
+            METADATA_IDS: true,
+            OPTIMISTIC_ROLLBACK: true,
           },
         };
 
@@ -4621,6 +4626,7 @@
               reserved_remaining: 19,
             },
             custom_lists: (boot && boot.custom_lists && typeof boot.custom_lists === "object") ? boot.custom_lists : {},
+            metadata_ids: (boot && boot.metadata_ids && typeof boot.metadata_ids === "object") ? boot.metadata_ids : {},
           });
         }
 
@@ -6290,6 +6296,12 @@
             var state = deps && deps.state;
             if (!cleanName || !cleanTag || !state || state.savingCustomTag) return Promise.resolve();
             state.savingCustomTag = cleanTag;
+            var prevCustomLists = null;
+            if (AppConfig.FEATURES.OPTIMISTIC_ROLLBACK && state.bootstrap) {
+              prevCustomLists = OptimisticUI.cloneJson(state.bootstrap.custom_lists || {});
+              OptimisticUI.applyOptimisticTagToggle(state, cleanName, rowNumber, cleanTag);
+              if (typeof deps.render === "function") deps.render();
+            }
             if (state.detail && state.detail.open && typeof deps.renderDetail === "function") deps.renderDetail();
             var self = this;
             return deps
@@ -6312,8 +6324,13 @@
                 if (typeof deps.render === "function") deps.render();
               })
               .catch(function (err) {
+                if (prevCustomLists !== null && state.bootstrap) {
+                  state.bootstrap.custom_lists = prevCustomLists;
+                  ClientCache.writeBootstrap(state.bootstrap);
+                  if (typeof deps.render === "function") deps.render();
+                }
                 if (typeof deps.pushToast === "function") {
-                  deps.pushToast("error", err && err.message ? err.message : "Failed to update custom list tag.");
+                  deps.pushToast("error", (err && err.message ? err.message : "Failed to update custom list tag.") + (prevCustomLists ? " (rolled back)" : ""));
                 }
               })
               .finally(function () {
@@ -7184,6 +7201,309 @@
           },
         };
 
+        var OptimisticUI = {
+          cloneJson: function (obj) {
+            try {
+              return JSON.parse(JSON.stringify(obj));
+            } catch (_e) {
+              return obj;
+            }
+          },
+          recomputeKpis: function (boot) {
+            if (!boot || !Array.isArray(boot.records) || !boot.kpis) return;
+            var recs = boot.records;
+            var completed = recs.filter(function (r) { return r.status === "Completed"; }).length;
+            var episodes = recs.reduce(function (s, r) { return s + (Number(r.episode_watching_now) || 0); }, 0);
+            var active = recs.filter(function (r) { return r.status === "Ongoing"; }).length;
+            var rated = recs.filter(function (r) { return r.rating !== null && r.rating !== undefined; });
+            var avgRating = rated.length ? Number((rated.reduce(function (s, r) { return s + Number(r.rating); }, 0) / rated.length).toFixed(2)) : 0;
+            boot.kpis.total_seasons = recs.length;
+            boot.kpis.completed_anime = completed;
+            boot.kpis.episodes_watched = episodes;
+            boot.kpis.hours_watched = Number(((episodes * 24) / 60).toFixed(1));
+            boot.kpis.active_series = active;
+            boot.kpis.average_rating = avgRating;
+          },
+          applyOptimisticTagToggle: function (state, name, rowNumber, tag) {
+            if (!state || !state.bootstrap) return;
+            if (!state.bootstrap.custom_lists || typeof state.bootstrap.custom_lists !== "object") {
+              state.bootstrap.custom_lists = {};
+            }
+            var key = CustomLists.normalizeKey(name);
+            if (!key) return;
+            var entry = state.bootstrap.custom_lists[key]
+              ? this.cloneJson(state.bootstrap.custom_lists[key])
+              : { key: key, name: name, row_number: rowNumber || null, tags: [] };
+            var tags = Array.isArray(entry.tags) ? entry.tags.slice() : [];
+            var idx = tags.findIndex(function (t) { return String(t).toLowerCase() === tag.toLowerCase(); });
+            if (idx >= 0) tags.splice(idx, 1);
+            else tags.push(tag);
+            if (tags.length === 0) {
+              delete state.bootstrap.custom_lists[key];
+            } else {
+              entry.tags = tags;
+              state.bootstrap.custom_lists[key] = entry;
+            }
+          },
+          applyOptimisticRecordPatch: function (state, rowNumber, patch) {
+            if (!state || !state.bootstrap || !Array.isArray(state.bootstrap.records)) return null;
+            var idx = state.bootstrap.records.findIndex(function (r) { return r.row_number === rowNumber; });
+            if (idx < 0) return null;
+            var snap = this.cloneJson(state.bootstrap.records[idx]);
+            var next = Object.assign({}, snap, patch || {});
+            var total = Number(next.episodes_in_season) || 0;
+            var cur = Number(next.episode_watching_now) || 0;
+            next.progress_percent = total > 0 ? Math.round(Math.max(0, Math.min(100, (cur / total) * 100)) * 10) / 10 : 0;
+            state.bootstrap.records[idx] = next;
+            this.recomputeKpis(state.bootstrap);
+            ClientCache.writeBootstrap(state.bootstrap);
+            return snap;
+          },
+          restoreRecordSnapshot: function (state, snap) {
+            if (!snap || !state || !state.bootstrap || !Array.isArray(state.bootstrap.records)) return;
+            var idx = state.bootstrap.records.findIndex(function (r) { return r.row_number === snap.row_number; });
+            if (idx >= 0) state.bootstrap.records[idx] = snap;
+            this.recomputeKpis(state.bootstrap);
+            ClientCache.writeBootstrap(state.bootstrap);
+          },
+        };
+
+        var MetadataIds = {
+          getIdsForName: function (name, metadataIdsMap) {
+            if (!AppConfig.FEATURES.METADATA_IDS) return null;
+            var key = CustomLists.normalizeKey(name);
+            if (!key || !metadataIdsMap || typeof metadataIdsMap !== "object") return null;
+            return metadataIdsMap[key] || null;
+          },
+          renderDetailBadgesHtml: function (name, metadataIdsMap, busy) {
+            if (!AppConfig.FEATURES.METADATA_IDS || !name) return "";
+            var entry = this.getIdsForName(name, metadataIdsMap);
+            var badges = [];
+            if (entry && entry.mal_id) {
+              badges.push(
+                '<a class="tag" href="https://myanimelist.net/anime/' +
+                entry.mal_id +
+                '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:#93c5fd;">MAL #' +
+                entry.mal_id +
+                "</a>"
+              );
+            }
+            if (entry && entry.anilist_id) {
+              badges.push(
+                '<a class="tag" href="https://anilist.co/anime/' +
+                entry.anilist_id +
+                '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:#a5f3fc;">AniList #' +
+                entry.anilist_id +
+                "</a>"
+              );
+            }
+            if (!entry || !entry.mal_id || !entry.anilist_id) {
+              badges.push(
+                '<button id="detail-sync-ids-btn" type="button" class="link-btn" style="font-size:11px;padding:0 4px;" ' +
+                (busy ? "disabled" : "") +
+                ">" +
+                (busy ? "Linking..." : "🔗 Link MAL/AniList ID") +
+                "</button>"
+              );
+            }
+            return badges.join("");
+          },
+          syncForAnime: function (deps, animeName, rowNumber) {
+            if (!AppConfig.FEATURES.METADATA_IDS || !deps || !deps.state || !animeName) return Promise.resolve(null);
+            var state = deps.state;
+            if (state.syncingMetadataIds) return Promise.resolve(null);
+            state.syncingMetadataIds = true;
+            if (state.detail && state.detail.open && typeof deps.renderDetail === "function") deps.renderDetail();
+            return deps
+              .gasCall("omniverseSyncMetadataIds", [{ name: animeName, rowNumber: rowNumber || null }], "Linking MAL/AniList ID for " + animeName + "...")
+              .then(function (res) {
+                if (!state.bootstrap) state.bootstrap = normalizeBootstrapPayload({});
+                if (res && res.byKey && typeof res.byKey === "object") {
+                  state.bootstrap.metadata_ids = res.byKey;
+                  ClientCache.writeBootstrap(state.bootstrap);
+                }
+                var first = res && res.synced && res.synced[0];
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast(
+                    first ? "success" : "info",
+                    first ? "Linked " + animeName + " (MAL #" + (first.mal_id || "—") + ", AniList #" + (first.anilist_id || "—") + ")" : "No MAL/AniList match found for " + animeName
+                  );
+                }
+                if (typeof deps.render === "function") deps.render();
+                return res;
+              })
+              .catch(function (err) {
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast("error", err && err.message ? err.message : "Metadata ID lookup failed.");
+                }
+                return null;
+              })
+              .finally(function () {
+                state.syncingMetadataIds = false;
+                if (state.detail && state.detail.open && typeof deps.renderDetail === "function") deps.renderDetail();
+              });
+          },
+          syncMissingBatch: function (deps) {
+            if (!AppConfig.FEATURES.METADATA_IDS || !deps || !deps.state) return Promise.resolve(null);
+            var state = deps.state;
+            if (state.syncingMetadataIds) return Promise.resolve(null);
+            state.syncingMetadataIds = true;
+            if (typeof deps.render === "function") deps.render();
+            return deps
+              .gasCall("omniverseSyncMetadataIds", [{ batch: true, limit: 6 }], "Syncing missing MAL/AniList IDs...")
+              .then(function (res) {
+                if (!state.bootstrap) state.bootstrap = normalizeBootstrapPayload({});
+                if (res && res.byKey && typeof res.byKey === "object") {
+                  state.bootstrap.metadata_ids = res.byKey;
+                  ClientCache.writeBootstrap(state.bootstrap);
+                }
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast("success", "Synced " + (res.synced_count || 0) + " anime into '" + (AppConfig.METADATA_IDS_SHEET_NAME || "Metadata IDs") + "'");
+                }
+                return res;
+              })
+              .catch(function (err) {
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast("error", err && err.message ? err.message : "Batch ID sync failed.");
+                }
+                return null;
+              })
+              .finally(function () {
+                state.syncingMetadataIds = false;
+                if (typeof deps.render === "function") deps.render();
+              });
+          },
+        };
+
+        var SheetHealthScanner = {
+          readLastSync: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              return ls && typeof ls.getItem === "function" ? ls.getItem(AppConfig.CACHE.LAST_SYNC_KEY) : null;
+            } catch (_e) {
+              return null;
+            }
+          },
+          recordLastSync: function (iso) {
+            var val = iso || new Date().toISOString();
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") ls.setItem(AppConfig.CACHE.LAST_SYNC_KEY, val);
+            } catch (_e) {}
+            return val;
+          },
+          renderCardHtml: function (state) {
+            if (!AppConfig.FEATURES.SHEET_HEALTH_SCANNER) return "";
+            var s = state || {};
+            var h = s.health;
+            var dh = h && h.data_health ? h.data_health : null;
+            var sum = (dh && dh.summary) || { missing_poster: 0, missing_metadata: 0, duplicate_titles: 0, broken_links: 0 };
+            var lastSync = s.lastSyncAt || this.readLastSync();
+            var lastSyncTxt = lastSync ? String(lastSync).replace("T", " ").slice(0, 19) + " UTC" : "Not synced yet";
+            var idCount = s.bootstrap && s.bootstrap.metadata_ids ? Object.keys(s.bootstrap.metadata_ids).length : 0;
+            var totalRecs = s.bootstrap && Array.isArray(s.bootstrap.records) ? s.bootstrap.records.length : 0;
+
+            var issuesHtml = dh && Array.isArray(dh.issues) && dh.issues.length
+              ? '<details class="details-box" style="margin-top:10px;"><summary>Inspect ' +
+                dh.issues.length +
+                ' Detected Issue(s)</summary><div style="margin-top:8px;display:flex;flex-direction:column;gap:6px;max-height:220px;overflow-y:auto;">' +
+                dh.issues
+                  .map(function (iss) {
+                    return (
+                      '<div style="font-size:11px;padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.75);border:1px solid var(--border);">' +
+                      "<strong>Row " +
+                      iss.row_number +
+                      " · " +
+                      esc(iss.name) +
+                      ':</strong> <span style="color:var(--muted);">' +
+                      esc(iss.message) +
+                      "</span></div>"
+                    );
+                  })
+                  .join("") +
+                "</div></details>"
+              : dh
+              ? '<p class="muted-note" style="margin:8px 0 0;color:var(--emerald);">✓ All ' + dh.total_scanned + " rows passed data quality checks.</p>"
+              : '<p class="muted-note" style="margin:8px 0 0;">Run Check to scan rows for missing posters, empty fields, duplicates &amp; broken links.</p>';
+
+            return (
+              '<section id="health-data-scanner" class="panel-card" style="margin-top:12px;" aria-label="Sheet Data Health Scanner">' +
+              '<div class="section-header" style="margin:0 0 8px;">' +
+              '<div><h3 style="margin:0;">Sheet Data Health &amp; Metadata</h3><p class="hero-sub">Last Synced: ' +
+              esc(lastSyncTxt) +
+              " · MAL/AniList IDs: " +
+              idCount +
+              "/" +
+              totalRecs +
+              "</p></div>" +
+              '<div class="btn-group">' +
+              (AppConfig.FEATURES.METADATA_IDS
+                ? '<button id="health-sync-ids-btn" type="button" class="btn-ghost" ' +
+                  (s.syncingMetadataIds ? "disabled" : "") +
+                  ">" +
+                  (s.syncingMetadataIds ? "Syncing IDs..." : "🔗 Sync IDs") +
+                  "</button>"
+                : "") +
+              '<button id="health-fix-safe-btn" type="button" class="btn-chip btn-chip-cyan" ' +
+              (s.fixingSafeIssues || (dh && dh.fixable_count === 0) ? "disabled" : "") +
+              ">" +
+              (s.fixingSafeIssues ? "Fixing..." : "✨ Fix Safe Issues" + (dh && dh.fixable_count ? " (" + dh.fixable_count + ")" : "")) +
+              "</button></div></div>" +
+              (dh
+                ? '<div class="wstats-status-pills" style="margin-top:6px;padding-top:8px;">' +
+                  '<span class="tag">Scanned: ' + dh.total_scanned + "</span>" +
+                  '<span class="tag">Missing Posters: ' + sum.missing_poster + "</span>" +
+                  '<span class="tag">Empty Metadata: ' + sum.missing_metadata + "</span>" +
+                  '<span class="tag">Duplicates: ' + sum.duplicate_titles + "</span>" +
+                  '<span class="tag">Broken Links: ' + sum.broken_links + "</span></div>"
+                : "") +
+              issuesHtml +
+              "</section>"
+            );
+          },
+          bindCard: function (doc, deps) {
+            if (!AppConfig.FEATURES.SHEET_HEALTH_SCANNER || !doc || !deps) return;
+            var fixBtn = doc.getElementById("health-fix-safe-btn");
+            if (fixBtn) {
+              fixBtn.onclick = function () {
+                var state = deps.state;
+                if (!state || state.fixingSafeIssues) return;
+                state.fixingSafeIssues = true;
+                if (typeof deps.render === "function") deps.render();
+                deps
+                  .gasCall("omniverseFixSafeSheetIssues", [{ limit: 8 }], "Backfilling empty posters & metadata via Kitsu...")
+                  .then(function (res) {
+                    if (state.health && res && res.data_health) {
+                      state.health.data_health = res.data_health;
+                    }
+                    if (typeof deps.pushToast === "function") {
+                      deps.pushToast(
+                        "success",
+                        "Fixed " + (res.fixed_count || 0) + " row(s)" + (res.remaining_fixable ? " (" + res.remaining_fixable + " remaining)" : "")
+                      );
+                    }
+                    if (typeof deps.loadBootstrap === "function") return deps.loadBootstrap(true);
+                  })
+                  .catch(function (err) {
+                    if (typeof deps.pushToast === "function") {
+                      deps.pushToast("error", err && err.message ? err.message : "Safe fix failed.");
+                    }
+                  })
+                  .finally(function () {
+                    state.fixingSafeIssues = false;
+                    if (typeof deps.render === "function") deps.render();
+                  });
+              };
+            }
+            var syncBtn = doc.getElementById("health-sync-ids-btn");
+            if (syncBtn) {
+              syncBtn.onclick = function () {
+                void MetadataIds.syncMissingBatch(deps);
+              };
+            }
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
@@ -7200,6 +7520,9 @@
           BackupExport: BackupExport,
           UserSettings: UserSettings,
           Reliability: Reliability,
+          OptimisticUI: OptimisticUI,
+          MetadataIds: MetadataIds,
+          SheetHealthScanner: SheetHealthScanner,
           SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
@@ -7269,6 +7592,9 @@
         const BackupExport = window.OmniverseModules.BackupExport;
         const UserSettings = window.OmniverseModules.UserSettings;
         const Reliability = window.OmniverseModules.Reliability;
+        const OptimisticUI = window.OmniverseModules.OptimisticUI;
+        const MetadataIds = window.OmniverseModules.MetadataIds;
+        const SheetHealthScanner = window.OmniverseModules.SheetHealthScanner;
         const {
           esc,
           normalizeTitle,
@@ -7318,6 +7644,9 @@
           updatingRows: {},
           enrichingRows: {},
           savingCustomTag: null,
+          syncingMetadataIds: false,
+          fixingSafeIssues: false,
+          lastSyncAt: SheetHealthScanner.readLastSync(),
           releases: ReleaseTracker.readCache() || { byRow: {}, byKey: {} },
           releasesChecking: false,
           syncCount: 0,
@@ -7741,6 +8070,7 @@
               throw new Error("Empty response from Google Apps Script.");
             }
             state.bootstrap = normalizeBootstrapPayload(boot);
+            state.lastSyncAt = SheetHealthScanner.recordLastSync(boot.fetched_at || new Date().toISOString());
             if (boot.proxyConfig) {
               state.proxyConfig = boot.proxyConfig;
               state.proxyConfigLoaded = true;
@@ -7855,15 +8185,21 @@
           const rec = state.bootstrap?.records.find((r) => r.row_number === rowNumber);
           if (!rec || state.updatingRows[rowNumber]) return;
           state.updatingRows[rowNumber] = true;
+          const nextEp = rec.episode_watching_now + 1;
+          const patch = { rowNumber, expectedName: rec.name, episode_delta: 1 };
+          if (rec.episodes_in_season > 0 && nextEp >= rec.episodes_in_season) {
+            patch.status = "Completed";
+          } else if (rec.status === "Plan to Watch") {
+            patch.status = "Ongoing";
+          }
+          const rollbackSnap = AppConfig.FEATURES.OPTIMISTIC_ROLLBACK
+            ? OptimisticUI.applyOptimisticRecordPatch(state, rowNumber, {
+                episode_watching_now: nextEp,
+                status: patch.status || rec.status,
+              })
+            : null;
           render();
           try {
-            const nextEp = rec.episode_watching_now + 1;
-            const patch = { rowNumber, expectedName: rec.name, episode_delta: 1 };
-            if (rec.episodes_in_season > 0 && nextEp >= rec.episodes_in_season) {
-              patch.status = "Completed";
-            } else if (rec.status === "Plan to Watch") {
-              patch.status = "Ongoing";
-            }
             const res = await gasCall(
               "omniverseUpdateAnime",
               [patch],
@@ -7878,7 +8214,10 @@
             pushToast("success", `${rec.name}: Ep ${updated?.episode_watching_now ?? nextEp}`);
             await loadBootstrap(true);
           } catch (err) {
-            pushToast("error", err instanceof Error ? err.message : "Failed to update episode.");
+            if (rollbackSnap) {
+              OptimisticUI.restoreRecordSnapshot(state, rollbackSnap);
+            }
+            pushToast("error", (err instanceof Error ? err.message : "Failed to update episode.") + (rollbackSnap ? " (rolled back)" : ""));
           } finally {
             delete state.updatingRows[rowNumber];
             render();
@@ -8854,6 +9193,7 @@
               </div>`
                 : SkeletonUI.renderHealth()
             }
+            ${SheetHealthScanner.renderCardHtml(state)}
           `;
         }
 
@@ -9456,6 +9796,7 @@
                             ${year ? `<span>${year}</span>` : ""}
                             ${platform ? `<span class="tag">${esc(platform)}</span>` : ""}
                             ${rec ? `<span class="tag">Row ${rec.row_number}</span>` : ""}
+                            ${MetadataIds.renderDetailBadgesHtml(title, state.bootstrap?.metadata_ids, state.syncingMetadataIds)}
                           </div>
                           ${
                             genres.length
@@ -9568,6 +9909,9 @@
               }
             });
             CustomLists.bindDetailEvents(modal, rec, { state, gasCall, render, pushToast, renderDetail: () => this.render() });
+            modal.querySelector("#detail-sync-ids-btn")?.addEventListener("click", () => {
+              void MetadataIds.syncForAnime({ state, gasCall, render, pushToast, renderDetail: () => this.render() }, state.detail.title, rec?.row_number || null);
+            });
 
             EpisodeListView.bind(modal, {
               onAudioChange: (lang) => {
@@ -9931,6 +10275,7 @@
             navigateTo({ domain: "anime", tab: "settings", watchlistFilter: state.watchlistFilter })
           );
           BackupExport.bindPanel(document, { state, gasCall, loadBootstrap, pushToast });
+          SheetHealthScanner.bindCard(document, { state, gasCall, render, loadBootstrap, pushToast });
           UserSettings.bindPage(document, { state, render, loadBootstrap, pushToast, detailEpisodeCache, navigateTo, openProxyModal });
           document.getElementById("back-to-anime-btn")?.addEventListener("click", () =>
             navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" })
