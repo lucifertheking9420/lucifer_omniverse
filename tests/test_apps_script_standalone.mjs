@@ -4184,6 +4184,206 @@ test('STEP 4 Feature 6: Release Tracker checks live airing shows via Anikoto/Kit
   assert.equal(ReleaseTracker.renderDetailBannerHtml(records[0], state.releases), '');
 });
 
+test('STEP 4 Feature 7: BackupExport exports/parses JSON & CSV, omniverseImportLibrary restores safely without touching B/F/G formulas, and honors BACKUP_EXPORT flag', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_7 = { AppConfig, BackupExport, renderHealth, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, BackupExport, renderHealth, state } = sandbox.__step4_7;
+  assert.equal(AppConfig.FEATURES.BACKUP_EXPORT, true);
+
+  const sampleBoot = {
+    records: [
+      {
+        row_number: 9,
+        name: 'Solo Leveling',
+        status: 'Completed',
+        episode_watching_now: 12,
+        episodes_in_season: 12,
+        genre: 'Action, Fantasy',
+        platform: 'Anikoto',
+        rating: 8.8,
+        notes: 'He said "Arise",\nSeason 1',
+        franchise: 'Solo Leveling',
+        catalogue_poster_url: 'https://img.example/sl.jpg',
+        catalogue_synopsis: 'Weakest hunter becomes strongest.',
+        catalogue_release_year: 2024,
+        catalogue_source_url: 'https://anikoto.cz/watch/solo-leveling',
+      },
+      {
+        row_number: 10,
+        name: 'Frieren',
+        status: 'Ongoing',
+        episode_watching_now: 14,
+        episodes_in_season: 28,
+        genre: 'Adventure, Fantasy',
+        platform: 'Crunchyroll',
+        rating: 9.4,
+        notes: '',
+        franchise: '',
+        catalogue_poster_url: null,
+        catalogue_synopsis: '',
+        catalogue_release_year: 2023,
+        catalogue_source_url: null,
+      },
+    ],
+    custom_lists: {
+      'solo leveling': { key: 'solo leveling', name: 'Solo Leveling', row_number: 9, tags: ['Favorites', 'Rewatch'] },
+    },
+  };
+
+  // JSON export & parse round-trip
+  const jsonText = BackupExport.buildJsonBackup(sampleBoot);
+  const parsedJson = BackupExport.parseImportText(jsonText);
+  assert.equal(parsedJson.format, 'json');
+  assert.equal(parsedJson.records.length, 2);
+  assert.equal(parsedJson.records[0].notes, 'He said "Arise",\nSeason 1');
+  assert.deepEqual(Array.from(parsedJson.custom_lists['solo leveling'].tags), ['Favorites', 'Rewatch']);
+
+  // CSV export & RFC-4180 parse round-trip (handles commas, quotes, and newlines)
+  const csvText = BackupExport.buildCsvBackup(sampleBoot.records);
+  const parsedCsv = BackupExport.parseImportText(csvText);
+  assert.equal(parsedCsv.format, 'csv');
+  assert.equal(parsedCsv.records.length, 2);
+  assert.equal(parsedCsv.records[0].name, 'Solo Leveling');
+  assert.equal(parsedCsv.records[0].notes, 'He said "Arise",\nSeason 1');
+  assert.equal(parsedCsv.records[1].episode_watching_now, 14);
+
+  // Health tab panel & flag toggle
+  state.bootstrap = sampleBoot;
+  const hHtml = renderHealth();
+  assert.ok(hHtml.includes('id="health-backup-panel"'));
+  assert.ok(hHtml.includes('id="backup-export-json-btn"'));
+  assert.ok(hHtml.includes('id="backup-export-csv-btn"'));
+  assert.ok(hHtml.includes('id="backup-import-file"'));
+
+  AppConfig.FEATURES.BACKUP_EXPORT = false;
+  assert.equal(renderHealth().includes('id="health-backup-panel"'), false);
+
+  // Backend Code.gs omniverseImportLibrary test (never touches protected cols B=2, F=6, G=7)
+  const { sandbox: gs } = createAppsScriptSandbox({ fetchHandler: () => ({ status: 200, json: {} }) });
+  const animeGrid = Array.from({ length: 78 }, () => Array(16).fill(''));
+  animeGrid[7] = ['Name', 'Cover', 'Status', 'Ep Now', 'Ep Total', 'Progress', 'Spark', 'Genre', 'Platform', 'Rating', 'Notes', 'Franchise', 'Poster', 'Synopsis', 'Year', 'Source'];
+  animeGrid[8] = ['Solo Leveling', '=B9_FORMULA', 'Ongoing', '6', '12', '=IFERROR(D9/E9,0)', '=SPARKLINE(D9)', 'Action', 'Anikoto', '8.5', '', '', '', '', '', ''];
+
+  const protectedWrites = [];
+  const sheets = new Map();
+  const makeSheet = (name, grid) => ({
+    getName: () => name,
+    getLastRow: () => grid.length,
+    setFrozenRows: () => {},
+    getDataRange: () => ({ getValues: () => grid.map((r) => r.slice()) }),
+    getRange: (row, col, numRows = 1, numCols = 1) => {
+      if (typeof row === 'string') {
+        const m = row.match(/^([A-Z]+)(\d+)$/i);
+        if (m) {
+          const colNum = m[1].toUpperCase().charCodeAt(0) - 64;
+          const rowNum = Number(m[2]);
+          return {
+            getFormula: () => String((grid[rowNum - 1] && grid[rowNum - 1][colNum - 1]) || ''),
+            getDisplayValue: () => String((grid[rowNum - 1] && grid[rowNum - 1][colNum - 1]) || ''),
+          };
+        }
+        return { getFormula: () => '', getDisplayValue: () => '' };
+      }
+      return {
+        getFormula: () => String((grid[row - 1] && grid[row - 1][col - 1]) || ''),
+        getValues: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => (grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) ?? '')),
+        getDisplayValues: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => String((grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) ?? ''))),
+        setFormula: (f) => {
+          while (grid.length < row) grid.push(Array(16).fill(''));
+          grid[row - 1][col - 1] = f;
+        },
+        setValue: (v) => {
+          while (grid.length < row) grid.push(Array(16).fill(''));
+          if (name === 'Anime Watchlist' && (col === 2 || col === 6 || col === 7)) {
+            protectedWrites.push({ row, col });
+          }
+          grid[row - 1][col - 1] = v;
+        },
+        setValues: (vals) => {
+          vals.forEach((rv, rIdx) => {
+            const tr = row - 1 + rIdx;
+            while (grid.length <= tr) grid.push(Array(16).fill(''));
+            rv.forEach((v, cIdx) => {
+              const targetCol = col + cIdx;
+              if (name === 'Anime Watchlist' && (targetCol === 2 || targetCol === 6 || targetCol === 7)) {
+                protectedWrites.push({ row: tr + 1, col: targetCol });
+              }
+              grid[tr][targetCol - 1] = v;
+            });
+          });
+        },
+        setFontWeight: () => {},
+      };
+    },
+  });
+
+  sheets.set('Anime Watchlist', makeSheet('Anime Watchlist', animeGrid));
+  gs.SpreadsheetApp.getActiveSpreadsheet = () => ({
+    getSheetByName: (n) => (sheets.has(n) ? sheets.get(n) : null),
+    insertSheet: (n) => {
+      const s = makeSheet(n, []);
+      sheets.set(n, s);
+      return s;
+    },
+  });
+
+  // Merge import: updates Solo Leveling (row 9) & adds Frieren (row 59 reserved first) + restores Custom Lists
+  const importRes = gs.omniverseImportLibrary({
+    records: parsedJson.records,
+    custom_lists: parsedJson.custom_lists,
+    mode: 'merge',
+  });
+  assert.equal(importRes.ok, true);
+  assert.equal(importRes.updated, 1);
+  assert.equal(importRes.added, 1);
+  assert.equal(importRes.skipped, 0);
+  assert.equal(importRes.custom_lists_restored, 1);
+  assert.equal(protectedWrites.length, 0);
+  assert.equal(animeGrid[8][1], '=B9_FORMULA');
+  assert.equal(animeGrid[8][2], 'Completed');
+  assert.equal(animeGrid[8][3], 12);
+  assert.equal(animeGrid[58][0], 'Frieren');
+  assert.equal(animeGrid[58][5], '=IFERROR(D59/E59,0)');
+  assert.equal(sheets.has('Custom Lists'), true);
+
+  // Skip-existing mode skips both existing shows
+  const skipRes = gs.omniverseImportLibrary({ records: parsedCsv.records, mode: 'skip_existing' });
+  assert.equal(skipRes.ok, true);
+  assert.equal(skipRes.added, 0);
+  assert.equal(skipRes.updated, 0);
+  assert.equal(skipRes.skipped, 2);
+});
+
+
 
 
 

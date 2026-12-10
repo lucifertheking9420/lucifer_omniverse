@@ -4244,6 +4244,7 @@
             WATCH_STATS: true,
             CUSTOM_LISTS: true,
             RELEASE_TRACKER: true,
+            BACKUP_EXPORT: true,
           },
         };
 
@@ -6230,6 +6231,297 @@
           },
         };
 
+        var BackupExport = {
+          CSV_HEADERS: [
+            "name",
+            "status",
+            "episode_watching_now",
+            "episodes_in_season",
+            "genre",
+            "platform",
+            "rating",
+            "notes",
+            "franchise",
+            "catalogue_poster_url",
+            "catalogue_synopsis",
+            "catalogue_release_year",
+            "catalogue_source_url",
+          ],
+          buildJsonBackup: function (boot) {
+            var b = boot || {};
+            var recs = Array.isArray(b.records) ? b.records : [];
+            var cleanRecords = recs.map(function (r) {
+              return {
+                name: r.name || "",
+                status: r.status || "Plan to Watch",
+                episode_watching_now: Number(r.episode_watching_now) || 0,
+                episodes_in_season: Number(r.episodes_in_season) || 0,
+                genre: r.genre || "",
+                platform: r.platform || "",
+                rating: r.rating !== null && r.rating !== undefined ? Number(r.rating) : null,
+                notes: r.notes || "",
+                franchise: r.franchise || "",
+                catalogue_poster_url: r.catalogue_poster_url || null,
+                catalogue_synopsis: r.catalogue_synopsis || "",
+                catalogue_release_year: r.catalogue_release_year !== null && r.catalogue_release_year !== undefined ? Number(r.catalogue_release_year) : null,
+                catalogue_source_url: r.catalogue_source_url || null,
+              };
+            });
+            return JSON.stringify(
+              {
+                version: 1,
+                app: "lucifer_omniverse",
+                sheet: AppConfig.SHEET_NAME,
+                exported_at: new Date().toISOString(),
+                total_records: cleanRecords.length,
+                records: cleanRecords,
+                custom_lists: b.custom_lists || {},
+              },
+              null,
+              2
+            );
+          },
+          _csvCell: function (val) {
+            var str = val === null || val === undefined ? "" : String(val);
+            if (/[",\r\n]/.test(str)) {
+              return '"' + str.replace(/"/g, '""') + '"';
+            }
+            return str;
+          },
+          buildCsvBackup: function (records) {
+            var recs = Array.isArray(records) ? records : [];
+            var self = this;
+            var lines = [this.CSV_HEADERS.join(",")];
+            recs.forEach(function (r) {
+              var row = self.CSV_HEADERS.map(function (col) {
+                return self._csvCell(r ? r[col] : "");
+              });
+              lines.push(row.join(","));
+            });
+            return lines.join("\r\n");
+          },
+          _parseCsvRows: function (text) {
+            var rows = [];
+            var row = [];
+            var field = "";
+            var inQuotes = false;
+            var s = String(text || "").replace(/^\uFEFF/, "");
+            for (var i = 0; i < s.length; i += 1) {
+              var ch = s[i];
+              if (inQuotes) {
+                if (ch === '"') {
+                  if (s[i + 1] === '"') {
+                    field += '"';
+                    i += 1;
+                  } else {
+                    inQuotes = false;
+                  }
+                } else {
+                  field += ch;
+                }
+              } else if (ch === '"') {
+                inQuotes = true;
+              } else if (ch === ",") {
+                row.push(field);
+                field = "";
+              } else if (ch === "\r" || ch === "\n") {
+                if (ch === "\r" && s[i + 1] === "\n") i += 1;
+                row.push(field);
+                if (row.some(function (c) { return c !== ""; })) rows.push(row);
+                row = [];
+                field = "";
+              } else {
+                field += ch;
+              }
+            }
+            row.push(field);
+            if (row.some(function (c) { return c !== ""; })) rows.push(row);
+            return rows;
+          },
+          parseImportText: function (rawText) {
+            var txt = String(rawText || "").trim();
+            if (!txt) throw new Error("Selected backup file is empty.");
+            if (txt.charAt(0) === "{" || txt.charAt(0) === "[") {
+              var parsed = JSON.parse(txt);
+              var list = Array.isArray(parsed) ? parsed : parsed && Array.isArray(parsed.records) ? parsed.records : null;
+              if (!list) throw new Error("JSON backup must contain a 'records' array.");
+              var clean = list
+                .filter(function (r) { return r && String(r.name || r.title || "").trim(); })
+                .map(function (r) {
+                  return {
+                    name: String(r.name || r.title || "").trim(),
+                    status: r.status || "Plan to Watch",
+                    episode_watching_now: Number(r.episode_watching_now !== undefined ? r.episode_watching_now : r.currentEpisode) || 0,
+                    episodes_in_season: Number(r.episodes_in_season !== undefined ? r.episodes_in_season : r.totalEpisodes) || 0,
+                    genre: String(r.genre || "").trim(),
+                    platform: String(r.platform || "").trim(),
+                    rating: r.rating !== null && r.rating !== undefined && r.rating !== "" ? Number(r.rating) : null,
+                    notes: String(r.notes || "").trim(),
+                    franchise: String(r.franchise || "").trim(),
+                    catalogue_poster_url: r.catalogue_poster_url || r.poster_url || null,
+                    catalogue_synopsis: String(r.catalogue_synopsis || r.synopsis || "").trim(),
+                    catalogue_release_year:
+                      r.catalogue_release_year !== null && r.catalogue_release_year !== undefined && r.catalogue_release_year !== ""
+                        ? Number(r.catalogue_release_year)
+                        : null,
+                    catalogue_source_url: r.catalogue_source_url || r.source_url || null,
+                  };
+                });
+              return {
+                format: "json",
+                records: clean,
+                custom_lists: !Array.isArray(parsed) && parsed && parsed.custom_lists && typeof parsed.custom_lists === "object" ? parsed.custom_lists : null,
+              };
+            }
+
+            var csvRows = this._parseCsvRows(txt);
+            if (csvRows.length < 2) throw new Error("CSV backup must include a header row and at least one anime row.");
+            var headers = csvRows[0].map(function (h) { return String(h || "").trim().toLowerCase(); });
+            var nameIdx = headers.indexOf("name");
+            if (nameIdx === -1) nameIdx = headers.indexOf("title");
+            if (nameIdx === -1) throw new Error("CSV header must include a 'name' column.");
+            var records = [];
+            for (var r = 1; r < csvRows.length; r += 1) {
+              var cols = csvRows[r];
+              var obj = {};
+              headers.forEach(function (h, ci) {
+                obj[h] = cols[ci] !== undefined ? cols[ci] : "";
+              });
+              var nm = String(obj.name || obj.title || "").trim();
+              if (!nm) continue;
+              records.push({
+                name: nm,
+                status: obj.status || "Plan to Watch",
+                episode_watching_now: Number(obj.episode_watching_now || 0) || 0,
+                episodes_in_season: Number(obj.episodes_in_season || 0) || 0,
+                genre: String(obj.genre || "").trim(),
+                platform: String(obj.platform || "").trim(),
+                rating: obj.rating !== "" && obj.rating !== undefined ? Number(obj.rating) : null,
+                notes: String(obj.notes || "").trim(),
+                franchise: String(obj.franchise || "").trim(),
+                catalogue_poster_url: obj.catalogue_poster_url ? String(obj.catalogue_poster_url).trim() : null,
+                catalogue_synopsis: String(obj.catalogue_synopsis || "").trim(),
+                catalogue_release_year: obj.catalogue_release_year ? Number(obj.catalogue_release_year) : null,
+                catalogue_source_url: obj.catalogue_source_url ? String(obj.catalogue_source_url).trim() : null,
+              });
+            }
+            if (!records.length) throw new Error("No valid anime rows found in CSV file.");
+            return { format: "csv", records: records, custom_lists: null };
+          },
+          triggerDownload: function (filename, content, mimeType) {
+            if (typeof document === "undefined" || typeof Blob === "undefined" || !win.URL || typeof win.URL.createObjectURL !== "function") {
+              return false;
+            }
+            var blob = new Blob([content], { type: mimeType || "text/plain;charset=utf-8" });
+            var url = win.URL.createObjectURL(blob);
+            var a = document.createElement("a");
+            a.href = url;
+            a.download = filename;
+            a.style.display = "none";
+            document.body.appendChild(a);
+            a.click();
+            document.body.removeChild(a);
+            setTimeout(function () {
+              try { win.URL.revokeObjectURL(url); } catch (_e) {}
+            }, 1000);
+            return true;
+          },
+          renderPanelHtml: function (boot) {
+            if (!AppConfig.FEATURES.BACKUP_EXPORT) return "";
+            var count = Array.isArray(boot && boot.records) ? boot.records.length : 0;
+            return (
+              '<section id="health-backup-panel" class="panel-card" style="margin-bottom:14px;" aria-label="Backup and Export">' +
+              '<div class="section-header" style="margin:0 0 10px;">' +
+              '<div><h3 style="margin:0;">Backup &amp; Export</h3><p class="hero-sub">Export ' +
+              count +
+              ' shows (JSON / CSV) or restore into Google Sheet safely</p></div>' +
+              '<div class="btn-group">' +
+              '<button id="backup-export-json-btn" type="button" class="btn-chip btn-chip-cyan">⬇ Export JSON</button>' +
+              '<button id="backup-export-csv-btn" type="button" class="btn-ghost">⬇ Export CSV</button>' +
+              "</div></div>" +
+              '<div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">' +
+              '<select id="backup-import-mode" class="smart-filter-select" aria-label="Import mode">' +
+              '<option value="merge">Import Mode: Merge / Update Existing</option>' +
+              '<option value="skip_existing">Import Mode: Add New Only (Skip Existing)</option>' +
+              "</select>" +
+              '<label for="backup-import-file" class="btn-ghost" style="display:inline-flex;align-items:center;cursor:pointer;">⬆ Import JSON / CSV</label>' +
+              '<input id="backup-import-file" type="file" accept=".json,.csv,application/json,text/csv" class="hidden" />' +
+              "</div>" +
+              '<div id="backup-import-status" class="muted-note" style="margin:8px 0 0;">Protected Col B/F/G formulas remain untouched on import.</div>' +
+              "</section>"
+            );
+          },
+          bindPanel: function (doc, deps) {
+            if (!AppConfig.FEATURES.BACKUP_EXPORT || !doc || !deps) return;
+            var self = this;
+            var jsonBtn = doc.getElementById("backup-export-json-btn");
+            var csvBtn = doc.getElementById("backup-export-csv-btn");
+            var fileInput = doc.getElementById("backup-import-file");
+            var modeSel = doc.getElementById("backup-import-mode");
+            var statusEl = doc.getElementById("backup-import-status");
+            var stamp = new Date().toISOString().slice(0, 10);
+
+            if (jsonBtn) {
+              jsonBtn.onclick = function () {
+                var boot = deps.state && deps.state.bootstrap;
+                if (!boot || !Array.isArray(boot.records)) return;
+                self.triggerDownload("omniverse-backup-" + stamp + ".json", self.buildJsonBackup(boot), "application/json;charset=utf-8");
+                if (typeof deps.pushToast === "function") deps.pushToast("success", "Exported " + boot.records.length + " anime to JSON");
+              };
+            }
+            if (csvBtn) {
+              csvBtn.onclick = function () {
+                var boot = deps.state && deps.state.bootstrap;
+                if (!boot || !Array.isArray(boot.records)) return;
+                self.triggerDownload("omniverse-backup-" + stamp + ".csv", self.buildCsvBackup(boot.records), "text/csv;charset=utf-8");
+                if (typeof deps.pushToast === "function") deps.pushToast("success", "Exported " + boot.records.length + " anime to CSV");
+              };
+            }
+            if (fileInput) {
+              fileInput.onchange = function (ev) {
+                var file = ev && ev.target && ev.target.files && ev.target.files[0];
+                if (!file) return;
+                var reader = new FileReader();
+                reader.onload = function () {
+                  var parsed;
+                  try {
+                    parsed = self.parseImportText(reader.result);
+                  } catch (parseErr) {
+                    var pMsg = parseErr && parseErr.message ? parseErr.message : "Invalid backup file.";
+                    if (statusEl) statusEl.textContent = "Import error: " + pMsg;
+                    if (typeof deps.pushToast === "function") deps.pushToast("error", pMsg);
+                    fileInput.value = "";
+                    return;
+                  }
+                  var mode = (modeSel && modeSel.value) || "merge";
+                  if (statusEl) statusEl.textContent = "Importing " + parsed.records.length + " anime (" + parsed.format.toUpperCase() + ")...";
+                  deps
+                    .gasCall(
+                      "omniverseImportLibrary",
+                      [{ records: parsed.records, custom_lists: parsed.custom_lists, mode: mode }],
+                      "Importing " + parsed.records.length + " anime to Sheet..."
+                    )
+                    .then(function (res) {
+                      var summary = "Imported: " + (res.added || 0) + " added, " + (res.updated || 0) + " updated, " + (res.skipped || 0) + " skipped";
+                      if (statusEl) statusEl.textContent = summary + (res.errors && res.errors.length ? " (" + res.errors.length + " warning(s))" : "");
+                      if (typeof deps.pushToast === "function") deps.pushToast("success", summary);
+                      if (typeof deps.loadBootstrap === "function") return deps.loadBootstrap(true);
+                    })
+                    .catch(function (err) {
+                      var msg = err && err.message ? err.message : "Import failed.";
+                      if (statusEl) statusEl.textContent = "Import failed: " + msg;
+                      if (typeof deps.pushToast === "function") deps.pushToast("error", msg);
+                    })
+                    .finally(function () {
+                      fileInput.value = "";
+                    });
+                };
+                reader.readAsText(file);
+              };
+            }
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
@@ -6242,6 +6534,7 @@
           WatchStats: WatchStats,
           CustomLists: CustomLists,
           ReleaseTracker: ReleaseTracker,
+          BackupExport: BackupExport,
           SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
@@ -6306,6 +6599,7 @@
         const WatchStats = window.OmniverseModules.WatchStats;
         const CustomLists = window.OmniverseModules.CustomLists;
         const ReleaseTracker = window.OmniverseModules.ReleaseTracker;
+        const BackupExport = window.OmniverseModules.BackupExport;
         const {
           esc,
           normalizeTitle,
@@ -8101,6 +8395,7 @@
               : "";
           return `
             ${statsHtml}
+            ${BackupExport.renderPanelHtml(state.bootstrap)}
             <div class="panel-card">
               <div class="section-header" style="margin:0;">
                 <div>
@@ -9202,6 +9497,7 @@
             navigateTo({ domain: state.domain, tab: "health", watchlistFilter: state.watchlistFilter })
           );
           document.getElementById("run-health-btn")?.addEventListener("click", () => void loadHealth());
+          BackupExport.bindPanel(document, { state, gasCall, loadBootstrap, pushToast });
           document.getElementById("back-to-anime-btn")?.addEventListener("click", () =>
             navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" })
           );

@@ -1874,6 +1874,10 @@ function dispatchAction_(action, payload) {
       });
     case 'checkReleases':
       return handleCheckReleases_(payload && payload.items ? payload.items : payload);
+    case 'importLibrary':
+      return withScriptLock_(function () {
+        return handleImportLibrary_(payload);
+      });
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
@@ -3324,6 +3328,152 @@ function omniverseCheckReleases(items) {
     return handleCheckReleases_(items);
   } catch (err) {
     return { ok: false, success: false, items: [], byRow: {}, byKey: {}, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+/* ============================================================================
+ * STEP 4 Feature 7: Backup / Import Library (JSON & CSV restore)
+ * ============================================================================ */
+
+function handleImportLibrary_(payload) {
+  var p = payload || {};
+  var rawRecords = Array.isArray(p.records) ? p.records : [];
+  if (!rawRecords.length && !(p.custom_lists && typeof p.custom_lists === 'object')) {
+    throw makeError_('Backup payload contains no anime records to import.', 'validation_rule_error', 422);
+  }
+
+  var mode = String(p.mode || 'merge').toLowerCase() === 'skip_existing' ? 'skip_existing' : 'merge';
+  var ctx = getAnimeSheet_();
+  var sheet = ctx.sheet;
+  var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
+  var colAVals = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 1).getDisplayValues();
+
+  var existingByKey = {};
+  var emptyReserved = [];
+  var emptyPrimary = [];
+  for (var i = 0; i < numRows; i++) {
+    var rowNum = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
+    var existingName = String(colAVals[i][0] || '').trim();
+    if (existingName) {
+      existingByKey[existingName.toLowerCase()] = rowNum;
+    } else if (rowNum >= OMNIVERSE_CONFIG.RESERVED_START_ROW) {
+      emptyReserved.push(rowNum);
+    } else {
+      emptyPrimary.push(rowNum);
+    }
+  }
+  var freeSlots = emptyReserved.concat(emptyPrimary);
+  ensureBlankMetadataHeaders_(sheet);
+
+  var added = 0;
+  var updated = 0;
+  var skipped = 0;
+  var errors = [];
+  var maxImport = Math.min(rawRecords.length, numRows);
+
+  for (var idx = 0; idx < maxImport; idx++) {
+    var item = rawRecords[idx];
+    if (!item || typeof item !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    var name = String(item.name || item.title || '').trim();
+    if (!name) {
+      skipped += 1;
+      continue;
+    }
+    try {
+      var status = normalizeStatus_(item.status || 'Plan to Watch');
+      var epNow = parseNonNegInt_(
+        item.episode_watching_now !== undefined ? item.episode_watching_now : item.currentEpisode,
+        0
+      );
+      var epTotal = parseNonNegInt_(
+        item.episodes_in_season !== undefined ? item.episodes_in_season : item.totalEpisodes,
+        0
+      );
+      validateBusinessRules_(status, epNow, epTotal);
+      var ratingVal = parseOptionalRating_(item.rating);
+      var yearVal = parseOptionalYear_(item.catalogue_release_year !== undefined ? item.catalogue_release_year : item.release_year);
+      var metaBlock = [
+        String(item.genre || '').trim(),
+        String(item.platform || '').trim(),
+        ratingVal,
+        String(item.notes || '').trim(),
+        String(item.franchise || '').trim(),
+        sanitizeHttps_(item.catalogue_poster_url || item.poster_url),
+        String(item.catalogue_synopsis || item.synopsis || '').trim(),
+        yearVal,
+        sanitizeHttps_(item.catalogue_source_url || item.source_url),
+      ];
+
+      var lk = name.toLowerCase();
+      if (existingByKey[lk]) {
+        if (mode === 'skip_existing') {
+          skipped += 1;
+          continue;
+        }
+        var existRow = existingByKey[lk];
+        SheetService.writeBlockSafe(sheet, existRow, 3, [status, epNow, epTotal]);
+        SheetService.writeBlockSafe(sheet, existRow, 8, metaBlock);
+        updated += 1;
+      } else {
+        if (!freeSlots.length) {
+          errors.push("Skipped '" + name + "': Sheet capacity (" + numRows + ' slots) is full.');
+          continue;
+        }
+        var targetRow = freeSlots.shift();
+        ensureFGFormulas_(sheet, targetRow);
+        writeCellSafe_(sheet, targetRow, 1, name);
+        SheetService.writeBlockSafe(sheet, targetRow, 3, [status, epNow, epTotal]);
+        SheetService.writeBlockSafe(sheet, targetRow, 8, metaBlock);
+        existingByKey[lk] = targetRow;
+        added += 1;
+      }
+    } catch (rowErr) {
+      errors.push(name + ': ' + (rowErr && rowErr.message ? rowErr.message : String(rowErr)));
+    }
+  }
+
+  var customRestored = 0;
+  if (p.custom_lists && typeof p.custom_lists === 'object' && !Array.isArray(p.custom_lists)) {
+    Object.keys(p.custom_lists).forEach(function (k) {
+      var entry = p.custom_lists[k];
+      if (!entry || !entry.name || !Array.isArray(entry.tags) || !entry.tags.length) return;
+      try {
+        handleSetCustomTags_({
+          name: entry.name,
+          rowNumber: existingByKey[String(entry.name).trim().toLowerCase()] || entry.row_number || null,
+          tags: entry.tags,
+        });
+        customRestored += 1;
+      } catch (_tagErr) {}
+    });
+  }
+
+  if (typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.flush === 'function') {
+    SpreadsheetApp.flush();
+  }
+  SheetCacheService.invalidateBootstrap();
+
+  return {
+    ok: true,
+    added: added,
+    updated: updated,
+    skipped: skipped,
+    custom_lists_restored: customRestored,
+    errors: errors,
+    total_processed: added + updated + skipped,
+  };
+}
+
+function omniverseImportLibrary(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleImportLibrary_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
   }
 }
 
