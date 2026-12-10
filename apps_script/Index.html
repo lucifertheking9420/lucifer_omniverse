@@ -1401,6 +1401,121 @@
         flex-wrap: wrap;
       }
 
+      /* Phase 3: AMOLED Pure Black Mode */
+      html[data-amoled="true"] {
+        --bg: #000000;
+        --surface: #05070c;
+        --surface-2: #080b12;
+        --border: #141a26;
+      }
+
+      html[data-amoled="true"] body,
+      html[data-amoled="true"] .topbar,
+      html[data-amoled="true"] .bottom-nav,
+      html[data-amoled="true"] .panel-card,
+      html[data-amoled="true"] .spotlight-card,
+      html[data-amoled="true"] .modal-card,
+      html[data-amoled="true"] .detail-sheet,
+      html[data-amoled="true"] .search-overlay {
+        background-color: #000000;
+      }
+
+      /* Phase 3: Hero Spotlight Carousel Controls */
+      .spotlight-controls {
+        position: relative;
+        z-index: 2;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 0 14px 12px;
+      }
+
+      @media (min-width: 640px) {
+        .spotlight-controls {
+          padding: 0 20px 14px;
+        }
+      }
+
+      .spotlight-dots {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .spotlight-dot {
+        width: 8px;
+        height: 8px;
+        padding: 0;
+        border: none;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.4);
+        cursor: pointer;
+        transition: width 0.2s ease, background-color 0.2s ease;
+      }
+
+      .spotlight-dot.active {
+        width: 22px;
+        background: var(--cyan);
+      }
+
+      .spotlight-nav-group {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+      }
+
+      .spotlight-nav-btn {
+        width: 30px;
+        height: 30px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: rgba(15, 23, 42, 0.72);
+        color: var(--text);
+        font-size: 14px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+
+      .spotlight-nav-btn:hover {
+        border-color: var(--cyan);
+        color: var(--cyan);
+      }
+
+      /* Phase 3: Offline Banner & Onboarding Hint Card */
+      .offline-banner {
+        position: sticky;
+        top: 0;
+        z-index: 9350;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 7px 14px;
+        background: rgba(127, 29, 29, 0.94);
+        border-bottom: 1px solid rgba(251, 113, 133, 0.45);
+        color: #ffe4e6;
+        font-size: 12px;
+        font-weight: 600;
+        text-align: center;
+      }
+
+      .onboarding-banner {
+        margin-bottom: 14px;
+        padding: 14px 16px;
+        border-radius: 16px;
+        border: 1px solid rgba(34, 211, 238, 0.35);
+        background: linear-gradient(135deg, rgba(8, 51, 68, 0.45), rgba(15, 23, 42, 0.85));
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+
       .detail-custom-tag-input {
         flex: 1 1 auto;
         min-width: 0;
@@ -4003,6 +4118,9 @@
         <span class="sync-spinner"></span>
         <span id="sync-banner-text">Syncing with Google Sheet...</span>
       </div>
+      <div id="offline-status-banner" class="offline-banner hidden" role="status" aria-live="polite">
+        <span>📡 You're offline — showing cached library. Live streaming &amp; Sheet edits require internet.</span>
+      </div>
 
       <div id="swipe-back-indicator" class="swipe-back-indicator hidden" aria-hidden="true">
         <span class="swipe-back-arrow">←</span>
@@ -4268,6 +4386,7 @@
             IFRAME_LOAD_TIMEOUT_MS: 8000,
             AUTO_NEXT_COUNTDOWN_SEC: 5,
             TOAST_UNDO_DURATION_MS: 6500,
+            HERO_ROTATE_MS: 7000,
           },
           CACHE: {
             BOOTSTRAP_KEY: "omniverse_bootstrap_cache_v1",
@@ -4286,6 +4405,7 @@
             DEBUG_LOG_KEY: "omniverse_debug_log_v1",
             DEBUG_LOG_MAX: 40,
             LAST_SYNC_KEY: "omniverse_last_sync_at_v1",
+            ONBOARDING_KEY: "omniverse_onboarding_dismissed_v1",
           },
           RELIABILITY: {
             GAS_TIMEOUT_MS: 28000,
@@ -4299,6 +4419,7 @@
               "watchResolveEpisode",
               "omniverseGetCustomLists",
               "omniverseCheckReleases",
+              "omniverseGetDriveBackupStatus",
             ],
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
@@ -4315,10 +4436,15 @@
             CUSTOM_LISTS: true,
             RELEASE_TRACKER: true,
             BACKUP_EXPORT: true,
+            DRIVE_BACKUP: true,
             USER_SETTINGS: true,
             SHEET_HEALTH_SCANNER: true,
             METADATA_IDS: true,
             OPTIMISTIC_ROLLBACK: true,
+            HERO_CAROUSEL: true,
+            BECAUSE_YOU_WATCHED: true,
+            OFFLINE_BANNER: true,
+            ONBOARDING_HINTS: true,
           },
         };
 
@@ -4597,6 +4723,27 @@
               rowsHtml +
               "</div></div></details>"
             );
+          },
+          updateOfflineBanner: function (doc, winObj) {
+            var d = doc || (typeof document !== "undefined" ? document : null);
+            if (!d) return false;
+            var el = d.getElementById("offline-status-banner");
+            if (!el) return false;
+            var w = winObj || win;
+            var nav = w && w.navigator ? w.navigator : typeof navigator !== "undefined" ? navigator : null;
+            var isOffline = Boolean(AppConfig.FEATURES.OFFLINE_BANNER && nav && nav.onLine === false);
+            el.classList.toggle("hidden", !isOffline);
+            return isOffline;
+          },
+          bindOfflineListener: function (doc, winObj) {
+            var self = this;
+            var w = winObj || win;
+            self.updateOfflineBanner(doc, w);
+            if (w && typeof w.addEventListener === "function" && !w.__omniverseOfflineBound) {
+              w.__omniverseOfflineBound = true;
+              w.addEventListener("online", function () { self.updateOfflineBanner(doc, w); });
+              w.addEventListener("offline", function () { self.updateOfflineBanner(doc, w); });
+            }
           },
         };
 
@@ -4919,7 +5066,40 @@
             .filter(function (item) { return item.records.length >= 2; })
             .sort(function (a, b) { return b.records.length - a.records.length; })
             .slice(0, 3);
-          return { recentlyAdded: recentlyAdded, topRated: topRated, genreRows: genreRows };
+
+          var becauseYouWatched = null;
+          if (AppConfig.FEATURES.BECAUSE_YOU_WATCHED && recs.length >= 3) {
+            var anchorPool = recs.filter(function (r) {
+              return String(r.genre || "").trim().length > 0 && (r.status === "Completed" || (Number(r.episode_watching_now) || 0) > 0);
+            }).sort(function (a, b) {
+              return (Number(b.rating) || 0) - (Number(a.rating) || 0) || (Number(b.episode_watching_now) || 0) - (Number(a.episode_watching_now) || 0);
+            });
+            var anchor = anchorPool[0] || null;
+            if (anchor) {
+              var anchorGenres = String(anchor.genre || "").split(/[,/]+/).map(function (g) { return g.trim().toLowerCase(); }).filter(Boolean);
+              var matches = recs.filter(function (r) {
+                return Number(r.row_number) !== Number(anchor.row_number);
+              }).map(function (r) {
+                var rGenres = String(r.genre || "").split(/[,/]+/).map(function (g) { return g.trim().toLowerCase(); }).filter(Boolean);
+                var overlap = 0;
+                anchorGenres.forEach(function (g) { if (rGenres.indexOf(g) !== -1) overlap += 1; });
+                return { record: r, overlap: overlap };
+              }).filter(function (entry) {
+                return entry.overlap > 0;
+              }).sort(function (a, b) {
+                var statusRank = function (st) { return st === "Plan to Watch" ? 2 : st === "Ongoing" ? 1 : 0; };
+                return (
+                  b.overlap - a.overlap ||
+                  statusRank(b.record.status) - statusRank(a.record.status) ||
+                  (Number(b.record.rating) || 0) - (Number(a.record.rating) || 0)
+                );
+              }).slice(0, 12).map(function (entry) { return entry.record; });
+              if (matches.length >= 2) {
+                becauseYouWatched = { anchor: anchor, records: matches };
+              }
+            }
+          }
+          return { recentlyAdded: recentlyAdded, topRated: topRated, genreRows: genreRows, becauseYouWatched: becauseYouWatched };
         }
 
         function buildQuickAddPayload(item, targetStatus) {
@@ -6739,9 +6919,33 @@
             }, 1000);
             return true;
           },
-          renderPanelHtml: function (boot) {
+          renderPanelHtml: function (boot, stateObj) {
             if (!AppConfig.FEATURES.BACKUP_EXPORT) return "";
             var count = Array.isArray(boot && boot.records) ? boot.records.length : 0;
+            var db = (stateObj && stateObj.driveBackup) || null;
+            var dbEnabled = Boolean(db && db.trigger_enabled);
+            var dbBusy = Boolean(stateObj && stateObj.driveBackupBusy);
+            var dbKeep = (db && db.keep_count) || 7;
+            var dbSummary = db
+              ? (dbEnabled ? "Daily trigger ON" : "Daily trigger OFF") +
+                " • " +
+                (db.kept_files || 0) +
+                "/" +
+                dbKeep +
+                " backups" +
+                (db.last_backup_at ? " • Last: " + esc(String(db.last_backup_at).slice(0, 16).replace("T", " ")) : "")
+              : "Automated daily copy to Google Drive (keeps last 7 snapshots)";
+            var driveSectionHtml = AppConfig.FEATURES.DRIVE_BACKUP
+              ? '<div style="margin-top:12px;padding-top:12px;border-top:1px solid rgba(51,65,85,0.55);display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;">' +
+                '<div><div style="font-size:12px;font-weight:700;">Google Drive Auto-Backup (' + esc((db && db.folder_name) || "Omniverse Backups") + ")</div>" +
+                '<div id="drive-backup-status-text" class="hero-sub">' + dbSummary + "</div></div>" +
+                '<div class="btn-group">' +
+                '<button id="drive-backup-toggle-btn" type="button" class="btn-chip ' + (dbEnabled ? "btn-chip-cyan" : "btn-ghost") + '" ' + (dbBusy ? "disabled" : "") + '>' +
+                (dbEnabled ? "Daily Auto: ON" : "Enable Daily Auto") +
+                "</button>" +
+                '<button id="drive-backup-now-btn" type="button" class="btn-ghost" ' + (dbBusy ? "disabled" : "") + '>☁ Backup Now</button>' +
+                "</div></div>"
+              : "";
             return (
               '<section id="health-backup-panel" class="panel-card" style="margin-bottom:14px;" aria-label="Backup and Export">' +
               '<div class="section-header" style="margin:0 0 10px;">' +
@@ -6761,6 +6965,7 @@
               '<input id="backup-import-file" type="file" accept=".json,.csv,application/json,text/csv" class="hidden" />' +
               "</div>" +
               '<div id="backup-import-status" class="muted-note" style="margin:8px 0 0;">Protected Col B/F/G formulas remain untouched on import.</div>' +
+              driveSectionHtml +
               "</section>"
             );
           },
@@ -6832,6 +7037,76 @@
                 reader.readAsText(file);
               };
             }
+            if (AppConfig.FEATURES.DRIVE_BACKUP && deps.state && typeof deps.gasCall === "function") {
+              var driveToggleBtn = doc.getElementById("drive-backup-toggle-btn");
+              var driveNowBtn = doc.getElementById("drive-backup-now-btn");
+              if ((driveToggleBtn || driveNowBtn) && !deps.state.driveBackupLoaded && !deps.state.driveBackupLoading) {
+                deps.state.driveBackupLoading = true;
+                deps
+                  .gasCall("omniverseGetDriveBackupStatus", [], "")
+                  .then(function (status) {
+                    if (status && status.ok !== false) {
+                      deps.state.driveBackup = status;
+                      deps.state.driveBackupLoaded = true;
+                      if (typeof deps.render === "function") deps.render();
+                    }
+                  })
+                  .catch(function () {})
+                  .finally(function () {
+                    deps.state.driveBackupLoading = false;
+                  });
+              }
+              if (driveToggleBtn) {
+                driveToggleBtn.onclick = function () {
+                  if (deps.state.driveBackupBusy) return;
+                  var curEnabled = Boolean(deps.state.driveBackup && deps.state.driveBackup.trigger_enabled);
+                  deps.state.driveBackupBusy = true;
+                  if (typeof deps.render === "function") deps.render();
+                  deps
+                    .gasCall("omniverseToggleDailyDriveBackup", [!curEnabled], !curEnabled ? "Enabling daily Drive backup..." : "Disabling daily Drive backup...")
+                    .then(function (status) {
+                      if (!status || status.ok === false) throw new Error((status && status.error) || "Failed to update daily backup trigger.");
+                      deps.state.driveBackup = status;
+                      deps.state.driveBackupLoaded = true;
+                      if (typeof deps.pushToast === "function") {
+                        deps.pushToast("success", status.trigger_enabled ? "Daily Drive backup enabled (keeps last " + (status.keep_count || 7) + ")." : "Daily Drive backup disabled.");
+                      }
+                    })
+                    .catch(function (err) {
+                      if (typeof deps.pushToast === "function") deps.pushToast("error", (err && err.message) || "Failed to update daily backup trigger.");
+                    })
+                    .finally(function () {
+                      deps.state.driveBackupBusy = false;
+                      if (typeof deps.render === "function") deps.render();
+                    });
+                };
+              }
+              if (driveNowBtn) {
+                driveNowBtn.onclick = function () {
+                  if (deps.state.driveBackupBusy) return;
+                  deps.state.driveBackupBusy = true;
+                  if (typeof deps.render === "function") deps.render();
+                  deps
+                    .gasCall("omniverseRunDriveBackupNow", [], "Creating snapshot in Google Drive...")
+                    .then(function (res) {
+                      if (!res || res.ok === false) throw new Error((res && res.error) || "Drive backup failed.");
+                      deps.state.driveBackup = res;
+                      deps.state.driveBackupLoaded = true;
+                      if (typeof deps.pushToast === "function") {
+                        var fn = res.created_file || res.last_file_name;
+                        deps.pushToast("success", "Drive backup saved" + (fn ? ": " + fn : "."));
+                      }
+                    })
+                    .catch(function (err) {
+                      if (typeof deps.pushToast === "function") deps.pushToast("error", (err && err.message) || "Drive backup failed.");
+                    })
+                    .finally(function () {
+                      deps.state.driveBackupBusy = false;
+                      if (typeof deps.render === "function") deps.render();
+                    });
+                };
+              }
+            }
           },
         };
 
@@ -6852,6 +7127,7 @@
           ],
           DEFAULTS: {
             accent: "cyan",
+            amoled: false,
             defaultTab: "dashboard",
             autoplayNext: true,
           },
@@ -6866,6 +7142,7 @@
               var parsed = JSON.parse(raw);
               if (!parsed || typeof parsed !== "object") return base;
               if (parsed.accent && this.ACCENT_THEMES[parsed.accent]) base.accent = parsed.accent;
+              if (typeof parsed.amoled === "boolean") base.amoled = parsed.amoled;
               if (parsed.defaultTab && this.LANDING_TABS.some(function (t) { return t.id === parsed.defaultTab; })) {
                 base.defaultTab = parsed.defaultTab;
               }
@@ -6879,6 +7156,7 @@
             var next = Object.assign(this.readSettings(), patch || {});
             if (!this.ACCENT_THEMES[next.accent]) next.accent = "cyan";
             if (!this.LANDING_TABS.some(function (t) { return t.id === next.defaultTab; })) next.defaultTab = "dashboard";
+            next.amoled = Boolean(next.amoled);
             next.autoplayNext = Boolean(next.autoplayNext);
             try {
               var ls = win && win.localStorage ? win.localStorage : null;
@@ -6886,7 +7164,7 @@
                 ls.setItem(AppConfig.CACHE.SETTINGS_KEY, JSON.stringify(next));
               }
             } catch (_err) {}
-            this.applyThemeAccent(next.accent);
+            this.applyThemeAccent(next.accent, next.amoled);
             return next;
           },
           getDefaultTab: function () {
@@ -6895,8 +7173,13 @@
           getAutoplayNext: function () {
             return AppConfig.FEATURES.USER_SETTINGS ? this.readSettings().autoplayNext : true;
           },
-          applyThemeAccent: function (accentId) {
-            var id = AppConfig.FEATURES.USER_SETTINGS ? (accentId || this.readSettings().accent) : "cyan";
+          isAmoled: function () {
+            return AppConfig.FEATURES.USER_SETTINGS ? Boolean(this.readSettings().amoled) : false;
+          },
+          applyThemeAccent: function (accentId, amoledOverride) {
+            var current = this.readSettings();
+            var id = AppConfig.FEATURES.USER_SETTINGS ? (accentId || current.accent) : "cyan";
+            var useAmoled = AppConfig.FEATURES.USER_SETTINGS ? (typeof amoledOverride === "boolean" ? amoledOverride : Boolean(current.amoled)) : false;
             var theme = this.ACCENT_THEMES[id] || this.ACCENT_THEMES.cyan;
             try {
               var docEl = typeof document !== "undefined" ? document.documentElement : null;
@@ -6906,6 +7189,17 @@
               }
               if (docEl && typeof docEl.setAttribute === "function") {
                 docEl.setAttribute("data-accent", id);
+                if (useAmoled) {
+                  docEl.setAttribute("data-amoled", "true");
+                } else if (typeof docEl.removeAttribute === "function") {
+                  docEl.removeAttribute("data-amoled");
+                }
+              }
+              if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+                var meta = document.querySelector('meta[name="theme-color"]');
+                if (meta && typeof meta.setAttribute === "function") {
+                  meta.setAttribute("content", useAmoled ? "#000000" : "#0b0f17");
+                }
               }
             } catch (_err) {}
             return theme;
@@ -6964,11 +7258,20 @@
               '<div><h3 style="margin:0;">App Settings</h3><p class="hero-sub">Customize appearance, startup view, playback &amp; local cache</p></div>' +
               '<button id="settings-back-btn" type="button" class="btn-ghost">← Back</button>' +
               "</div></div>" +
-              '<div class="panel-card"><h3>Theme Accent Color</h3>' +
+              '<div class="panel-card"><h3>Theme Accent &amp; Display</h3>' +
               '<p class="muted-note" style="margin-bottom:4px;">Applies across buttons, nav indicator, progress bars &amp; badges.</p>' +
-              '<div class="accent-swatches">' +
+              '<div class="accent-swatches" style="margin-bottom:14px;">' +
               swatchesHtml +
-              "</div></div>" +
+              "</div>" +
+              '<div class="settings-row" style="padding-top:10px;border-top:1px solid rgba(51,65,85,0.55);">' +
+              '<div><div style="font-size:13px;font-weight:700;">AMOLED Pure Black</div><div class="hero-sub">True #000000 background for OLED battery savings</div></div>' +
+              '<button id="settings-amoled-toggle" type="button" class="btn-chip ' +
+              (s.amoled ? "btn-chip-cyan" : "btn-ghost") +
+              '" aria-pressed="' +
+              (s.amoled ? "true" : "false") +
+              '">' +
+              (s.amoled ? "ON" : "OFF") +
+              "</button></div></div>" +
               '<div class="panel-card"><h3>Startup &amp; Playback</h3>' +
               '<div class="settings-row" style="margin-bottom:12px;">' +
               '<div><div style="font-size:13px;font-weight:700;">Default Landing Tab</div><div class="hero-sub">Choose which screen opens when launching the app</div></div>' +
@@ -7015,6 +7318,15 @@
               tabSel.onchange = function (e) {
                 var saved = self.saveSettings({ defaultTab: e.target.value });
                 if (typeof deps.pushToast === "function") deps.pushToast("success", "Default landing tab saved (" + saved.defaultTab + ")");
+              };
+            }
+            var amoledBtn = doc.getElementById("settings-amoled-toggle");
+            if (amoledBtn) {
+              amoledBtn.onclick = function () {
+                var cur = self.readSettings();
+                var saved = self.saveSettings({ amoled: !cur.amoled });
+                if (typeof deps.pushToast === "function") deps.pushToast("success", "AMOLED Pure Black: " + (saved.amoled ? "ON" : "OFF"));
+                if (typeof deps.render === "function") deps.render();
               };
             }
             var autoBtn = doc.getElementById("settings-autoplay-toggle");
@@ -7070,27 +7382,91 @@
           },
         };
 
-        var HomeFeedCore = {
-          pickSpotlightRecord: function (records) {
-            if (!Array.isArray(records) || records.length === 0) return null;
-            var ongoing = records.filter(function (r) { return r.status === "Ongoing"; });
-            if (ongoing.length > 0) {
-              var started = ongoing.filter(function (r) { return (Number(r.episode_watching_now) || 0) > 0; });
-              if (started.length > 0) {
-                return started.slice().sort(function (a, b) { return (b.progress_percent || 0) - (a.progress_percent || 0); })[0];
-              }
-              return ongoing[0];
+        var OnboardingHints = {
+          isDismissed: function () {
+            if (!AppConfig.FEATURES.ONBOARDING_HINTS) return true;
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              return Boolean(ls && typeof ls.getItem === "function" && ls.getItem(AppConfig.CACHE.ONBOARDING_KEY) === "1");
+            } catch (_err) {
+              return false;
             }
-            var plan = records.filter(function (r) { return r.status === "Plan to Watch"; });
-            if (plan.length > 0) return plan[0];
-            var completed = records.filter(function (r) { return r.status === "Completed"; });
-            if (completed.length > 0) {
-              return completed.slice().sort(function (a, b) { return (b.rating ?? -1) - (a.rating ?? -1); })[0];
-            }
-            return records[0];
           },
-          renderSpotlight: function (rec) {
-            if (!rec) {
+          dismiss: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") {
+                ls.setItem(AppConfig.CACHE.ONBOARDING_KEY, "1");
+              }
+            } catch (_err) {}
+          },
+          renderBannerHtml: function (records) {
+            if (!AppConfig.FEATURES.ONBOARDING_HINTS || this.isDismissed()) return "";
+            var count = Array.isArray(records) ? records.length : 0;
+            var subtitle =
+              count === 0
+                ? "Add your first show or search Anikoto to start streaming &amp; tracking."
+                : "Tip: Tap any card for details &amp; trailer, use 🔍 for instant Anikoto search, or enable Daily Drive Backups in Health.";
+            return (
+              '<section id="onboarding-hint-banner" class="onboarding-banner" role="region" aria-label="Getting Started">' +
+              '<div style="flex:1 1 240px;min-width:0;">' +
+              '<div style="font-size:13px;font-weight:800;color:var(--cyan);">✨ Welcome to Lucifer Omniverse</div>' +
+              '<div class="hero-sub" style="margin-top:2px;">' + subtitle + "</div></div>" +
+              '<div class="btn-group">' +
+              '<button id="onboarding-search-btn" type="button" class="btn-chip btn-chip-cyan">🔍 Find Anime</button>' +
+              '<button id="onboarding-dismiss-btn" type="button" class="btn-ghost" style="height:32px;">Got it</button>' +
+              "</div></section>"
+            );
+          },
+          bindBanner: function (doc, deps) {
+            if (!AppConfig.FEATURES.ONBOARDING_HINTS || !doc) return;
+            var self = this;
+            var dismissBtn = doc.getElementById("onboarding-dismiss-btn");
+            if (dismissBtn) {
+              dismissBtn.onclick = function () {
+                self.dismiss();
+                if (deps && typeof deps.render === "function") deps.render();
+              };
+            }
+            var searchBtn = doc.getElementById("onboarding-search-btn");
+            if (searchBtn && deps && typeof deps.openSearchOverlay === "function") {
+              searchBtn.onclick = function () { deps.openSearchOverlay(); };
+            }
+          },
+        };
+
+        var HomeFeedCore = {
+          _heroTimer: null,
+          pickSpotlightCandidates: function (records, maxCount) {
+            if (!Array.isArray(records) || records.length === 0) return [];
+            var limit = maxCount || 5;
+            var seen = {};
+            var out = [];
+            var push = function (r) {
+              if (!r || seen[r.row_number]) return;
+              seen[r.row_number] = true;
+              out.push(r);
+            };
+            var ongoingStarted = records
+              .filter(function (r) { return r.status === "Ongoing" && (Number(r.episode_watching_now) || 0) > 0; })
+              .sort(function (a, b) { return (b.progress_percent || 0) - (a.progress_percent || 0); });
+            ongoingStarted.forEach(push);
+            records.filter(function (r) { return r.status === "Ongoing"; }).forEach(push);
+            records.filter(function (r) { return r.status === "Plan to Watch"; }).forEach(push);
+            records
+              .filter(function (r) { return r.status === "Completed"; })
+              .sort(function (a, b) { return (b.rating ?? -1) - (a.rating ?? -1); })
+              .forEach(push);
+            records.forEach(push);
+            return out.slice(0, limit);
+          },
+          pickSpotlightRecord: function (records) {
+            var list = this.pickSpotlightCandidates(records, 1);
+            return list[0] || null;
+          },
+          renderSpotlight: function (recOrList, activeIdx) {
+            var list = Array.isArray(recOrList) ? recOrList : recOrList ? [recOrList] : [];
+            if (list.length === 0) {
               return (
                 '<section class="spotlight-card" style="padding:20px;"><div class="spotlight-scrim"></div>' +
                 '<div class="spotlight-info" style="position:relative;z-index:1;">' +
@@ -7101,6 +7477,8 @@
                 '<button id="home-empty-add-btn" type="button" class="btn-ghost">+ Add Anime</button></div></div></section>'
               );
             }
+            var idx = ((Number(activeIdx) || 0) % list.length + list.length) % list.length;
+            var rec = list[idx];
             var safeName = String(rec.name || "Untitled");
             var initials = safeName.split(/\s+/).slice(0, 2).map(function (w) { return w[0] || ""; }).join("").toUpperCase() || "?";
             var ratingTxt = formatRatingText(rec.rating);
@@ -7111,6 +7489,32 @@
             var resumeEp = resolveResumeEpisode(rec);
             var eyebrow = rec.status === "Ongoing" && epNow > 0 ? "▶ Resume Watching" : rec.status === "Ongoing" ? "▶ Continue Series" : rec.status === "Plan to Watch" ? "★ Up Next" : "★ Top Pick";
             var primaryLabel = rec.status === "Ongoing" && epNow > 0 ? "▶ Resume Ep " + resumeEp : rec.status === "Completed" ? "▶ Rewatch Ep 1" : "▶ Watch Ep " + resumeEp;
+            var showCarouselControls = AppConfig.FEATURES.HERO_CAROUSEL && list.length > 1;
+            var controlsHtml = "";
+            if (showCarouselControls) {
+              var dotsHtml = list
+                .map(function (item, dIdx) {
+                  return (
+                    '<button type="button" class="spotlight-dot' +
+                    (dIdx === idx ? " active" : "") +
+                    '" data-hero-dot="' +
+                    dIdx +
+                    '" aria-label="Slide ' +
+                    (dIdx + 1) +
+                    ": " +
+                    esc(String(item.name || "Anime")) +
+                    '"></button>'
+                  );
+                })
+                .join("");
+              controlsHtml =
+                '<div class="spotlight-controls" data-hero-controls="true">' +
+                '<div class="spotlight-dots" role="tablist" aria-label="Spotlight slides">' + dotsHtml + "</div>" +
+                '<div class="spotlight-nav-group">' +
+                '<button type="button" class="spotlight-nav-btn" data-hero-nav="-1" aria-label="Previous spotlight">‹</button>' +
+                '<button type="button" class="spotlight-nav-btn" data-hero-nav="1" aria-label="Next spotlight">›</button>' +
+                "</div></div>";
+            }
             return (
               '<section class="spotlight-card" data-detail-row="' + rec.row_number + '" role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
               (poster ? '<div class="spotlight-bg" style="background-image:url(\'' + esc(poster) + '\')"></div>' : "") +
@@ -7124,7 +7528,9 @@
               '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>Ep ' + epNow + " / " + (epTotal || "?") + "</span><span>" + pct + '%</span></div>' +
               '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
               '<div class="spotlight-actions"><button type="button" class="btn-watch" data-watch-row="' + rec.row_number + '">' + primaryLabel + "</button>" +
-              '<button type="button" class="btn-ghost" data-detail-row-btn="' + rec.row_number + '">ⓘ More Info</button></div></div></div></section>'
+              '<button type="button" class="btn-ghost" data-detail-row-btn="' + rec.row_number + '">ⓘ More Info</button></div></div></div>' +
+              controlsHtml +
+              "</section>"
             );
           },
           renderPosterCard: function (rec, opts) {
@@ -7166,6 +7572,43 @@
               "</section>"
             );
           },
+          bindHomeInteractive: function (doc, deps) {
+            if (this._heroTimer) {
+              clearInterval(this._heroTimer);
+              this._heroTimer = null;
+            }
+            if (!doc || !deps || !deps.state) return;
+            var s = deps.state;
+            if (s.domain !== "anime" || s.tab !== "dashboard") return;
+            var records = (s.bootstrap && Array.isArray(s.bootstrap.records)) ? s.bootstrap.records : [];
+            var candidates = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5) : [];
+            if (candidates.length > 1) {
+              var stopBubble = function (e) {
+                if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+              };
+              doc.querySelectorAll("[data-hero-nav]").forEach(function (btn) {
+                btn.onclick = function (e) {
+                  stopBubble(e);
+                  var delta = Number(btn.getAttribute("data-hero-nav")) || 1;
+                  s.heroIdx = (((Number(s.heroIdx) || 0) + delta) % candidates.length + candidates.length) % candidates.length;
+                  if (typeof deps.render === "function") deps.render();
+                };
+              });
+              doc.querySelectorAll("[data-hero-dot]").forEach(function (dot) {
+                dot.onclick = function (e) {
+                  stopBubble(e);
+                  s.heroIdx = Number(dot.getAttribute("data-hero-dot")) || 0;
+                  if (typeof deps.render === "function") deps.render();
+                };
+              });
+              var rotateMs = (AppConfig.TIMINGS && AppConfig.TIMINGS.HERO_ROTATE_MS) || 7000;
+              this._heroTimer = setInterval(function () {
+                if (s.tab !== "dashboard" || s.domain !== "anime" || s.search?.open || s.detail?.open || s.watch?.open) return;
+                s.heroIdx = ((Number(s.heroIdx) || 0) + 1) % candidates.length;
+                if (typeof deps.render === "function") deps.render();
+              }, rotateMs);
+            }
+          },
           render: function (boot, opts) {
             var o = opts || {};
             var safeBoot = boot || {};
@@ -7175,13 +7618,24 @@
             var ongoing = records.filter(function (r) { return r.status === "Ongoing"; });
             var watchLater = records.filter(function (r) { return r.status === "Plan to Watch"; });
             var topRatedCompleted = records.filter(function (r) { return r.status === "Completed"; }).sort(function (a, b) { return (b.rating ?? -1) - (a.rating ?? -1) || a.row_number - b.row_number; });
-            var spotlight = this.pickSpotlightRecord(records);
+            var spotlightInput = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5) : this.pickSpotlightRecord(records);
             var favs = AppConfig.FEATURES.CUSTOM_LISTS ? records.filter(function (r) { return CustomLists.hasTag(r, "Favorites", safeBoot.custom_lists); }) : [];
             var extra = buildHomeOttRows(records);
             var self = this;
+            var onboardingHtml = OnboardingHints.renderBannerHtml(records);
+            var becauseHtml =
+              AppConfig.FEATURES.BECAUSE_YOU_WATCHED && extra.becauseYouWatched
+                ? this.renderCarouselSection(
+                    "Because you watched " + extra.becauseYouWatched.anchor.name,
+                    extra.becauseYouWatched.records,
+                    { releases: o.releases }
+                  )
+                : "";
             return (
-              this.renderSpotlight(spotlight) +
+              onboardingHtml +
+              this.renderSpotlight(spotlightInput, o.heroIdx || 0) +
               (ongoing.length > 0 ? this.renderCarouselSection("Up Next", ongoing, { actionId: "home-see-continue-btn", actionLabel: "Continue Watching (" + ongoing.length + ") →", showProgress: true, releases: o.releases }) : "") +
+              becauseHtml +
               this.renderCarouselSection("Plan to Watch", watchLater, { actionId: "home-see-plan-btn", actionLabel: "See all →", emptyHtml: '<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new anime.</div>', releases: o.releases }) +
               (favs.length > 0 ? this.renderCarouselSection("♥ Favorites", favs, { actionId: "home-see-favorites-btn", actionLabel: "View Favorites (" + favs.length + ") →", releases: o.releases }) : "") +
               (topRatedCompleted.length > 0 ? this.renderCarouselSection("Top Rated & Completed", topRatedCompleted, { actionId: "home-see-completed-btn", actionLabel: "See all →", releases: o.releases }) : "") +
@@ -7519,6 +7973,7 @@
           ReleaseTracker: ReleaseTracker,
           BackupExport: BackupExport,
           UserSettings: UserSettings,
+          OnboardingHints: OnboardingHints,
           Reliability: Reliability,
           OptimisticUI: OptimisticUI,
           MetadataIds: MetadataIds,
@@ -7591,6 +8046,7 @@
         const ReleaseTracker = window.OmniverseModules.ReleaseTracker;
         const BackupExport = window.OmniverseModules.BackupExport;
         const UserSettings = window.OmniverseModules.UserSettings;
+        const OnboardingHints = window.OmniverseModules.OnboardingHints;
         const Reliability = window.OmniverseModules.Reliability;
         const OptimisticUI = window.OmniverseModules.OptimisticUI;
         const MetadataIds = window.OmniverseModules.MetadataIds;
@@ -7634,6 +8090,11 @@
           health: null,
           healthLoading: false,
           healthError: null,
+          heroIdx: 0,
+          driveBackup: null,
+          driveBackupLoading: false,
+          driveBackupLoaded: false,
+          driveBackupBusy: false,
           proxyConfig: { configured: false, proxyUrl: "", proxyToken: "", hasToken: false },
           proxyConfigLoaded: false,
           navStack: [],
@@ -8649,11 +9110,12 @@
          * ============================================================================ */
         const HomeFeedCore = window.OmniverseModules.HomeFeedCore;
         const HomeFeed = {
+          pickSpotlightCandidates: (records, n) => HomeFeedCore.pickSpotlightCandidates(records, n),
           pickSpotlightRecord: (records) => HomeFeedCore.pickSpotlightRecord(records),
-          renderSpotlight: (rec) => HomeFeedCore.renderSpotlight(rec),
+          renderSpotlight: (rec, idx) => HomeFeedCore.renderSpotlight(rec, idx),
           renderPosterCard: (rec, opts = {}) => HomeFeedCore.renderPosterCard(rec, { ...opts, releases: opts.releases || state.releases }),
           renderCarouselSection: (title, recs, opts = {}) => HomeFeedCore.renderCarouselSection(title, recs, { ...opts, releases: opts.releases || state.releases }),
-          render: (boot) => HomeFeedCore.render(boot, { releases: state.releases, proxyReady: isProxyConfigured() }),
+          render: (boot) => HomeFeedCore.render(boot, { releases: state.releases, proxyReady: isProxyConfigured(), heroIdx: state.heroIdx }),
         };
 
         const ContinueWatchingView = {
@@ -9146,7 +9608,7 @@
               : "";
           return `
             ${statsHtml}
-            ${BackupExport.renderPanelHtml(state.bootstrap)}
+            ${BackupExport.renderPanelHtml(state.bootstrap, state)}
             <div class="panel-card">
               <div class="section-header" style="margin:0;">
                 <div>
@@ -10274,9 +10736,11 @@
           document.getElementById("health-open-settings-btn")?.addEventListener("click", () =>
             navigateTo({ domain: "anime", tab: "settings", watchlistFilter: state.watchlistFilter })
           );
-          BackupExport.bindPanel(document, { state, gasCall, loadBootstrap, pushToast });
+          BackupExport.bindPanel(document, { state, gasCall, loadBootstrap, pushToast, render });
           SheetHealthScanner.bindCard(document, { state, gasCall, render, loadBootstrap, pushToast });
           UserSettings.bindPage(document, { state, render, loadBootstrap, pushToast, detailEpisodeCache, navigateTo, openProxyModal });
+          HomeFeedCore.bindHomeInteractive(document, { state, render });
+          OnboardingHints.bindBanner(document, { state, render, openSearchOverlay: () => SearchOverlay.open() });
           document.getElementById("back-to-anime-btn")?.addEventListener("click", () =>
             navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" })
           );
@@ -10537,6 +11001,7 @@
 
           try {
             UserSettings.applyThemeAccent();
+            Reliability.bindOfflineListener(document, window);
           } catch {}
           try {
             setupEdgeSwipeBack();

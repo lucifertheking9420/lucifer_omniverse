@@ -27,6 +27,9 @@ const APP_CONFIG = {
   SHEET_NAME: 'Anime Watchlist',
   CUSTOM_LISTS_SHEET_NAME: 'Custom Lists',
   METADATA_IDS_SHEET_NAME: 'Metadata IDs',
+  DRIVE_BACKUP_FOLDER: 'Omniverse Backups',
+  DRIVE_BACKUP_KEEP: 7,
+  DRIVE_BACKUP_PROP_KEY: 'OMNIVERSE_DRIVE_BACKUP_META',
   CUSTOM_LIST_TAGS: ['Favorites', 'Rewatch', 'Dropped', 'On Hold'],
   HEADER_ROW: 8,
   MIN_RECORD_ROW: 9,
@@ -1891,6 +1894,14 @@ function dispatchAction_(action, payload) {
     case 'fixSafeSheetIssues':
       return withScriptLock_(function () {
         return handleFixSafeSheetIssues_(payload);
+      });
+    case 'getDriveBackupStatus':
+      return getDriveBackupStatus_();
+    case 'toggleDriveBackup':
+      return toggleDailyDriveBackup_(Boolean(payload && payload.enable));
+    case 'runDriveBackupNow':
+      return withScriptLock_(function () {
+        return runDailyDriveBackup();
       });
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
@@ -3885,6 +3896,168 @@ function omniverseSyncMetadataIds(payload) {
   try {
     return withScriptLock_(function () {
       return handleSyncMetadataIds_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+/* ============================================================================
+ * PHASE 3 (Tier 1 completion): Daily Automatic Drive Backup (keep last 7)
+ * ============================================================================ */
+
+function getDriveBackupFolder_() {
+  if (typeof DriveApp === 'undefined') {
+    throw makeError_('DriveApp service is unavailable.', 'configuration_error', 503);
+  }
+  var folderName = APP_CONFIG.DRIVE_BACKUP_FOLDER || 'Omniverse Backups';
+  var iter = DriveApp.getFoldersByName(folderName);
+  if (iter.hasNext()) return iter.next();
+  return DriveApp.createFolder(folderName);
+}
+
+function findDailyBackupTriggers_() {
+  if (typeof ScriptApp === 'undefined' || typeof ScriptApp.getProjectTriggers !== 'function') return [];
+  return ScriptApp.getProjectTriggers().filter(function (tr) {
+    return typeof tr.getHandlerFunction === 'function' && tr.getHandlerFunction() === 'runDailyDriveBackup';
+  });
+}
+
+function getDriveBackupStatus_() {
+  var triggers = [];
+  var triggerError = null;
+  try {
+    triggers = findDailyBackupTriggers_();
+  } catch (trErr) {
+    triggerError = trErr && trErr.message ? trErr.message : String(trErr);
+  }
+  var meta = null;
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(APP_CONFIG.DRIVE_BACKUP_PROP_KEY || 'OMNIVERSE_DRIVE_BACKUP_META');
+    if (raw) meta = JSON.parse(raw);
+  } catch (_mErr) {
+    meta = null;
+  }
+  return {
+    ok: true,
+    folder_name: APP_CONFIG.DRIVE_BACKUP_FOLDER || 'Omniverse Backups',
+    keep_count: APP_CONFIG.DRIVE_BACKUP_KEEP || 7,
+    trigger_enabled: triggers.length > 0,
+    trigger_count: triggers.length,
+    trigger_error: triggerError,
+    last_backup_at: (meta && meta.last_backup_at) || null,
+    last_file_name: (meta && meta.last_file_name) || null,
+    kept_files: (meta && meta.kept_files) || 0,
+  };
+}
+
+function runDailyDriveBackup() {
+  var boot = handleBootstrap_({ bypassCache: true });
+  var folder = getDriveBackupFolder_();
+  var now = new Date();
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  var stamp =
+    now.getUTCFullYear() +
+    '-' +
+    pad(now.getUTCMonth() + 1) +
+    '-' +
+    pad(now.getUTCDate()) +
+    '-' +
+    pad(now.getUTCHours()) +
+    pad(now.getUTCMinutes());
+  var fileName = 'omniverse-backup-' + stamp + '.json';
+  var backupObj = {
+    version: 1,
+    app: 'lucifer_omniverse',
+    sheet: APP_CONFIG.SHEET_NAME,
+    exported_at: now.toISOString(),
+    total_records: (boot.records || []).length,
+    records: boot.records || [],
+    custom_lists: boot.custom_lists || {},
+    metadata_ids: boot.metadata_ids || {},
+  };
+
+  folder.createFile(fileName, JSON.stringify(backupObj, null, 2), 'application/json');
+
+  var files = [];
+  var fIter = folder.getFiles();
+  while (fIter.hasNext()) {
+    var f = fIter.next();
+    var fn = typeof f.getName === 'function' ? String(f.getName()) : '';
+    if (fn.indexOf('omniverse-backup-') === 0) {
+      var createdMs = typeof f.getDateCreated === 'function' && f.getDateCreated() ? f.getDateCreated().getTime() : 0;
+      files.push({ file: f, name: fn, createdMs: createdMs });
+    }
+  }
+  files.sort(function (a, b) {
+    return b.createdMs - a.createdMs || b.name.localeCompare(a.name);
+  });
+
+  var keepMax = APP_CONFIG.DRIVE_BACKUP_KEEP || 7;
+  var pruned = 0;
+  for (var i = keepMax; i < files.length; i++) {
+    try {
+      if (typeof files[i].file.setTrashed === 'function') {
+        files[i].file.setTrashed(true);
+        pruned += 1;
+      }
+    } catch (_pruneErr) {}
+  }
+
+  var keptCount = Math.min(files.length, keepMax);
+  var meta = {
+    last_backup_at: now.toISOString(),
+    last_file_name: fileName,
+    kept_files: keptCount,
+    pruned_files: pruned,
+  };
+  try {
+    PropertiesService.getScriptProperties().setProperty(APP_CONFIG.DRIVE_BACKUP_PROP_KEY || 'OMNIVERSE_DRIVE_BACKUP_META', JSON.stringify(meta));
+  } catch (_propErr) {}
+
+  var status = getDriveBackupStatus_();
+  return Object.assign({}, status, {
+    ok: true,
+    created_file: fileName,
+    pruned_files: pruned,
+    total_records: backupObj.total_records,
+  });
+}
+
+function toggleDailyDriveBackup_(enable) {
+  if (typeof ScriptApp === 'undefined') {
+    throw makeError_('ScriptApp trigger service is unavailable.', 'configuration_error', 503);
+  }
+  var existing = findDailyBackupTriggers_();
+  existing.forEach(function (tr) {
+    ScriptApp.deleteTrigger(tr);
+  });
+  if (enable) {
+    ScriptApp.newTrigger('runDailyDriveBackup').timeBased().everyDays(1).atHour(3).create();
+  }
+  return getDriveBackupStatus_();
+}
+
+function omniverseGetDriveBackupStatus() {
+  try {
+    return getDriveBackupStatus_();
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseToggleDailyDriveBackup(enable) {
+  try {
+    return toggleDailyDriveBackup_(Boolean(enable));
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseRunDriveBackupNow() {
+  try {
+    return withScriptLock_(function () {
+      return runDailyDriveBackup();
     });
   } catch (err) {
     return { ok: false, success: false, error: err && err.message ? err.message : String(err) };

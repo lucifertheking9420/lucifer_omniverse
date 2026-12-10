@@ -4913,6 +4913,263 @@ test('PHASE 2 (Tier 1): Sheet Health Scanner + Fix Safe Issues, isolated Metadat
   assert.equal(MetadataIds.renderDetailBadgesHtml('Frieren', state.bootstrap.metadata_ids, false), '');
 });
 
+test('PHASE 3 (Tier 1+2): Daily Drive Backup (keep 7), Hero Carousel, Because You Watched, AMOLED, Offline Banner & Onboarding', () => {
+  // 1. OAuth manifest scopes check
+  const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, 'apps_script', 'appsscript.json'), 'utf8'));
+  assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/drive.file'));
+  assert.ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/script.scriptapp'));
+
+  // 2. Backend Code.gs Drive Backup + Trigger test
+  const { sandbox: gs } = createAppsScriptSandbox({ fetchHandler: () => ({ status: 404, text: '' }) });
+  const animeGrid = Array.from({ length: 78 }, () => Array(16).fill(''));
+  animeGrid[4] = ['3', '1', '', '30', '', '12.0', '', '2', '', '8.8'];
+  animeGrid[7] = ['Name', 'Cover', 'Status', 'Ep Now', 'Ep Total', 'Progress', 'Spark', 'Genre', 'Platform', 'Rating', 'Notes', 'Franchise', 'Poster', 'Synopsis', 'Year', 'Source'];
+  animeGrid[8] = ['Frieren', '=MAP(A9:A77)', 'Completed', '28', '28', '=IFERROR(D9/E9,0)', '=SPARKLINE(D9)', 'Adventure, Fantasy', 'Crunchyroll', '9.6', '', '', 'https://img.test/f.jpg', 'Elf journey', '2023', ''];
+
+  const sheetMock = {
+    getName: () => 'Anime Watchlist',
+    getLastRow: () => animeGrid.length,
+    getDataRange: () => ({ getValues: () => animeGrid.map((r) => r.slice()) }),
+    getRange: (row, col, numRows = 1, numCols = 1) => {
+      if (typeof row === 'string') {
+        const m = row.match(/^([A-Z]+)(\d+)$/i);
+        if (m) {
+          const c = m[1].toUpperCase().charCodeAt(0) - 64;
+          const r = Number(m[2]);
+          return {
+            getFormula: () => String((animeGrid[r - 1] && animeGrid[r - 1][c - 1]) || ''),
+            getDisplayValue: () => String((animeGrid[r - 1] && animeGrid[r - 1][c - 1]) || ''),
+          };
+        }
+        return { getFormula: () => '', getDisplayValue: () => '' };
+      }
+      return {
+        getFormula: () => String((animeGrid[row - 1] && animeGrid[row - 1][col - 1]) || ''),
+        getFormulas: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => String((animeGrid[row - 1 + r] && animeGrid[row - 1 + r][col - 1 + c]) || ''))),
+        getValues: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => (animeGrid[row - 1 + r] && animeGrid[row - 1 + r][col - 1 + c]) ?? '')),
+        getDisplayValues: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => String((animeGrid[row - 1 + r] && animeGrid[row - 1 + r][col - 1 + c]) ?? ''))),
+      };
+    },
+  };
+  gs.SpreadsheetApp.getActiveSpreadsheet = () => ({
+    getId: () => 'sheet-123',
+    getSheetByName: (n) => (n === 'Anime Watchlist' ? sheetMock : null),
+  });
+
+  // Seed 8 prior backups to verify pruning down to 7
+  const backupFiles = Array.from({ length: 8 }, (_, idx) => {
+    const day = String(idx + 1).padStart(2, '0');
+    const created = new Date(`2026-12-${day}T03:00:00Z`);
+    const entry = {
+      name: `omniverse-backup-2026-12-${day}-0300.json`,
+      trashed: false,
+      getName: () => entry.name,
+      getDateCreated: () => created,
+      setTrashed: (v) => { entry.trashed = Boolean(v); },
+    };
+    return entry;
+  });
+
+  const backupFolder = {
+    createFile: (name, _content) => {
+      const entry = {
+        name,
+        trashed: false,
+        getName: () => entry.name,
+        getDateCreated: () => new Date('2026-12-10T03:00:00Z'),
+        setTrashed: (v) => { entry.trashed = Boolean(v); },
+      };
+      backupFiles.push(entry);
+      return entry;
+    },
+    getFiles: () => {
+      let i = 0;
+      const active = backupFiles.filter((f) => !f.trashed);
+      return {
+        hasNext: () => i < active.length,
+        next: () => active[i++],
+      };
+    },
+  };
+
+  gs.DriveApp = {
+    getFoldersByName: () => {
+      let sent = false;
+      return {
+        hasNext: () => !sent,
+        next: () => { sent = true; return backupFolder; },
+      };
+    },
+    createFolder: () => backupFolder,
+  };
+
+  const triggers = [];
+  gs.ScriptApp = {
+    getProjectTriggers: () => triggers.slice(),
+    deleteTrigger: (tr) => {
+      const idx = triggers.indexOf(tr);
+      if (idx !== -1) triggers.splice(idx, 1);
+    },
+    newTrigger: (fnName) => ({
+      timeBased: () => ({
+        everyDays: () => ({
+          atHour: () => ({
+            create: () => {
+              const tr = { getHandlerFunction: () => fnName };
+              triggers.push(tr);
+              return tr;
+            },
+          }),
+        }),
+      }),
+    }),
+  };
+
+  const backupRun = gs.omniverseRunDriveBackupNow();
+  assert.equal(backupRun.ok, true);
+  assert.equal(backupRun.keep_count, 7);
+  assert.equal(backupRun.kept_files, 7);
+  assert.equal(backupRun.pruned_files, 2); // 8 old + 1 new = 9 -> 2 trashed -> 7 remain
+  assert.equal(backupFiles.filter((f) => !f.trashed).length, 7);
+
+  const enabledStatus = gs.omniverseToggleDailyDriveBackup(true);
+  assert.equal(enabledStatus.ok, true);
+  assert.equal(enabledStatus.trigger_enabled, true);
+  assert.equal(enabledStatus.trigger_count, 1);
+
+  const disabledStatus = gs.omniverseToggleDailyDriveBackup(false);
+  assert.equal(disabledStatus.ok, true);
+  assert.equal(disabledStatus.trigger_enabled, false);
+  assert.equal(disabledStatus.trigger_count, 0);
+
+  // 3. Frontend Index.html Phase 3 tests
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const lsStore = {};
+  const attrs = new Map();
+  let themeColorContent = '#0b0f17';
+  const offlineClasses = new Set(['hidden']);
+  const offlineBannerEl = {
+    classList: {
+      toggle: (cls, force) => {
+        if (force) offlineClasses.add(cls);
+        else offlineClasses.delete(cls);
+      },
+      contains: (cls) => offlineClasses.has(cls),
+    },
+  };
+
+  const mockNav = { onLine: true };
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    navigator: mockNav,
+    google: { script: { run: null } },
+    window: {
+      location: { hash: '' },
+      navigator: mockNav,
+      localStorage: {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null),
+        setItem: (k, v) => { lsStore[k] = String(v); },
+        removeItem: (k) => { delete lsStore[k]; },
+      },
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: {
+        classList: { add: () => {}, remove: () => {}, contains: () => false },
+        style: { setProperty: () => {} },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        removeAttribute: (k) => attrs.delete(k),
+      },
+      addEventListener: () => {},
+      getElementById: (id) => (id === 'offline-status-banner' ? offlineBannerEl : null),
+      querySelector: (sel) => (sel.includes('theme-color') ? { setAttribute: (_k, v) => { themeColorContent = v; } } : null),
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__p3 = { AppConfig, BackupExport, HomeFeed, OnboardingHints, UserSettings, Reliability };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, BackupExport, HomeFeed, OnboardingHints, UserSettings, Reliability } = sandbox.__p3;
+  assert.equal(AppConfig.FEATURES.DRIVE_BACKUP, true);
+  assert.equal(AppConfig.FEATURES.HERO_CAROUSEL, true);
+  assert.equal(AppConfig.FEATURES.BECAUSE_YOU_WATCHED, true);
+  assert.equal(AppConfig.FEATURES.OFFLINE_BANNER, true);
+  assert.equal(AppConfig.FEATURES.ONBOARDING_HINTS, true);
+
+  // Backup panel shows Drive auto-backup status
+  const sampleRecords = [
+    { row_number: 9, name: 'Frieren', status: 'Completed', episode_watching_now: 28, episodes_in_season: 28, progress_percent: 100, genre: 'Adventure, Fantasy', rating: 9.6 },
+    { row_number: 10, name: 'Dungeon Meshi', status: 'Ongoing', episode_watching_now: 10, episodes_in_season: 24, progress_percent: 41.7, genre: 'Adventure, Fantasy', rating: 8.8 },
+    { row_number: 11, name: 'Magi', status: 'Plan to Watch', episode_watching_now: 0, episodes_in_season: 25, progress_percent: 0, genre: 'Adventure, Fantasy', rating: 8.5 },
+  ];
+  const sampleBoot = { records: sampleRecords, kpis: { total_seasons: 3 }, capacity: { used_slots: 3, total_slots: 69 } };
+
+  const backupPanel = BackupExport.renderPanelHtml(sampleBoot, {
+    driveBackup: { trigger_enabled: true, kept_files: 3, keep_count: 7, folder_name: 'Omniverse Backups', last_backup_at: '2026-12-10T03:00:00Z' },
+  });
+  assert.ok(backupPanel.includes('id="drive-backup-toggle-btn"'));
+  assert.ok(backupPanel.includes('id="drive-backup-now-btn"'));
+  assert.ok(backupPanel.includes('Daily trigger ON'));
+  assert.ok(backupPanel.includes('3/7 backups'));
+
+  // Hero carousel + Because you watched + Onboarding banner render on Home
+  const homeHtml = HomeFeed.render(sampleBoot);
+  assert.ok(homeHtml.includes('data-hero-dot="0"'));
+  assert.ok(homeHtml.includes('data-hero-nav="1"'));
+  assert.ok(homeHtml.includes('Because you watched Frieren'));
+  assert.ok(homeHtml.includes('id="onboarding-hint-banner"'));
+
+  // Single-record renderSpotlight remains backward compatible
+  const singleSpot = HomeFeed.renderSpotlight(sampleRecords[0]);
+  assert.ok(singleSpot.includes('Frieren'));
+  assert.ok(!singleSpot.includes('data-hero-dot='));
+
+  // Onboarding dismisses persistently
+  OnboardingHints.dismiss();
+  assert.equal(OnboardingHints.isDismissed(), true);
+  assert.equal(OnboardingHints.renderBannerHtml(sampleRecords), '');
+
+  // AMOLED Pure Black sets data-amoled="true" and meta theme-color #000000
+  UserSettings.saveSettings({ amoled: true });
+  assert.equal(attrs.get('data-amoled'), 'true');
+  assert.equal(themeColorContent, '#000000');
+  UserSettings.saveSettings({ amoled: false });
+  assert.equal(attrs.has('data-amoled'), false);
+  assert.equal(themeColorContent, '#0b0f17');
+
+  // Offline banner toggles on navigator.onLine
+  mockNav.onLine = false;
+  assert.equal(Reliability.updateOfflineBanner(sandbox.document, sandbox.window), true);
+  assert.equal(offlineBannerEl.classList.contains('hidden'), false);
+  mockNav.onLine = true;
+  assert.equal(Reliability.updateOfflineBanner(sandbox.document, sandbox.window), false);
+  assert.equal(offlineBannerEl.classList.contains('hidden'), true);
+
+  // Feature flags cleanly disable Phase 3 UI additions
+  AppConfig.FEATURES.HERO_CAROUSEL = false;
+  AppConfig.FEATURES.BECAUSE_YOU_WATCHED = false;
+  AppConfig.FEATURES.DRIVE_BACKUP = false;
+  const gatedHome = HomeFeed.render(sampleBoot);
+  assert.ok(!gatedHome.includes('data-hero-dot='));
+  assert.ok(!gatedHome.includes('Because you watched'));
+  const gatedBackup = BackupExport.renderPanelHtml(sampleBoot, {});
+  assert.ok(!gatedBackup.includes('drive-backup-toggle-btn'));
+});
+
 
 
 
