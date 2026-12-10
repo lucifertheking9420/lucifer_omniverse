@@ -1292,6 +1292,65 @@
         align-items: center;
       }
 
+      /* STEP 4 Feature 6: Release Tracker Badges */
+      .new-ep-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 8px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 800;
+        letter-spacing: 0.03em;
+        background: linear-gradient(135deg, rgba(244, 63, 94, 0.92), rgba(245, 158, 11, 0.9));
+        color: #fff;
+        box-shadow: 0 3px 10px rgba(244, 63, 94, 0.35);
+      }
+
+      .ott-new-ep-badge {
+        position: absolute;
+        top: 7px;
+        left: 7px;
+        z-index: 3;
+        padding: 2px 6px;
+        border-radius: 6px;
+        font-size: 9px;
+        font-weight: 900;
+        letter-spacing: 0.04em;
+        background: linear-gradient(135deg, #f43f5e, #f59e0b);
+        color: #fff;
+        box-shadow: 0 3px 8px rgba(0, 0, 0, 0.55);
+      }
+
+      .release-banner {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-top: 8px;
+        padding: 8px 11px;
+        border-radius: 12px;
+        border: 1px solid rgba(244, 63, 94, 0.42);
+        background: linear-gradient(90deg, rgba(244, 63, 94, 0.16), rgba(245, 158, 11, 0.12));
+        font-size: 11px;
+        font-weight: 600;
+        color: #fecdd3;
+      }
+
+      .release-toolbar-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 12px;
+        padding: 9px 12px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.7);
+        font-size: 12px;
+      }
+
       .detail-custom-tag-input {
         flex: 1 1 auto;
         min-width: 0;
@@ -4170,6 +4229,8 @@
             ACTIVITY_KEY: "omniverse_watch_activity_v1",
             ACTIVITY_MAX_DAYS: 400,
             MINUTES_PER_EPISODE: 24,
+            RELEASES_KEY: "omniverse_release_tracker_v1",
+            RELEASES_TTL_MS: 30 * 60 * 1000,
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
           CUSTOM_LISTS_SHEET_NAME: "Custom Lists",
@@ -4182,6 +4243,7 @@
             SMART_SEARCH: true,
             WATCH_STATS: true,
             CUSTOM_LISTS: true,
+            RELEASE_TRACKER: true,
           },
         };
 
@@ -5999,6 +6061,175 @@
           },
         };
 
+        var ReleaseTracker = {
+          readCache: function () {
+            if (!AppConfig.FEATURES.RELEASE_TRACKER) return null;
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (!ls || typeof ls.getItem !== "function") return null;
+              var raw = ls.getItem(AppConfig.CACHE.RELEASES_KEY);
+              if (!raw) return null;
+              var parsed = JSON.parse(raw);
+              if (!parsed || typeof parsed !== "object") return null;
+              return parsed;
+            } catch (_err) {
+              return null;
+            }
+          },
+          writeCache: function (payload) {
+            if (!AppConfig.FEATURES.RELEASE_TRACKER || !payload) return;
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (!ls || typeof ls.setItem !== "function") return;
+              ls.setItem(
+                AppConfig.CACHE.RELEASES_KEY,
+                JSON.stringify({
+                  savedAt: Date.now(),
+                  byRow: payload.byRow || {},
+                  byKey: payload.byKey || {},
+                })
+              );
+            } catch (_err) {}
+          },
+          isCacheStale: function () {
+            var cached = this.readCache();
+            if (!cached || !cached.savedAt) return true;
+            return Date.now() - Number(cached.savedAt) > (AppConfig.CACHE.RELEASES_TTL_MS || 1800000);
+          },
+          getReleaseInfo: function (rec, releaseState) {
+            if (!AppConfig.FEATURES.RELEASE_TRACKER || !rec) return null;
+            var rs = releaseState || {};
+            var key = CustomLists.normalizeKey(rec.name || rec.title);
+            var live =
+              (rec.row_number && rs.byRow && rs.byRow[String(rec.row_number)]) ||
+              (key && rs.byKey && rs.byKey[key]) ||
+              null;
+            var watchedEp = Math.max(0, Number(rec.episode_watching_now) || 0);
+            var sheetTotal = Math.max(0, Number(rec.episodes_in_season) || 0);
+            var liveLatest = live ? Math.max(0, Number(live.latest_episode) || 0) : 0;
+            var latestEpisode = Math.max(liveLatest, sheetTotal);
+            var isAiring = Boolean((live && live.is_airing) || rec.status === "Ongoing");
+            var newCount = isAiring ? Math.max(0, latestEpisode - watchedEp) : 0;
+            var hasNew = Boolean(isAiring && newCount > 0);
+            if (!isAiring && !hasNew) return null;
+            return {
+              hasNew: hasNew,
+              newCount: newCount,
+              nextEpisode: hasNew ? watchedEp + 1 : watchedEp,
+              latestEpisode: latestEpisode,
+              isAiring: isAiring,
+              nextRelease: (live && live.next_release) || null,
+              source: (live && live.source) || "sheet",
+            };
+          },
+          countNewReleases: function (records, releaseState) {
+            if (!AppConfig.FEATURES.RELEASE_TRACKER || !Array.isArray(records)) return 0;
+            var self = this;
+            return records.filter(function (r) {
+              var info = self.getReleaseInfo(r, releaseState);
+              return Boolean(info && info.hasNew);
+            }).length;
+          },
+          renderBadgeHtml: function (rec, releaseState, compact) {
+            var info = this.getReleaseInfo(rec, releaseState);
+            if (!info || !info.hasNew) return "";
+            if (compact) {
+              return '<span class="ott-new-ep-badge" title="' + esc(info.newCount + " new ep available") + '">NEW EP ' + info.nextEpisode + "</span>";
+            }
+            var txt = info.newCount > 1 ? "✦ New Ep " + info.nextEpisode + " (+" + info.newCount + ")" : "✦ New Ep " + info.nextEpisode + " Out";
+            return '<span class="new-ep-badge">' + esc(txt) + "</span>";
+          },
+          renderDetailBannerHtml: function (rec, releaseState) {
+            var info = this.getReleaseInfo(rec, releaseState);
+            if (!info) return "";
+            if (info.hasNew) {
+              return (
+                '<div id="detail-release-banner" class="release-banner">' +
+                '<span>✦ <strong>New Episode Available:</strong> Ep ' +
+                info.nextEpisode +
+                " of " +
+                info.latestEpisode +
+                " is ready (" +
+                info.newCount +
+                " unwatched)</span>" +
+                (info.nextRelease ? '<span class="hero-sub">Next: ' + esc(String(info.nextRelease).slice(0, 10)) + "</span>" : "") +
+                "</div>"
+              );
+            }
+            return "";
+          },
+          renderContinueToolbarHtml: function (records, releaseState, checking) {
+            if (!AppConfig.FEATURES.RELEASE_TRACKER) return "";
+            var ongoing = (Array.isArray(records) ? records : []).filter(function (r) { return r.status === "Ongoing"; });
+            if (!ongoing.length) return "";
+            var newCount = this.countNewReleases(ongoing, releaseState);
+            var statusTxt = checking
+              ? "Checking Anikoto & Kitsu for new episodes..."
+              : newCount > 0
+              ? '<strong style="color:#fda4af;">' + newCount + " airing " + (newCount === 1 ? "show has" : "shows have") + " new episodes available</strong>"
+              : "All " + ongoing.length + " ongoing shows checked";
+            return (
+              '<div id="continue-release-bar" class="release-toolbar-bar">' +
+              "<span>" + statusTxt + "</span>" +
+              '<button id="check-releases-btn" type="button" class="btn-ghost" style="height:28px;padding:0 10px;font-size:11px;" ' +
+              (checking ? "disabled" : "") +
+              ">" +
+              (checking ? "Checking..." : "↻ Check New Eps") +
+              "</button></div>"
+            );
+          },
+          checkOngoingReleases: function (deps, force) {
+            if (!AppConfig.FEATURES.RELEASE_TRACKER || !deps || !deps.state || !deps.state.bootstrap) {
+              return Promise.resolve(null);
+            }
+            var state = deps.state;
+            if (state.releasesChecking) return Promise.resolve(null);
+            var ongoing = (state.bootstrap.records || []).filter(function (r) { return r.status === "Ongoing"; });
+            if (!ongoing.length) return Promise.resolve(null);
+            if (!force) {
+              var cached = this.readCache();
+              if (cached && !this.isCacheStale()) {
+                state.releases = { byRow: cached.byRow || {}, byKey: cached.byKey || {} };
+                return Promise.resolve(state.releases);
+              }
+            }
+            state.releasesChecking = true;
+            if (state.tab === "continue" && typeof deps.render === "function") deps.render();
+            var payloadItems = ongoing.slice(0, 15).map(function (r) {
+              return {
+                row_number: r.row_number,
+                name: r.name,
+                status: r.status,
+                episode_watching_now: r.episode_watching_now,
+                episodes_in_season: r.episodes_in_season,
+                catalogue_source_url: r.catalogue_source_url,
+              };
+            });
+            var self = this;
+            return deps
+              .gasCall("omniverseCheckReleases", [payloadItems], force ? "Checking airing releases..." : null)
+              .then(function (res) {
+                if (res && res.ok) {
+                  state.releases = { byRow: res.byRow || {}, byKey: res.byKey || {} };
+                  self.writeCache(state.releases);
+                  if (force && typeof deps.pushToast === "function") {
+                    var cnt = self.countNewReleases(ongoing, state.releases);
+                    deps.pushToast("success", cnt > 0 ? cnt + " airing show(s) have new episodes available" : "All airing shows are up to date");
+                  }
+                }
+                return state.releases;
+              })
+              .catch(function (_err) {
+                return null;
+              })
+              .finally(function () {
+                state.releasesChecking = false;
+                if (typeof deps.render === "function") deps.render();
+                if (state.detail && state.detail.open && typeof deps.renderDetail === "function") deps.renderDetail();
+              });
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
@@ -6010,6 +6241,7 @@
           SmartSearch: SmartSearch,
           WatchStats: WatchStats,
           CustomLists: CustomLists,
+          ReleaseTracker: ReleaseTracker,
           SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
@@ -6073,6 +6305,7 @@
         const SmartSearch = window.OmniverseModules.SmartSearch;
         const WatchStats = window.OmniverseModules.WatchStats;
         const CustomLists = window.OmniverseModules.CustomLists;
+        const ReleaseTracker = window.OmniverseModules.ReleaseTracker;
         const {
           esc,
           normalizeTitle,
@@ -6122,6 +6355,8 @@
           updatingRows: {},
           enrichingRows: {},
           savingCustomTag: null,
+          releases: ReleaseTracker.readCache() || { byRow: {}, byKey: {} },
+          releasesChecking: false,
           syncCount: 0,
           search: {
             open: false,
@@ -6569,6 +6804,7 @@
               state.proxyConfigLoaded = true;
             }
             ClientCache.writeBootstrap(state.bootstrap);
+            void ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast, renderDetail: () => DetailModal.render() }, false);
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Failed to load watchlist.";
             if (hadBootstrap) {
@@ -6954,6 +7190,7 @@
                     <h4 class="card-title">${esc(safeName)}</h4>
                     <span class="status-badge ${statusBadgeClass(rec.status)}">${esc(rec.status)}</span>
                   </div>
+                  ${ReleaseTracker.renderBadgeHtml(rec, state.releases, false)}
                   <div class="meta-row">
                     ${rec.platform ? `<span class="tag">${esc(rec.platform)}</span>` : ""}
                     ${rec.genre ? `<span>${esc(rec.genre)}</span>` : ""}
@@ -7266,6 +7503,7 @@
                       : `<span class="poster-initials">${esc(initials)}</span>`
                   }
                   <div class="ott-poster-scrim"></div>
+                  ${ReleaseTracker.renderBadgeHtml(rec, state.releases, true)}
                   ${ratingTxt ? `<span class="ott-rating-badge">★ ${ratingTxt}</span>` : ""}
                   <span class="ott-ep-badge">${epLabel}</span>
                   <button type="button" class="ott-play-pill" data-watch-row="${rec.row_number}" aria-label="Play ${esc(safeName)}">▶</button>
@@ -7385,6 +7623,7 @@
                   </div>
                   <button id="continue-see-watchlist-btn" class="link-btn" type="button">All Watchlist →</button>
                 </div>
+                ${ReleaseTracker.renderContinueToolbarHtml(boot.records, state.releases, state.releasesChecking)}
                 ${
                   ongoing.length === 0
                     ? `<div class="empty-box">
@@ -8513,6 +8752,7 @@
                       </div>
 
                       ${notes ? `<div class="detail-notes-banner"><strong>Notes / Arc:</strong> ${esc(notes)}</div>` : ""}
+                      ${rec ? ReleaseTracker.renderDetailBannerHtml(rec, state.releases) : ""}
 
                       ${
                         synopsis
@@ -8912,6 +9152,9 @@
           });
           document.getElementById("continue-open-search-btn")?.addEventListener("click", () => SearchOverlay.open());
           document.getElementById("continue-open-add-btn")?.addEventListener("click", () => openAnimeModal(null, null));
+          document.getElementById("check-releases-btn")?.addEventListener("click", () => {
+            void ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast, renderDetail: () => DetailModal.render() }, true);
+          });
           document.getElementById("dash-open-proxy-btn")?.addEventListener("click", () => void openProxyModal());
 
           document.querySelectorAll("[data-status-pill]").forEach((btn) => {

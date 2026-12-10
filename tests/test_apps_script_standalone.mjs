@@ -4004,6 +4004,187 @@ test('STEP 4 Feature 5: Custom Lists/Tags persist in isolated Custom Lists sheet
   assert.equal(HomeFeed.render(state.bootstrap).includes('♥ Favorites'), false);
 });
 
+test('STEP 4 Feature 6: Release Tracker checks live airing shows via Anikoto/Kitsu, caches results, renders New Ep badges, and honors RELEASE_TRACKER flag', async () => {
+  let fetchCount = 0;
+  const anikotoLiveHtml = FILTER_HTML
+    .replace(/sakamoto-days-sfdxz/g, 'dandadan-airing')
+    .replace(/Sakamoto Days/g, 'Dandadan')
+    .replace(/<span>11<\/span>/g, '<span>14</span>');
+
+  const { sandbox: gs } = createAppsScriptSandbox({
+    fetchHandler: (url) => {
+      fetchCount += 1;
+      if (String(url).includes('anikoto.cz/filter')) {
+        return { status: 200, text: anikotoLiveHtml };
+      }
+      if (String(url).includes('kitsu.io/api/edge/anime')) {
+        return {
+          status: 200,
+          json: {
+            data: [
+              {
+                id: '991',
+                attributes: {
+                  canonicalTitle: 'Dandadan',
+                  status: 'current',
+                  episodeCount: 24,
+                  nextRelease: '2026-12-17T15:00:00Z',
+                },
+              },
+            ],
+          },
+        };
+      }
+      return { status: 404, text: 'Not found' };
+    },
+  });
+
+  const relRes = gs.omniverseCheckReleases([
+    {
+      row_number: 9,
+      name: 'Dandadan',
+      status: 'Ongoing',
+      episode_watching_now: 12,
+      episodes_in_season: 12,
+      catalogue_source_url: 'https://anikoto.cz/watch/dandadan-airing',
+    },
+  ]);
+  assert.equal(relRes.ok, true);
+  assert.equal(relRes.items.length, 1);
+  assert.equal(relRes.items[0].latest_episode, 14);
+  assert.equal(relRes.items[0].new_episodes_count, 2);
+  assert.equal(relRes.items[0].has_new_episode, true);
+  assert.equal(relRes.items[0].is_airing, true);
+  assert.equal(relRes.items[0].next_release, '2026-12-17T15:00:00Z');
+  assert.equal(fetchCount, 2);
+
+  // Second call hits CacheService without making external HTTP calls
+  const relCached = gs.omniverseCheckReleases([
+    {
+      row_number: 9,
+      name: 'Dandadan',
+      status: 'Ongoing',
+      episode_watching_now: 12,
+      episodes_in_season: 12,
+      catalogue_source_url: 'https://anikoto.cz/watch/dandadan-airing',
+    },
+  ]);
+  assert.equal(relCached.items[0].latest_episode, 14);
+  assert.equal(fetchCount, 2);
+
+  // Frontend UI & ReleaseTracker module
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const storageMap = new Map();
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    localStorage: mockLocalStorage,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    google: {
+      script: {
+        run: {
+          withSuccessHandler(fn) {
+            this._ok = fn;
+            return this;
+          },
+          withFailureHandler(fn) {
+            this._err = fn;
+            return this;
+          },
+          omniverseCheckReleases(items) {
+            this._ok(gs.omniverseCheckReleases(items));
+          },
+        },
+      },
+    },
+    window: {
+      localStorage: mockLocalStorage,
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_6 = { AppConfig, ReleaseTracker, renderAnimeCard, HomeFeed, ContinueWatchingView, state, gasCall, render, pushToast };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, ReleaseTracker, renderAnimeCard, HomeFeed, ContinueWatchingView, state, gasCall, render, pushToast } = sandbox.__step4_6;
+  assert.equal(AppConfig.FEATURES.RELEASE_TRACKER, true);
+
+  const records = [
+    {
+      row_number: 9,
+      name: 'Dandadan',
+      status: 'Ongoing',
+      episode_watching_now: 12,
+      episodes_in_season: 12,
+      progress_percent: 100,
+      genre: 'Action, Sci-Fi',
+      rating: 8.6,
+      catalogue_source_url: 'https://anikoto.cz/watch/dandadan-airing',
+    },
+    {
+      row_number: 10,
+      name: 'Completed Show',
+      status: 'Completed',
+      episode_watching_now: 24,
+      episodes_in_season: 24,
+      progress_percent: 100,
+      genre: 'Drama',
+      rating: 9.0,
+    },
+  ];
+  state.bootstrap = {
+    records,
+    kpis: { total_seasons: 2, completed_anime: 1, episodes_watched: 36, hours_watched: 14.4, active_series: 1, average_rating: 8.8 },
+    capacity: { used_slots: 2, total_slots: 69, reserved_remaining: 19 },
+    custom_lists: {},
+  };
+
+  await ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast }, true);
+  assert.equal(ReleaseTracker.countNewReleases(records, state.releases), 1);
+
+  // Badges appear on Library card, OTT poster card, Continue Watching toolbar, and Detail banner
+  assert.ok(renderAnimeCard(records[0]).includes('new-ep-badge'));
+  assert.ok(renderAnimeCard(records[0]).includes('New Ep 13 (+2)'));
+  assert.equal(renderAnimeCard(records[1]).includes('new-ep-badge'), false);
+  assert.ok(HomeFeed.renderPosterCard(records[0], { showProgress: true }).includes('ott-new-ep-badge'));
+  assert.ok(HomeFeed.renderPosterCard(records[0], { showProgress: true }).includes('NEW EP 13'));
+  assert.ok(ContinueWatchingView.render(state.bootstrap).includes('id="continue-release-bar"'));
+  assert.ok(ReleaseTracker.renderDetailBannerHtml(records[0], state.releases).includes('Ep 13 of 14 is ready'));
+  assert.ok(storageMap.has('omniverse_release_tracker_v1'));
+
+  // Flag toggle: RELEASE_TRACKER = false hides badges, banner, and toolbar cleanly
+  AppConfig.FEATURES.RELEASE_TRACKER = false;
+  assert.equal(renderAnimeCard(records[0]).includes('new-ep-badge'), false);
+  assert.equal(HomeFeed.renderPosterCard(records[0], { showProgress: true }).includes('ott-new-ep-badge'), false);
+  assert.equal(ContinueWatchingView.render(state.bootstrap).includes('id="continue-release-bar"'), false);
+  assert.equal(ReleaseTracker.renderDetailBannerHtml(records[0], state.releases), '');
+});
+
+
 
 
 

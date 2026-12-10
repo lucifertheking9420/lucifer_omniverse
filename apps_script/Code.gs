@@ -1872,6 +1872,8 @@ function dispatchAction_(action, payload) {
       return withScriptLock_(function () {
         return handleSetCustomTags_(payload);
       });
+    case 'checkReleases':
+      return handleCheckReleases_(payload && payload.items ? payload.items : payload);
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
@@ -3134,6 +3136,194 @@ function omniverseSetCustomTags(payload) {
     });
   } catch (err) {
     return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+/* ============================================================================
+ * STEP 4 Feature 6: Release Tracker (Anikoto + Kitsu parallel release check)
+ * ============================================================================ */
+
+function handleCheckReleases_(rawItems) {
+  var items = Array.isArray(rawItems) ? rawItems : [];
+  if (!items.length) {
+    try {
+      var boot = handleBootstrap_();
+      items = (boot && Array.isArray(boot.records) ? boot.records : []).filter(function (r) {
+        return r.status === 'Ongoing';
+      });
+    } catch (_bootErr) {
+      items = [];
+    }
+  }
+  var capped = items
+    .filter(function (it) { return it && String(it.name || it.title || '').trim(); })
+    .slice(0, 15);
+  if (!capped.length) {
+    return { ok: true, checked_at: new Date().toISOString(), items: [], byRow: {}, byKey: {} };
+  }
+
+  var ttlSec = 1800;
+  var nowIso = new Date().toISOString();
+  var results = [];
+  var uncached = [];
+
+  capped.forEach(function (it) {
+    var name = String(it.name || it.title || '').trim();
+    var slug = extractAnikotoSlug_(it.catalogue_source_url || it.source_url || it.slug || '');
+    var watchedEp = parseNonNegInt_(it.episode_watching_now, 0);
+    var sheetTotal = parseNonNegInt_(it.episodes_in_season, 0);
+    var cKey = watchCacheKey_('rel1:', (slug || name.toLowerCase()));
+    var cached = watchCacheGet_(cKey);
+    if (cached) {
+      var latCached = Math.max(Number(cached.latest_episode || 0), sheetTotal);
+      results.push({
+        row_number: it.row_number || it.rowNumber || null,
+        key: normalizeCustomListKey_(name),
+        name: name,
+        watched_episode: watchedEp,
+        sheet_total: sheetTotal,
+        latest_episode: latCached,
+        new_episodes_count: Math.max(0, latCached - watchedEp),
+        has_new_episode: Boolean(latCached > watchedEp && (cached.is_airing || String(it.status || 'Ongoing') === 'Ongoing')),
+        is_airing: Boolean(cached.is_airing),
+        next_release: cached.next_release || null,
+        source: cached.source || 'cache',
+        checked_at: cached.checked_at || nowIso,
+      });
+    } else {
+      uncached.push({
+        item: it,
+        name: name,
+        slug: slug,
+        watchedEp: watchedEp,
+        sheetTotal: sheetTotal,
+        cacheKey: cKey,
+      });
+    }
+  });
+
+  if (uncached.length) {
+    var reqs = [];
+    uncached.forEach(function (entry) {
+      var q = encodeURIComponent(entry.name);
+      reqs.push({
+        url: ANIKOTO_CONFIG.BASE_URL + '/filter?keyword=' + q,
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: true,
+        headers: watchHeaders_(false, null),
+      });
+      reqs.push({
+        url: 'https://kitsu.io/api/edge/anime?filter[text]=' + q + '&page[limit]=3',
+        method: 'get',
+        muteHttpExceptions: true,
+        followRedirects: true,
+        headers: { Accept: 'application/vnd.api+json', 'User-Agent': 'AnimeTrackerPersonalApp/1.0' },
+      });
+    });
+
+    var resps = watchFetchAllSafe_(reqs);
+    uncached.forEach(function (entry, idx) {
+      var aResp = resps[idx * 2];
+      var kResp = resps[idx * 2 + 1];
+      var anikotoLatest = 0;
+      if (aResp && !aResp._error && aResp.getResponseCode() >= 200 && aResp.getResponseCode() < 300) {
+        var parsed = parseAnikotoFilterHtml_(aResp.getContentText(), ANIKOTO_CONFIG.BASE_URL);
+        var matched = null;
+        if (entry.slug) {
+          matched = parsed.find(function (p) { return p.slug === entry.slug; }) || null;
+        }
+        if (!matched && parsed.length) {
+          var bestScore = -1;
+          parsed.forEach(function (p) {
+            var sc = watchTitleScore_(entry.name, p.title);
+            if (sc > bestScore) {
+              bestScore = sc;
+              matched = p;
+            }
+          });
+          if (bestScore < 50) matched = null;
+        }
+        if (matched) {
+          anikotoLatest = Math.max(matched.sub_count || 0, matched.dub_count || 0, matched.total_count || 0);
+        }
+      }
+
+      var isAiring = false;
+      var nextRelease = null;
+      var kitsuEpCount = 0;
+      if (kResp && !kResp._error && kResp.getResponseCode() >= 200 && kResp.getResponseCode() < 300) {
+        try {
+          var kData = JSON.parse(kResp.getContentText()).data || [];
+          var bestK = null;
+          var bestKScore = -1;
+          kData.forEach(function (kd) {
+            var attrs = kd.attributes || {};
+            var t = attrs.canonicalTitle || (attrs.titles && (attrs.titles.en || attrs.titles.en_jp)) || '';
+            var sc = watchTitleScore_(entry.name, t);
+            if (sc > bestKScore) {
+              bestKScore = sc;
+              bestK = attrs;
+            }
+          });
+          if (bestK && bestKScore >= 40) {
+            isAiring = String(bestK.status || '').toLowerCase() === 'current';
+            nextRelease = bestK.nextRelease ? String(bestK.nextRelease) : null;
+            kitsuEpCount = typeof bestK.episodeCount === 'number' ? bestK.episodeCount : 0;
+          }
+        } catch (_kErr) {}
+      }
+
+      var effectiveAiring = isAiring || String(entry.item.status || 'Ongoing') === 'Ongoing';
+      var liveLatest = anikotoLatest > 0 ? anikotoLatest : entry.sheetTotal;
+      var payloadCache = {
+        latest_episode: liveLatest,
+        kitsu_episode_count: kitsuEpCount,
+        is_airing: effectiveAiring,
+        next_release: nextRelease,
+        source: anikotoLatest > 0 ? 'anikoto' : (isAiring ? 'kitsu' : 'sheet'),
+        checked_at: nowIso,
+      };
+      watchCachePut_(entry.cacheKey, payloadCache, ttlSec);
+
+      var finalLatest = Math.max(liveLatest, entry.sheetTotal);
+      results.push({
+        row_number: entry.item.row_number || entry.item.rowNumber || null,
+        key: normalizeCustomListKey_(entry.name),
+        name: entry.name,
+        watched_episode: entry.watchedEp,
+        sheet_total: entry.sheetTotal,
+        latest_episode: finalLatest,
+        new_episodes_count: Math.max(0, finalLatest - entry.watchedEp),
+        has_new_episode: Boolean(finalLatest > entry.watchedEp && effectiveAiring),
+        is_airing: effectiveAiring,
+        next_release: nextRelease,
+        source: payloadCache.source,
+        checked_at: nowIso,
+      });
+    });
+  }
+
+  var byRow = {};
+  var byKey = {};
+  results.forEach(function (r) {
+    if (r.row_number) byRow[String(r.row_number)] = r;
+    if (r.key) byKey[r.key] = r;
+  });
+  return {
+    ok: true,
+    checked_at: nowIso,
+    items: results,
+    byRow: byRow,
+    byKey: byKey,
+  };
+}
+
+function omniverseCheckReleases(items) {
+  try {
+    return handleCheckReleases_(items);
+  } catch (err) {
+    return { ok: false, success: false, items: [], byRow: {}, byKey: {}, error: err && err.message ? err.message : String(err) };
   }
 }
 
