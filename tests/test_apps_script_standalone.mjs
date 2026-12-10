@@ -4383,6 +4383,119 @@ test('STEP 4 Feature 7: BackupExport exports/parses JSON & CSV, omniverseImportL
   assert.equal(skipRes.skipped, 2);
 });
 
+test('STEP 4 Feature 8: UserSettings persists theme accent, default landing tab, autoplay next, clears caches safely, and honors USER_SETTINGS flag', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(html.includes('id="pill-settings"'));
+
+  const storageMap = new Map();
+  storageMap.set('omniverse_bootstrap_cache_v1', JSON.stringify({ savedAt: Date.now(), data: { records: [] } }));
+  storageMap.set('omniverse_release_tracker_v1', JSON.stringify({ savedAt: Date.now(), byRow: {}, byKey: {} }));
+  storageMap.set('omniverse_resume_map_v1', JSON.stringify({ 't:dandadan': { episode: 5, timestamp: 120 } }));
+  storageMap.set('omniverse_watch_activity_v1', JSON.stringify({ days: { '2026-12-10': 2 }, seededFromResume: true }));
+
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+
+  const makeSandbox = () => {
+    const cssProps = {};
+    const attrs = {};
+    const sb = {
+      URL,
+      URLSearchParams,
+      Date,
+      setTimeout,
+      clearTimeout,
+      localStorage: mockLocalStorage,
+      navigator: { maxTouchPoints: 0, userAgent: '' },
+      window: {
+        localStorage: mockLocalStorage,
+        innerWidth: 390,
+        innerHeight: 844,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        history: { pushState: () => {}, back: () => {}, state: null },
+        getComputedStyle: () => ({ overflowX: 'visible' }),
+      },
+      document: {
+        readyState: 'loading',
+        activeElement: null,
+        body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+        documentElement: {
+          classList: { add: () => {}, remove: () => {}, contains: () => false },
+          style: { setProperty: (k, v) => { cssProps[k] = v; } },
+          setAttribute: (k, v) => { attrs[k] = v; },
+        },
+        addEventListener: () => {},
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+      },
+      __cssProps: cssProps,
+      __attrs: attrs,
+    };
+    sb.window.document = sb.document;
+    const code = `${extractCombinedInlineJs(html)}\n;this.__step4_8 = { AppConfig, UserSettings, state, detailEpisodeCache, render, init };`;
+    vm.runInNewContext(code, sb, { filename: 'Index.html' });
+    return sb;
+  };
+
+  const sb1 = makeSandbox();
+  const { AppConfig, UserSettings, state, detailEpisodeCache } = sb1.__step4_8;
+  assert.equal(AppConfig.FEATURES.USER_SETTINGS, true);
+  assert.equal(state.tab, 'dashboard');
+  assert.equal(state.player.autoNextEnabled, true);
+
+  // Save settings: emerald theme + watchlist default tab + autoplayNext=false
+  UserSettings.saveSettings({ accent: 'emerald', defaultTab: 'watchlist', autoplayNext: false });
+  assert.equal(sb1.__cssProps['--cyan'], '#34d399');
+  assert.equal(sb1.__cssProps['--indigo'], '#22d3ee');
+  assert.equal(sb1.__attrs['data-accent'], 'emerald');
+  assert.equal(UserSettings.getDefaultTab(), 'watchlist');
+  assert.equal(UserSettings.getAutoplayNext(), false);
+
+  // Settings HTML page renders all 4 setting groups
+  const pageHtml = UserSettings.renderPageHtml(state);
+  assert.ok(pageHtml.includes('id="settings-page"'));
+  assert.ok(pageHtml.includes('data-settings-accent="emerald"'));
+  assert.ok(pageHtml.includes('id="settings-default-tab"'));
+  assert.ok(pageHtml.includes('id="settings-autoplay-toggle"'));
+  assert.ok(pageHtml.includes('id="settings-clear-cache-btn"'));
+
+  // Clear cache removes bootstrap/release/episode caches while preserving resume, activity, and settings
+  detailEpisodeCache.set('slug:test', { episodes: [] });
+  let bootRefreshed = false;
+  await UserSettings.clearAppCache({
+    state,
+    detailEpisodeCache,
+    loadBootstrap: async (r) => { bootRefreshed = Boolean(r); },
+    pushToast: () => {},
+  });
+  assert.equal(bootRefreshed, true);
+  assert.equal(storageMap.has('omniverse_bootstrap_cache_v1'), false);
+  assert.equal(storageMap.has('omniverse_release_tracker_v1'), false);
+  assert.equal(detailEpisodeCache.size, 0);
+  assert.equal(storageMap.has('omniverse_resume_map_v1'), true);
+  assert.equal(storageMap.has('omniverse_watch_activity_v1'), true);
+  assert.equal(storageMap.has('omniverse_user_settings_v1'), true);
+
+  // Fresh app boot honors saved defaultTab, autoplayNext, and applies saved theme accent
+  const sb2 = makeSandbox();
+  assert.equal(sb2.__step4_8.state.tab, 'watchlist');
+  assert.equal(sb2.__step4_8.state.player.autoNextEnabled, false);
+  sb2.__step4_8.UserSettings.applyThemeAccent();
+  assert.equal(sb2.__cssProps['--cyan'], '#34d399');
+
+  // Flag toggle: USER_SETTINGS = false falls back cleanly
+  sb2.__step4_8.AppConfig.FEATURES.USER_SETTINGS = false;
+  assert.equal(sb2.__step4_8.UserSettings.getDefaultTab(), 'dashboard');
+  assert.equal(sb2.__step4_8.UserSettings.getAutoplayNext(), true);
+  assert.equal(sb2.__step4_8.UserSettings.renderPageHtml(sb2.__step4_8.state), '');
+});
+
+
 
 
 

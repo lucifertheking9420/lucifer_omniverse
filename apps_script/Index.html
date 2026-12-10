@@ -1351,6 +1351,56 @@
         font-size: 12px;
       }
 
+      /* STEP 4 Feature 8: Settings Page */
+      .settings-grid {
+        display: flex;
+        flex-direction: column;
+        gap: 12px;
+      }
+
+      .accent-swatches {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 8px;
+      }
+
+      .accent-swatch {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        height: 36px;
+        padding: 0 12px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.85);
+        color: var(--text);
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: border-color 0.15s ease, transform 0.12s ease;
+      }
+
+      .accent-swatch.active {
+        border-color: var(--cyan);
+        box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.25);
+      }
+
+      .accent-dot {
+        width: 14px;
+        height: 14px;
+        border-radius: 999px;
+      }
+
+      .settings-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+
       .detail-custom-tag-input {
         flex: 1 1 auto;
         min-width: 0;
@@ -4007,6 +4057,7 @@
               <button id="pill-continue-watching" type="button" class="pill-btn header-pill" data-quick-nav="continue" data-quick-filter="Ongoing">Continue Watching (0)</button>
               <button type="button" class="pill-btn header-pill" data-quick-filter="Plan to Watch">Plan to Watch</button>
               <button type="button" class="pill-btn header-pill" data-quick-filter="Completed">Completed</button>
+              <button id="pill-settings" type="button" class="pill-btn header-pill" data-quick-nav="settings">⚙ Settings</button>
             </div>
           </div>
         </div>
@@ -4231,6 +4282,7 @@
             MINUTES_PER_EPISODE: 24,
             RELEASES_KEY: "omniverse_release_tracker_v1",
             RELEASES_TTL_MS: 30 * 60 * 1000,
+            SETTINGS_KEY: "omniverse_user_settings_v1",
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
           CUSTOM_LISTS_SHEET_NAME: "Custom Lists",
@@ -4245,6 +4297,7 @@
             CUSTOM_LISTS: true,
             RELEASE_TRACKER: true,
             BACKUP_EXPORT: true,
+            USER_SETTINGS: true,
           },
         };
 
@@ -6522,11 +6575,355 @@
           },
         };
 
+        var UserSettings = {
+          ACCENT_THEMES: {
+            cyan: { label: "Cyan", primary: "#22d3ee", secondary: "#818cf8" },
+            indigo: { label: "Indigo", primary: "#818cf8", secondary: "#c084fc" },
+            emerald: { label: "Emerald", primary: "#34d399", secondary: "#22d3ee" },
+            amber: { label: "Amber", primary: "#fbbf24", secondary: "#fb7185" },
+            rose: { label: "Rose", primary: "#fb7185", secondary: "#f472b6" },
+          },
+          LANDING_TABS: [
+            { id: "dashboard", label: "Dashboard (Home)" },
+            { id: "watchlist", label: "Watchlist (Library)" },
+            { id: "continue", label: "Continue Watching" },
+            { id: "discover", label: "Discover" },
+            { id: "health", label: "Health & Stats" },
+          ],
+          DEFAULTS: {
+            accent: "cyan",
+            defaultTab: "dashboard",
+            autoplayNext: true,
+          },
+          readSettings: function () {
+            var base = Object.assign({}, this.DEFAULTS);
+            if (!AppConfig.FEATURES.USER_SETTINGS) return base;
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (!ls || typeof ls.getItem !== "function") return base;
+              var raw = ls.getItem(AppConfig.CACHE.SETTINGS_KEY);
+              if (!raw) return base;
+              var parsed = JSON.parse(raw);
+              if (!parsed || typeof parsed !== "object") return base;
+              if (parsed.accent && this.ACCENT_THEMES[parsed.accent]) base.accent = parsed.accent;
+              if (parsed.defaultTab && this.LANDING_TABS.some(function (t) { return t.id === parsed.defaultTab; })) {
+                base.defaultTab = parsed.defaultTab;
+              }
+              if (typeof parsed.autoplayNext === "boolean") base.autoplayNext = parsed.autoplayNext;
+              return base;
+            } catch (_err) {
+              return base;
+            }
+          },
+          saveSettings: function (patch) {
+            var next = Object.assign(this.readSettings(), patch || {});
+            if (!this.ACCENT_THEMES[next.accent]) next.accent = "cyan";
+            if (!this.LANDING_TABS.some(function (t) { return t.id === next.defaultTab; })) next.defaultTab = "dashboard";
+            next.autoplayNext = Boolean(next.autoplayNext);
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") {
+                ls.setItem(AppConfig.CACHE.SETTINGS_KEY, JSON.stringify(next));
+              }
+            } catch (_err) {}
+            this.applyThemeAccent(next.accent);
+            return next;
+          },
+          getDefaultTab: function () {
+            return AppConfig.FEATURES.USER_SETTINGS ? this.readSettings().defaultTab : "dashboard";
+          },
+          getAutoplayNext: function () {
+            return AppConfig.FEATURES.USER_SETTINGS ? this.readSettings().autoplayNext : true;
+          },
+          applyThemeAccent: function (accentId) {
+            var id = AppConfig.FEATURES.USER_SETTINGS ? (accentId || this.readSettings().accent) : "cyan";
+            var theme = this.ACCENT_THEMES[id] || this.ACCENT_THEMES.cyan;
+            try {
+              var docEl = typeof document !== "undefined" ? document.documentElement : null;
+              if (docEl && docEl.style && typeof docEl.style.setProperty === "function") {
+                docEl.style.setProperty("--cyan", theme.primary);
+                docEl.style.setProperty("--indigo", theme.secondary);
+              }
+              if (docEl && typeof docEl.setAttribute === "function") {
+                docEl.setAttribute("data-accent", id);
+              }
+            } catch (_err) {}
+            return theme;
+          },
+          clearAppCache: function (deps) {
+            ClientCache.clearBootstrap();
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.removeItem === "function") ls.removeItem(AppConfig.CACHE.RELEASES_KEY);
+            } catch (_err) {}
+            if (deps && deps.detailEpisodeCache && typeof deps.detailEpisodeCache.clear === "function") {
+              deps.detailEpisodeCache.clear();
+            }
+            if (deps && deps.state) {
+              deps.state.releases = { byRow: {}, byKey: {} };
+            }
+            if (deps && typeof deps.pushToast === "function") {
+              deps.pushToast("success", "App cache cleared — refreshing from Google Sheet...");
+            }
+            if (deps && typeof deps.loadBootstrap === "function") {
+              return deps.loadBootstrap(true);
+            }
+            return Promise.resolve();
+          },
+          renderPageHtml: function (state) {
+            if (!AppConfig.FEATURES.USER_SETTINGS) return "";
+            var s = this.readSettings();
+            var self = this;
+            var swatchesHtml = Object.keys(this.ACCENT_THEMES)
+              .map(function (id) {
+                var th = self.ACCENT_THEMES[id];
+                var act = s.accent === id ? "active" : "";
+                return (
+                  '<button type="button" class="accent-swatch ' +
+                  act +
+                  '" data-settings-accent="' +
+                  esc(id) +
+                  '"><span class="accent-dot" style="background:linear-gradient(135deg,' +
+                  th.primary +
+                  "," +
+                  th.secondary +
+                  ');"></span><span>' +
+                  esc(th.label) +
+                  "</span></button>"
+                );
+              })
+              .join("");
+            var tabOptions = this.LANDING_TABS.map(function (t) {
+              return '<option value="' + esc(t.id) + '" ' + (s.defaultTab === t.id ? "selected" : "") + ">" + esc(t.label) + "</option>";
+            }).join("");
+            var proxyReady = Boolean(state && state.proxyConfig && state.proxyConfig.configured);
+
+            return (
+              '<section id="settings-page" class="settings-grid" aria-label="App Settings">' +
+              '<div class="panel-card"><div class="section-header" style="margin:0;">' +
+              '<div><h3 style="margin:0;">App Settings</h3><p class="hero-sub">Customize appearance, startup view, playback &amp; local cache</p></div>' +
+              '<button id="settings-back-btn" type="button" class="btn-ghost">← Back</button>' +
+              "</div></div>" +
+              '<div class="panel-card"><h3>Theme Accent Color</h3>' +
+              '<p class="muted-note" style="margin-bottom:4px;">Applies across buttons, nav indicator, progress bars &amp; badges.</p>' +
+              '<div class="accent-swatches">' +
+              swatchesHtml +
+              "</div></div>" +
+              '<div class="panel-card"><h3>Startup &amp; Playback</h3>' +
+              '<div class="settings-row" style="margin-bottom:12px;">' +
+              '<div><div style="font-size:13px;font-weight:700;">Default Landing Tab</div><div class="hero-sub">Choose which screen opens when launching the app</div></div>' +
+              '<select id="settings-default-tab" class="smart-filter-select" aria-label="Default Landing Tab">' +
+              tabOptions +
+              "</select></div>" +
+              '<div class="settings-row">' +
+              '<div><div style="font-size:13px;font-weight:700;">Autoplay Next Episode</div><div class="hero-sub">Automatically advance after countdown when an episode ends</div></div>' +
+              '<button id="settings-autoplay-toggle" type="button" class="btn-chip ' +
+              (s.autoplayNext ? "btn-chip-cyan" : "btn-ghost") +
+              '" aria-pressed="' +
+              (s.autoplayNext ? "true" : "false") +
+              '">' +
+              (s.autoplayNext ? "ON" : "OFF") +
+              "</button></div></div>" +
+              '<div class="panel-card"><h3>Cache &amp; Proxy</h3>' +
+              '<div class="settings-row" style="margin-bottom:10px;">' +
+              '<div><div style="font-size:13px;font-weight:700;">Clear Cached Data</div><div class="hero-sub">Clears cached Sheet bootstrap, release tracker &amp; episode cache (keeps watch history)</div></div>' +
+              '<button id="settings-clear-cache-btn" type="button" class="btn-chip btn-chip-cyan">Clear Cache</button>' +
+              "</div>" +
+              '<div class="settings-row">' +
+              '<div><div style="font-size:13px;font-weight:700;">HLS Stream Proxy</div><div class="hero-sub">' +
+              (proxyReady ? "Mode A Ready (Cloudflare Worker configured)" : "Mode B Iframe Fallback") +
+              "</div></div>" +
+              '<button id="settings-open-proxy-btn" type="button" class="btn-ghost">Configure Proxy ⚙</button>' +
+              "</div></div>" +
+              "</section>"
+            );
+          },
+          bindPage: function (doc, deps) {
+            if (!AppConfig.FEATURES.USER_SETTINGS || !doc || !deps) return;
+            var self = this;
+            doc.querySelectorAll("[data-settings-accent]").forEach(function (btn) {
+              btn.onclick = function () {
+                var accent = btn.getAttribute("data-settings-accent");
+                var saved = self.saveSettings({ accent: accent });
+                if (typeof deps.pushToast === "function") deps.pushToast("success", "Theme accent set to " + (self.ACCENT_THEMES[saved.accent]?.label || saved.accent));
+                if (typeof deps.render === "function") deps.render();
+              };
+            });
+            var tabSel = doc.getElementById("settings-default-tab");
+            if (tabSel) {
+              tabSel.onchange = function (e) {
+                var saved = self.saveSettings({ defaultTab: e.target.value });
+                if (typeof deps.pushToast === "function") deps.pushToast("success", "Default landing tab saved (" + saved.defaultTab + ")");
+              };
+            }
+            var autoBtn = doc.getElementById("settings-autoplay-toggle");
+            if (autoBtn) {
+              autoBtn.onclick = function () {
+                var cur = self.readSettings();
+                var saved = self.saveSettings({ autoplayNext: !cur.autoplayNext });
+                if (deps.state && deps.state.player) {
+                  deps.state.player.autoNextEnabled = saved.autoplayNext;
+                }
+                if (typeof deps.pushToast === "function") deps.pushToast("success", "Autoplay Next: " + (saved.autoplayNext ? "ON" : "OFF"));
+                if (typeof deps.render === "function") deps.render();
+              };
+            }
+            var clearBtn = doc.getElementById("settings-clear-cache-btn");
+            if (clearBtn) {
+              clearBtn.onclick = function () {
+                void self.clearAppCache(deps);
+              };
+            }
+            var proxyBtn = doc.getElementById("settings-open-proxy-btn");
+            if (proxyBtn && typeof deps.openProxyModal === "function") {
+              proxyBtn.onclick = function () { void deps.openProxyModal(); };
+            }
+            var backBtn = doc.getElementById("settings-back-btn");
+            if (backBtn && typeof deps.navigateTo === "function") {
+              backBtn.onclick = function () {
+                deps.navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" });
+              };
+            }
+          },
+        };
+
+        var HomeFeedCore = {
+          pickSpotlightRecord: function (records) {
+            if (!Array.isArray(records) || records.length === 0) return null;
+            var ongoing = records.filter(function (r) { return r.status === "Ongoing"; });
+            if (ongoing.length > 0) {
+              var started = ongoing.filter(function (r) { return (Number(r.episode_watching_now) || 0) > 0; });
+              if (started.length > 0) {
+                return started.slice().sort(function (a, b) { return (b.progress_percent || 0) - (a.progress_percent || 0); })[0];
+              }
+              return ongoing[0];
+            }
+            var plan = records.filter(function (r) { return r.status === "Plan to Watch"; });
+            if (plan.length > 0) return plan[0];
+            var completed = records.filter(function (r) { return r.status === "Completed"; });
+            if (completed.length > 0) {
+              return completed.slice().sort(function (a, b) { return (b.rating ?? -1) - (a.rating ?? -1); })[0];
+            }
+            return records[0];
+          },
+          renderSpotlight: function (rec) {
+            if (!rec) {
+              return (
+                '<section class="spotlight-card" style="padding:20px;"><div class="spotlight-scrim"></div>' +
+                '<div class="spotlight-info" style="position:relative;z-index:1;">' +
+                '<span class="spotlight-eyebrow">LUCIFER OMNIVERSE</span>' +
+                '<h2 class="spotlight-title">Your Anime Universe Awaits</h2>' +
+                '<p class="hero-sub">Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.</p>' +
+                '<div class="spotlight-actions"><button id="home-empty-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>' +
+                '<button id="home-empty-add-btn" type="button" class="btn-ghost">+ Add Anime</button></div></div></section>'
+              );
+            }
+            var safeName = String(rec.name || "Untitled");
+            var initials = safeName.split(/\s+/).slice(0, 2).map(function (w) { return w[0] || ""; }).join("").toUpperCase() || "?";
+            var ratingTxt = formatRatingText(rec.rating);
+            var poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
+            var epNow = Number(rec.episode_watching_now) || 0;
+            var epTotal = Number(rec.episodes_in_season) || 0;
+            var pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
+            var resumeEp = resolveResumeEpisode(rec);
+            var eyebrow = rec.status === "Ongoing" && epNow > 0 ? "▶ Resume Watching" : rec.status === "Ongoing" ? "▶ Continue Series" : rec.status === "Plan to Watch" ? "★ Up Next" : "★ Top Pick";
+            var primaryLabel = rec.status === "Ongoing" && epNow > 0 ? "▶ Resume Ep " + resumeEp : rec.status === "Completed" ? "▶ Rewatch Ep 1" : "▶ Watch Ep " + resumeEp;
+            return (
+              '<section class="spotlight-card" data-detail-row="' + rec.row_number + '" role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
+              (poster ? '<div class="spotlight-bg" style="background-image:url(\'' + esc(poster) + '\')"></div>' : "") +
+              '<div class="spotlight-scrim"></div><div class="spotlight-content"><div class="spotlight-poster">' +
+              (poster ? '<img src="' + esc(poster) + '" alt="' + esc(safeName) + '" />' : '<span class="poster-initials">' + esc(initials) + "</span>") +
+              '</div><div class="spotlight-info"><span class="spotlight-eyebrow">' + eyebrow + '</span><h2 class="spotlight-title">' + esc(safeName) + "</h2>" +
+              '<div class="spotlight-meta">' +
+              (ratingTxt ? '<span style="color:var(--amber);font-weight:800;">★ ' + ratingTxt + "</span>" : "") +
+              (rec.catalogue_release_year ? "<span>" + rec.catalogue_release_year + "</span>" : "") +
+              (rec.genre ? "<span>• " + esc(rec.genre) + "</span>" : "") +
+              '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>Ep ' + epNow + " / " + (epTotal || "?") + "</span><span>" + pct + '%</span></div>' +
+              '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
+              '<div class="spotlight-actions"><button type="button" class="btn-watch" data-watch-row="' + rec.row_number + '">' + primaryLabel + "</button>" +
+              '<button type="button" class="btn-ghost" data-detail-row-btn="' + rec.row_number + '">ⓘ More Info</button></div></div></div></section>'
+            );
+          },
+          renderPosterCard: function (rec, opts) {
+            var showProgress = Boolean(opts && opts.showProgress);
+            var releases = (opts && opts.releases) || null;
+            var safeName = String((rec && rec.name) || "Untitled");
+            var initials = safeName.split(/\s+/).slice(0, 2).map(function (w) { return w[0] || ""; }).join("").toUpperCase() || "?";
+            var ratingTxt = formatRatingText(rec && rec.rating);
+            var poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
+            var epNow = Number(rec.episode_watching_now) || 0;
+            var epTotal = Number(rec.episodes_in_season) || 0;
+            var pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
+            var epLabel = showProgress || rec.status === "Ongoing" ? "Ep " + epNow + "/" + (epTotal || "?") : epTotal > 0 ? epTotal + " eps" : esc(rec.status);
+            var subLine = rec.genre ? String(rec.genre).split(",")[0].trim() : rec.catalogue_release_year ? String(rec.catalogue_release_year) : rec.status;
+            return (
+              '<article class="ott-poster-card" data-detail-row="' + rec.row_number + '" role="button" tabindex="0" aria-label="View details for ' + esc(safeName) + '">' +
+              '<div class="ott-poster-frame">' +
+              (poster ? '<img src="' + esc(poster) + '" alt="' + esc(safeName) + '" loading="lazy" />' : '<span class="poster-initials">' + esc(initials) + "</span>") +
+              '<div class="ott-poster-scrim"></div>' +
+              ReleaseTracker.renderBadgeHtml(rec, releases, true) +
+              (ratingTxt ? '<span class="ott-rating-badge">★ ' + ratingTxt + "</span>" : "") +
+              '<span class="ott-ep-badge">' + epLabel + "</span>" +
+              '<button type="button" class="ott-play-pill" data-watch-row="' + rec.row_number + '" aria-label="Play ' + esc(safeName) + '">▶</button>' +
+              (showProgress || rec.status === "Ongoing" ? '<div class="ott-poster-progress"><div class="ott-poster-progress-fill" style="width:' + pct + '%"></div></div>' : "") +
+              '</div><h4 class="ott-poster-title">' + esc(safeName) + '</h4><span class="ott-poster-sub">' + esc(subLine) + "</span></article>"
+            );
+          },
+          renderCarouselSection: function (title, recs, opts) {
+            var o = opts || {};
+            var self = this;
+            return (
+              '<section class="ott-section"><div class="section-header" style="margin-bottom:2px;"><h3 class="section-title">' +
+              esc(title) + " (" + recs.length + ")</h3>" +
+              (o.actionId && recs.length ? '<button id="' + esc(o.actionId) + '" class="link-btn" type="button">' + esc(o.actionLabel) + "</button>" : "") +
+              "</div>" +
+              (recs.length === 0
+                ? o.emptyHtml || '<div class="empty-box">Nothing here yet.</div>'
+                : '<div class="ott-carousel">' + recs.map(function (r) { return self.renderPosterCard(r, { showProgress: o.showProgress, releases: o.releases }); }).join("") + "</div>") +
+              "</section>"
+            );
+          },
+          render: function (boot, opts) {
+            var o = opts || {};
+            var safeBoot = boot || {};
+            var records = Array.isArray(safeBoot.records) ? safeBoot.records : [];
+            var kpis = safeBoot.kpis || {};
+            var cap = safeBoot.capacity || {};
+            var ongoing = records.filter(function (r) { return r.status === "Ongoing"; });
+            var watchLater = records.filter(function (r) { return r.status === "Plan to Watch"; });
+            var topRatedCompleted = records.filter(function (r) { return r.status === "Completed"; }).sort(function (a, b) { return (b.rating ?? -1) - (a.rating ?? -1) || a.row_number - b.row_number; });
+            var spotlight = this.pickSpotlightRecord(records);
+            var favs = AppConfig.FEATURES.CUSTOM_LISTS ? records.filter(function (r) { return CustomLists.hasTag(r, "Favorites", safeBoot.custom_lists); }) : [];
+            var extra = buildHomeOttRows(records);
+            var self = this;
+            return (
+              this.renderSpotlight(spotlight) +
+              (ongoing.length > 0 ? this.renderCarouselSection("Up Next", ongoing, { actionId: "home-see-continue-btn", actionLabel: "Continue Watching (" + ongoing.length + ") →", showProgress: true, releases: o.releases }) : "") +
+              this.renderCarouselSection("Plan to Watch", watchLater, { actionId: "home-see-plan-btn", actionLabel: "See all →", emptyHtml: '<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new anime.</div>', releases: o.releases }) +
+              (favs.length > 0 ? this.renderCarouselSection("♥ Favorites", favs, { actionId: "home-see-favorites-btn", actionLabel: "View Favorites (" + favs.length + ") →", releases: o.releases }) : "") +
+              (topRatedCompleted.length > 0 ? this.renderCarouselSection("Top Rated & Completed", topRatedCompleted, { actionId: "home-see-completed-btn", actionLabel: "See all →", releases: o.releases }) : "") +
+              (extra.topRated.length > 0 ? this.renderCarouselSection("Top Rated", extra.topRated, { releases: o.releases }) : "") +
+              (extra.recentlyAdded.length > 0 ? this.renderCarouselSection("Recently Added", extra.recentlyAdded, { releases: o.releases }) : "") +
+              extra.genreRows.map(function (g) { return self.renderCarouselSection(g.genre, g.records, { releases: o.releases }); }).join("") +
+              '<section class="home-stats-strip" aria-label="Watchlist Summary">' +
+              '<div class="home-stat-pill"><div class="home-stat-label">Seasons</div><div class="home-stat-val">' + (kpis.total_seasons ?? records.length) + "</div></div>" +
+              '<div class="home-stat-pill"><div class="home-stat-label">Completed</div><div class="home-stat-val">' + (kpis.completed_anime ?? 0) + "</div></div>" +
+              '<div class="home-stat-pill"><div class="home-stat-label">Episodes</div><div class="home-stat-val">' + (kpis.episodes_watched ?? 0) + "</div></div>" +
+              '<div class="home-stat-pill"><div class="home-stat-label">Hours</div><div class="home-stat-val">' + (kpis.hours_watched ?? 0) + "</div></div>" +
+              '<div class="home-stat-pill"><div class="home-stat-label">Ongoing</div><div class="home-stat-val">' + (kpis.active_series ?? ongoing.length) + "</div></div>" +
+              '<div class="home-stat-pill"><div class="home-stat-label">Avg ★</div><div class="home-stat-val">' + (kpis.average_rating ?? 0) + "</div></div></section>" +
+              '<section class="home-meta-bar"><span>Sheet Slots: <strong>' + (cap.used_slots ?? records.length) + "/" + (cap.total_slots ?? 69) + "</strong> (Reserved " + (cap.reserved_remaining ?? 0) + " free)</span>" +
+              "<span>" + (o.proxyReady ? "HLS Proxy: Mode A Ready" : "Mode B Iframe") + ' • <button id="dash-open-proxy-btn" type="button" class="link-btn">Configure ⚙</button></span></section>'
+            );
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
           SkeletonUI: SkeletonUI,
           HomeHelpers: { buildHomeOttRows: buildHomeOttRows },
+          HomeFeedCore: HomeFeedCore,
           EpisodeListView: EpisodeListView,
           AutoResume: AutoResume,
           AutoWatch: AutoWatch,
@@ -6535,6 +6932,7 @@
           CustomLists: CustomLists,
           ReleaseTracker: ReleaseTracker,
           BackupExport: BackupExport,
+          UserSettings: UserSettings,
           SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
@@ -6600,6 +6998,7 @@
         const CustomLists = window.OmniverseModules.CustomLists;
         const ReleaseTracker = window.OmniverseModules.ReleaseTracker;
         const BackupExport = window.OmniverseModules.BackupExport;
+        const UserSettings = window.OmniverseModules.UserSettings;
         const {
           esc,
           normalizeTitle,
@@ -6616,7 +7015,7 @@
 
         const state = {
           domain: "anime",
-          tab: "dashboard",
+          tab: UserSettings.getDefaultTab(),
           watchlistFilter: "All",
           watchlistListTag: "All",
           watchlistGenre: "All",
@@ -6711,7 +7110,7 @@
             lockHintVisible: false,
             settingsOpen: false,
             aspectFit: "contain",
-            autoNextEnabled: true,
+            autoNextEnabled: UserSettings.getAutoplayNext(),
             autoTrack85Enabled: false,
             trackPromptDismissedEp: null,
             track85TriggeredEp: null,
@@ -7660,249 +8059,13 @@
         /* ============================================================================
          * MODULAR OTT HOME, CONTINUE WATCHING & DEDICATED SEARCH OVERLAY
          * ============================================================================ */
+        const HomeFeedCore = window.OmniverseModules.HomeFeedCore;
         const HomeFeed = {
-          pickSpotlightRecord(records) {
-            if (!Array.isArray(records) || records.length === 0) return null;
-            const ongoing = records.filter((r) => r.status === "Ongoing");
-            if (ongoing.length > 0) {
-              const started = ongoing.filter((r) => (Number(r.episode_watching_now) || 0) > 0);
-              if (started.length > 0) {
-                return [...started].sort((a, b) => (b.progress_percent || 0) - (a.progress_percent || 0))[0];
-              }
-              return ongoing[0];
-            }
-            const plan = records.filter((r) => r.status === "Plan to Watch");
-            if (plan.length > 0) return plan[0];
-            const completed = records.filter((r) => r.status === "Completed");
-            if (completed.length > 0) {
-              return [...completed].sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1))[0];
-            }
-            return records[0];
-          },
-          renderSpotlight(rec) {
-            if (!rec) {
-              return `
-                <section class="spotlight-card" style="padding:20px;">
-                  <div class="spotlight-scrim"></div>
-                  <div class="spotlight-info" style="position:relative;z-index:1;">
-                    <span class="spotlight-eyebrow">LUCIFER OMNIVERSE</span>
-                    <h2 class="spotlight-title">Your Anime Universe Awaits</h2>
-                    <p class="hero-sub">Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.</p>
-                    <div class="spotlight-actions">
-                      <button id="home-empty-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>
-                      <button id="home-empty-add-btn" type="button" class="btn-ghost">+ Add Anime</button>
-                    </div>
-                  </div>
-                </section>
-              `;
-            }
-            const safeName = String(rec.name || "Untitled");
-            const initials =
-              safeName
-                .split(/\s+/)
-                .slice(0, 2)
-                .map((w) => w[0] || "")
-                .join("")
-                .toUpperCase() || "?";
-            const ratingTxt = formatRatingText(rec.rating);
-            const poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
-            const epNow = Number(rec.episode_watching_now) || 0;
-            const epTotal = Number(rec.episodes_in_season) || 0;
-            const pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
-            const resumeEp = resolveResumeEpisode(rec);
-            const eyebrow =
-              rec.status === "Ongoing" && epNow > 0
-                ? "▶ Resume Watching"
-                : rec.status === "Ongoing"
-                ? "▶ Continue Series"
-                : rec.status === "Plan to Watch"
-                ? "★ Up Next"
-                : "★ Top Pick";
-            const primaryLabel =
-              rec.status === "Ongoing" && epNow > 0
-                ? `▶ Resume Ep ${resumeEp}`
-                : rec.status === "Completed"
-                ? "▶ Rewatch Ep 1"
-                : `▶ Watch Ep ${resumeEp}`;
-
-            return `
-              <section class="spotlight-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="Spotlight: ${esc(safeName)}">
-                ${poster ? `<div class="spotlight-bg" style="background-image:url('${esc(poster)}')"></div>` : ""}
-                <div class="spotlight-scrim"></div>
-                <div class="spotlight-content">
-                  <div class="spotlight-poster">
-                    ${
-                      poster
-                        ? `<img src="${esc(poster)}" alt="${esc(safeName)}" />`
-                        : `<span class="poster-initials">${esc(initials)}</span>`
-                    }
-                  </div>
-                  <div class="spotlight-info">
-                    <span class="spotlight-eyebrow">${eyebrow}</span>
-                    <h2 class="spotlight-title">${esc(safeName)}</h2>
-                    <div class="spotlight-meta">
-                      ${ratingTxt ? `<span style="color:var(--amber);font-weight:800;">★ ${ratingTxt}</span>` : ""}
-                      ${rec.catalogue_release_year ? `<span>${rec.catalogue_release_year}</span>` : ""}
-                      ${rec.genre ? `<span>• ${esc(rec.genre)}</span>` : ""}
-                    </div>
-                    <div class="spotlight-progress">
-                      <div class="progress-row" style="margin-top:0;">
-                        <span>Ep ${epNow} / ${epTotal || "?"}</span>
-                        <span>${pct}%</span>
-                      </div>
-                      <div class="progress-track">
-                        <div class="progress-fill" style="width:${pct}%"></div>
-                      </div>
-                    </div>
-                    <div class="spotlight-actions">
-                      <button type="button" class="btn-watch" data-watch-row="${rec.row_number}">${primaryLabel}</button>
-                      <button type="button" class="btn-ghost" data-detail-row-btn="${rec.row_number}">ⓘ More Info</button>
-                    </div>
-                  </div>
-                </div>
-              </section>
-            `;
-          },
-          renderPosterCard(rec, { showProgress = false } = {}) {
-            const safeName = String(rec?.name || "Untitled");
-            const initials =
-              safeName
-                .split(/\s+/)
-                .slice(0, 2)
-                .map((w) => w[0] || "")
-                .join("")
-                .toUpperCase() || "?";
-            const ratingTxt = formatRatingText(rec?.rating);
-            const poster = rec.resolved_poster_url || rec.catalogue_poster_url || "";
-            const epNow = Number(rec.episode_watching_now) || 0;
-            const epTotal = Number(rec.episodes_in_season) || 0;
-            const pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
-            const epLabel = showProgress || rec.status === "Ongoing"
-              ? `Ep ${epNow}/${epTotal || "?"}`
-              : epTotal > 0
-              ? `${epTotal} eps`
-              : esc(rec.status);
-            const subLine = rec.genre
-              ? String(rec.genre).split(",")[0].trim()
-              : rec.catalogue_release_year
-              ? String(rec.catalogue_release_year)
-              : rec.status;
-
-            return `
-              <article class="ott-poster-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(safeName)}">
-                <div class="ott-poster-frame">
-                  ${
-                    poster
-                      ? `<img src="${esc(poster)}" alt="${esc(safeName)}" loading="lazy" />`
-                      : `<span class="poster-initials">${esc(initials)}</span>`
-                  }
-                  <div class="ott-poster-scrim"></div>
-                  ${ReleaseTracker.renderBadgeHtml(rec, state.releases, true)}
-                  ${ratingTxt ? `<span class="ott-rating-badge">★ ${ratingTxt}</span>` : ""}
-                  <span class="ott-ep-badge">${epLabel}</span>
-                  <button type="button" class="ott-play-pill" data-watch-row="${rec.row_number}" aria-label="Play ${esc(safeName)}">▶</button>
-                  ${
-                    showProgress || rec.status === "Ongoing"
-                      ? `<div class="ott-poster-progress"><div class="ott-poster-progress-fill" style="width:${pct}%"></div></div>`
-                      : ""
-                  }
-                </div>
-                <h4 class="ott-poster-title">${esc(safeName)}</h4>
-                <span class="ott-poster-sub">${esc(subLine)}</span>
-              </article>
-            `;
-          },
-          renderCarouselSection(title, recs, { actionId = "", actionLabel = "", showProgress = false, emptyHtml = "" } = {}) {
-            return `
-              <section class="ott-section">
-                <div class="section-header" style="margin-bottom:2px;">
-                  <h3 class="section-title">${esc(title)} (${recs.length})</h3>
-                  ${actionId && recs.length ? `<button id="${esc(actionId)}" class="link-btn" type="button">${esc(actionLabel)}</button>` : ""}
-                </div>
-                ${
-                  recs.length === 0
-                    ? emptyHtml || `<div class="empty-box">Nothing here yet.</div>`
-                    : `<div class="ott-carousel">${recs.map((r) => this.renderPosterCard(r, { showProgress })).join("")}</div>`
-                }
-              </section>
-            `;
-          },
-          render(boot) {
-            const safeBoot = boot || {};
-            const records = Array.isArray(safeBoot.records) ? safeBoot.records : [];
-            const kpis = safeBoot.kpis || {};
-            const cap = safeBoot.capacity || {};
-            const ongoing = records.filter((r) => r.status === "Ongoing");
-            const watchLater = records.filter((r) => r.status === "Plan to Watch");
-            const topRatedCompleted = records
-              .filter((r) => r.status === "Completed")
-              .sort((a, b) => (b.rating ?? -1) - (a.rating ?? -1) || a.row_number - b.row_number);
-            const spotlight = this.pickSpotlightRecord(records);
-
-            return `
-              ${this.renderSpotlight(spotlight)}
-
-              ${
-                ongoing.length > 0
-                  ? this.renderCarouselSection("Up Next", ongoing, {
-                      actionId: "home-see-continue-btn",
-                      actionLabel: `Continue Watching (${ongoing.length}) →`,
-                      showProgress: true,
-                    })
-                  : ""
-              }
-
-              ${this.renderCarouselSection("Plan to Watch", watchLater, {
-                actionId: "home-see-plan-btn",
-                actionLabel: "See all →",
-                emptyHtml: `<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new anime.</div>`,
-              })}
-
-              ${(() => {
-                const favs = AppConfig.FEATURES.CUSTOM_LISTS
-                  ? records.filter((r) => CustomLists.hasTag(r, "Favorites", safeBoot.custom_lists))
-                  : [];
-                return favs.length > 0
-                  ? this.renderCarouselSection("♥ Favorites", favs, {
-                      actionId: "home-see-favorites-btn",
-                      actionLabel: `View Favorites (${favs.length}) →`,
-                    })
-                  : "";
-              })()}
-
-              ${
-                topRatedCompleted.length > 0
-                  ? this.renderCarouselSection("Top Rated & Completed", topRatedCompleted, {
-                      actionId: "home-see-completed-btn",
-                      actionLabel: "See all →",
-                    })
-                  : ""
-              }
-
-              ${(() => {
-                const extra = window.OmniverseModules.HomeHelpers.buildHomeOttRows(records);
-                return [
-                  extra.topRated.length > 0 ? this.renderCarouselSection("Top Rated", extra.topRated) : "",
-                  extra.recentlyAdded.length > 0 ? this.renderCarouselSection("Recently Added", extra.recentlyAdded) : "",
-                  ...extra.genreRows.map((g) => this.renderCarouselSection(g.genre, g.records)),
-                ].join("");
-              })()}
-
-              <section class="home-stats-strip" aria-label="Watchlist Summary">
-                <div class="home-stat-pill"><div class="home-stat-label">Seasons</div><div class="home-stat-val">${kpis.total_seasons ?? records.length}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Completed</div><div class="home-stat-val">${kpis.completed_anime ?? 0}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Episodes</div><div class="home-stat-val">${kpis.episodes_watched ?? 0}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Hours</div><div class="home-stat-val">${kpis.hours_watched ?? 0}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Ongoing</div><div class="home-stat-val">${kpis.active_series ?? ongoing.length}</div></div>
-                <div class="home-stat-pill"><div class="home-stat-label">Avg ★</div><div class="home-stat-val">${kpis.average_rating ?? 0}</div></div>
-              </section>
-
-              <section class="home-meta-bar">
-                <span>Sheet Slots: <strong>${cap.used_slots ?? records.length}/${cap.total_slots ?? 69}</strong> (Reserved ${cap.reserved_remaining ?? 0} free)</span>
-                <span>${isProxyConfigured() ? "HLS Proxy: Mode A Ready" : "Mode B Iframe"} • <button id="dash-open-proxy-btn" type="button" class="link-btn">Configure ⚙</button></span>
-              </section>
-            `;
-          },
+          pickSpotlightRecord: (records) => HomeFeedCore.pickSpotlightRecord(records),
+          renderSpotlight: (rec) => HomeFeedCore.renderSpotlight(rec),
+          renderPosterCard: (rec, opts = {}) => HomeFeedCore.renderPosterCard(rec, { ...opts, releases: opts.releases || state.releases }),
+          renderCarouselSection: (title, recs, opts = {}) => HomeFeedCore.renderCarouselSection(title, recs, { ...opts, releases: opts.releases || state.releases }),
+          render: (boot) => HomeFeedCore.render(boot, { releases: state.releases, proxyReady: isProxyConfigured() }),
         };
 
         const ContinueWatchingView = {
@@ -8402,9 +8565,12 @@
                   <h3 style="margin:0;">System Diagnostics</h3>
                   <p class="hero-sub">Standalone Apps Script → ${esc(ANIME_TAB)}</p>
                 </div>
-                <button id="run-health-btn" type="button" class="btn-ghost" ${state.healthLoading ? "disabled" : ""}>${
-                  state.healthLoading ? "Checking..." : "Run Check"
-                }</button>
+                <div class="btn-group">
+                  ${AppConfig.FEATURES.USER_SETTINGS ? `<button id="health-open-settings-btn" type="button" class="btn-ghost">⚙ Settings</button>` : ""}
+                  <button id="run-health-btn" type="button" class="btn-ghost" ${state.healthLoading ? "disabled" : ""}>${
+                    state.healthLoading ? "Checking..." : "Run Check"
+                  }</button>
+                </div>
               </div>
             </div>
             ${state.healthError ? `<div class="alert-error">${esc(state.healthError)}</div>` : ""}
@@ -8491,6 +8657,11 @@
               continuePill.textContent = `Continue Watching (${ongoingCount})`;
               continuePill.classList.toggle("active", state.domain === "anime" && state.tab === "continue");
             }
+            const settingsPill = document.getElementById("pill-settings");
+            if (settingsPill) {
+              settingsPill.classList.toggle("hidden", !AppConfig.FEATURES.USER_SETTINGS);
+              settingsPill.classList.toggle("active", state.domain === "anime" && state.tab === "settings");
+            }
 
             document.querySelectorAll("[data-quick-filter]").forEach((btn) => {
               if (btn.getAttribute("data-quick-nav") === "continue") return;
@@ -8534,6 +8705,14 @@
                 } else {
                   navigateTo({ domain: "anime", tab: "continue", watchlistFilter: "Ongoing" });
                 }
+              };
+            }
+            const settingsPillBtn = document.getElementById("pill-settings");
+            if (settingsPillBtn) {
+              settingsPillBtn.onclick = () => {
+                if (state.detail.open) DetailModal.close(false);
+                if (state.search.open) SearchOverlay.close(false);
+                navigateTo({ domain: "anime", tab: state.tab === "settings" ? "dashboard" : "settings", watchlistFilter: state.watchlistFilter });
               };
             }
             document.querySelectorAll("[data-quick-filter]").forEach((btn) => {
@@ -9209,6 +9388,8 @@
           try {
             if (state.domain === "movies") {
               main.innerHTML = renderMoviesSoon();
+            } else if (state.tab === "settings" && AppConfig.FEATURES.USER_SETTINGS) {
+              main.innerHTML = UserSettings.renderPageHtml(state);
             } else if (state.tab === "health") {
               main.innerHTML = renderHealth();
             } else if (state.tab === "discover") {
@@ -9497,7 +9678,11 @@
             navigateTo({ domain: state.domain, tab: "health", watchlistFilter: state.watchlistFilter })
           );
           document.getElementById("run-health-btn")?.addEventListener("click", () => void loadHealth());
+          document.getElementById("health-open-settings-btn")?.addEventListener("click", () =>
+            navigateTo({ domain: "anime", tab: "settings", watchlistFilter: state.watchlistFilter })
+          );
           BackupExport.bindPanel(document, { state, gasCall, loadBootstrap, pushToast });
+          UserSettings.bindPage(document, { state, render, loadBootstrap, pushToast, detailEpisodeCache, navigateTo, openProxyModal });
           document.getElementById("back-to-anime-btn")?.addEventListener("click", () =>
             navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" })
           );
@@ -9757,6 +9942,9 @@
           });
 
           try {
+            UserSettings.applyThemeAccent();
+          } catch {}
+          try {
             setupEdgeSwipeBack();
           } catch (err) {
             console.error("Swipe init error:", err);
@@ -9771,8 +9959,10 @@
             state.bootstrap = normalizeBootstrapPayload(cachedBoot);
             state.loading = false;
             render();
+            if (state.tab === "health") void loadHealth();
             void loadBootstrap(true);
           } else {
+            if (state.tab === "health") void loadHealth();
             void loadBootstrap(false);
           }
         }
@@ -9853,7 +10043,7 @@
               lockHintVisible: false,
               settingsOpen: false,
               aspectFit: "contain",
-              autoNextEnabled: true,
+              autoNextEnabled: UserSettings.getAutoplayNext(),
               autoTrack85Enabled: false,
               trackPromptDismissedEp: null,
               track85TriggeredEp: null,
