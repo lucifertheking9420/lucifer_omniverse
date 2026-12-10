@@ -25,6 +25,8 @@ const APP_ICON_URL = 'https://raw.githubusercontent.com/lucifertheking9420/lucif
 // Unified global configuration constants (single source of truth; legacy CONFIG / OMNIVERSE_CONFIG aliases preserved)
 const APP_CONFIG = {
   SHEET_NAME: 'Anime Watchlist',
+  CUSTOM_LISTS_SHEET_NAME: 'Custom Lists',
+  CUSTOM_LIST_TAGS: ['Favorites', 'Rewatch', 'Dropped', 'On Hold'],
   HEADER_ROW: 8,
   MIN_RECORD_ROW: 9,
   MAX_RECORD_ROW: 77,
@@ -1668,6 +1670,8 @@ var OMNIVERSE_CONFIG = {
   },
   ALLOWED_STATUSES: APP_CONFIG.VALID_STATUSES,
   PROTECTED_COLS: APP_CONFIG.PROTECTED_COLS,
+  CUSTOM_LISTS_SHEET_NAME: APP_CONFIG.CUSTOM_LISTS_SHEET_NAME,
+  CUSTOM_LIST_TAGS: APP_CONFIG.CUSTOM_LIST_TAGS,
 };
 
 var SheetCacheService = {
@@ -1862,6 +1866,12 @@ function dispatchAction_(action, payload) {
       return withScriptLock_(function () {
         return handleEnrich_(payload);
       });
+    case 'getCustomLists':
+      return handleGetCustomLists_();
+    case 'setCustomTags':
+      return withScriptLock_(function () {
+        return handleSetCustomTags_(payload);
+      });
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
@@ -1924,12 +1934,20 @@ function handleBootstrap_(options) {
     }
   }
 
+  var customListsByKey = {};
+  try {
+    customListsByKey = readCustomListsMap_(ctx.ss).byKey;
+  } catch (_customErr) {
+    customListsByKey = {};
+  }
+
   var result = {
     ok: true,
     domain: 'anime',
     kpis: kpis.summary,
     records: records,
     capacity: computeCapacity_(populatedRows),
+    custom_lists: customListsByKey,
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),
     cached: false,
@@ -2948,6 +2966,174 @@ function omniverseSearchKitsu(query, limit) {
     return handleSearchKitsu_({ q: String(query || ''), limit: limit || 8 });
   } catch (err) {
     return { ok: false, success: false, results: [], error: err && err.message ? err.message : String(err) };
+  }
+}
+
+/* ============================================================================
+ * STEP 4 Feature 5: Custom Lists / Tags ('Custom Lists' isolated sheet)
+ * ============================================================================ */
+
+function normalizeCustomListKey_(name) {
+  return String(name || '')
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+function normalizeCustomTags_(rawTags) {
+  var list = Array.isArray(rawTags)
+    ? rawTags
+    : String(rawTags || '')
+        .split(',')
+        .map(function (s) { return s.trim(); });
+  var canonical = {};
+  (APP_CONFIG.CUSTOM_LIST_TAGS || []).forEach(function (t) {
+    canonical[t.toLowerCase()] = t;
+  });
+  var seen = {};
+  var out = [];
+  list.forEach(function (raw) {
+    var clean = String(raw || '').replace(/[\r\n,]+/g, ' ').trim().slice(0, 32);
+    if (!clean) return;
+    var lk = clean.toLowerCase();
+    if (seen[lk]) return;
+    seen[lk] = true;
+    out.push(canonical[lk] || clean);
+  });
+  return out.slice(0, 10);
+}
+
+function getCustomListsSheet_(ss, createIfMissing) {
+  if (!ss) return null;
+  var name = APP_CONFIG.CUSTOM_LISTS_SHEET_NAME || 'Custom Lists';
+  var sheet = ss.getSheetByName(name);
+  if (!sheet && createIfMissing) {
+    sheet = ss.insertSheet(name);
+    sheet.getRange(1, 1, 1, 5).setValues([['Anime Key', 'Anime Name', 'Row Number', 'Tags', 'Updated At']]);
+    if (typeof sheet.setFrozenRows === 'function') sheet.setFrozenRows(1);
+    try {
+      var hdr = sheet.getRange(1, 1, 1, 5);
+      if (typeof hdr.setFontWeight === 'function') hdr.setFontWeight('bold');
+    } catch (_hdrErr) {}
+  }
+  return sheet || null;
+}
+
+function readCustomListsMap_(ss) {
+  var sheet = getCustomListsSheet_(ss, false);
+  var byKey = {};
+  var items = [];
+  if (!sheet) return { byKey: byKey, items: items };
+  var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 0;
+  if (lastRow < 2) return { byKey: byKey, items: items };
+  var values = sheet.getRange(2, 1, lastRow - 1, 5).getValues();
+  for (var i = 0; i < values.length; i++) {
+    var row = values[i] || [];
+    var animeName = String(row[1] || '').trim();
+    var key = normalizeCustomListKey_(row[0] || animeName);
+    var tags = normalizeCustomTags_(row[3]);
+    if (!key || tags.length === 0) continue;
+    var rowNum = parseInt(row[2], 10);
+    var entry = {
+      sheet_row: i + 2,
+      key: key,
+      name: animeName || key,
+      row_number: !isNaN(rowNum) && rowNum > 0 ? rowNum : null,
+      tags: tags,
+      updated_at: row[4] ? String(row[4]) : '',
+    };
+    byKey[key] = entry;
+    items.push(entry);
+  }
+  return { byKey: byKey, items: items };
+}
+
+function handleGetCustomLists_() {
+  var ctx = getAnimeSheet_();
+  var data = readCustomListsMap_(ctx.ss);
+  return {
+    ok: true,
+    sheet_name: APP_CONFIG.CUSTOM_LISTS_SHEET_NAME || 'Custom Lists',
+    tags_catalog: APP_CONFIG.CUSTOM_LIST_TAGS || [],
+    items: data.items,
+    byKey: data.byKey,
+  };
+}
+
+function handleSetCustomTags_(payload) {
+  var p = payload || {};
+  var name = String(p.name || '').trim();
+  if (!name) {
+    throw makeError_('Anime name is required to update custom tags.', 'validation_rule_error', 422);
+  }
+  var key = normalizeCustomListKey_(name);
+  if (!key) {
+    throw makeError_('Invalid anime key for custom tags.', 'validation_rule_error', 422);
+  }
+  var ctx = getAnimeSheet_();
+  var sheet = getCustomListsSheet_(ctx.ss, true);
+  var existingData = readCustomListsMap_(ctx.ss);
+  var current = existingData.byKey[key];
+  var nextTags;
+  if (p.toggleTag) {
+    var toggleClean = normalizeCustomTags_([p.toggleTag])[0];
+    if (!toggleClean) {
+      throw makeError_('Invalid custom tag name.', 'validation_rule_error', 422);
+    }
+    var curList = (current && current.tags ? current.tags : []).slice();
+    var idx = curList.findIndex(function (t) { return t.toLowerCase() === toggleClean.toLowerCase(); });
+    if (idx >= 0) curList.splice(idx, 1);
+    else curList.push(toggleClean);
+    nextTags = normalizeCustomTags_(curList);
+  } else {
+    nextTags = normalizeCustomTags_(p.tags || []);
+  }
+
+  var rowNumInt = parseInt(p.rowNumber, 10);
+  var safeRowNum = !isNaN(rowNumInt) && rowNumInt > 0 ? rowNumInt : (current && current.row_number ? current.row_number : '');
+  var nowIso = new Date().toISOString();
+
+  if (current && current.sheet_row) {
+    if (nextTags.length === 0) {
+      if (typeof sheet.deleteRow === 'function') {
+        sheet.deleteRow(current.sheet_row);
+      } else {
+        sheet.getRange(current.sheet_row, 1, 1, 5).setValues([['', '', '', '', '']]);
+      }
+    } else {
+      sheet.getRange(current.sheet_row, 1, 1, 5).setValues([[key, name, safeRowNum, nextTags.join(', '), nowIso]]);
+    }
+  } else if (nextTags.length > 0) {
+    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    sheet.getRange(nextRow, 1, 1, 5).setValues([[key, name, safeRowNum, nextTags.join(', '), nowIso]]);
+  }
+
+  SheetCacheService.invalidateBootstrap();
+  var refreshed = readCustomListsMap_(ctx.ss);
+  return {
+    ok: true,
+    sheet_name: APP_CONFIG.CUSTOM_LISTS_SHEET_NAME || 'Custom Lists',
+    item: refreshed.byKey[key] || { key: key, name: name, row_number: safeRowNum || null, tags: [], updated_at: nowIso },
+    byKey: refreshed.byKey,
+  };
+}
+
+function omniverseGetCustomLists() {
+  try {
+    return handleGetCustomLists_();
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseSetCustomTags(payload) {
+  try {
+    return withScriptLock_(function () {
+      return handleSetCustomTags_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
   }
 }
 

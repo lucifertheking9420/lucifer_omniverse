@@ -1145,6 +1145,166 @@
         border-top: 1px solid rgba(30, 41, 59, 0.8);
       }
 
+      /* STEP 4 Feature 5: Custom Lists / Tags */
+      .watchlist-list-pills {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        align-items: center;
+        margin: 0 0 10px;
+      }
+
+      .watchlist-list-label {
+        font-size: 10px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+        margin-right: 2px;
+      }
+
+      .custom-tags-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 5px;
+        margin-top: 5px;
+      }
+
+      .custom-tag-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 700;
+        border: 1px solid var(--border);
+        background: rgba(30, 41, 59, 0.78);
+        color: #cbd5e1;
+      }
+
+      .custom-tag-pill.ctag-favorites {
+        background: rgba(244, 63, 94, 0.16);
+        border-color: rgba(244, 63, 94, 0.4);
+        color: #fda4af;
+      }
+
+      .custom-tag-pill.ctag-rewatch {
+        background: rgba(34, 211, 238, 0.14);
+        border-color: rgba(34, 211, 238, 0.4);
+        color: #67e8f9;
+      }
+
+      .custom-tag-pill.ctag-dropped {
+        background: rgba(244, 63, 94, 0.12);
+        border-color: rgba(251, 113, 133, 0.35);
+        color: #fecdd3;
+      }
+
+      .custom-tag-pill.ctag-on-hold {
+        background: rgba(245, 158, 11, 0.14);
+        border-color: rgba(245, 158, 11, 0.38);
+        color: #fcd34d;
+      }
+
+      .custom-tag-pill.ctag-custom {
+        background: rgba(129, 140, 248, 0.16);
+        border-color: rgba(129, 140, 248, 0.38);
+        color: #c7d2fe;
+      }
+
+      .detail-custom-tags-bar {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+        margin: 0 16px 14px;
+        padding: 11px 12px;
+        border-radius: 14px;
+        border: 1px solid rgba(51, 65, 85, 0.75);
+        background: rgba(15, 23, 42, 0.65);
+      }
+
+      .detail-custom-tags-head {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 8px;
+        font-size: 11px;
+        font-weight: 800;
+        text-transform: uppercase;
+        letter-spacing: 0.06em;
+        color: var(--muted);
+      }
+
+      .detail-custom-tags-chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 7px;
+      }
+
+      .detail-tag-chip {
+        height: 30px;
+        padding: 0 11px;
+        border-radius: 999px;
+        border: 1px solid var(--border);
+        background: rgba(17, 24, 39, 0.9);
+        color: var(--muted);
+        font-family: inherit;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: transform 0.12s ease, border-color 0.15s ease, background 0.15s ease;
+      }
+
+      .detail-tag-chip.active.ctag-favorites {
+        background: rgba(244, 63, 94, 0.22);
+        border-color: rgba(244, 63, 94, 0.58);
+        color: #fecdd3;
+      }
+
+      .detail-tag-chip.active.ctag-rewatch {
+        background: rgba(34, 211, 238, 0.2);
+        border-color: rgba(34, 211, 238, 0.58);
+        color: #a5f3fc;
+      }
+
+      .detail-tag-chip.active.ctag-dropped {
+        background: rgba(244, 63, 94, 0.18);
+        border-color: rgba(251, 113, 133, 0.5);
+        color: #fecdd3;
+      }
+
+      .detail-tag-chip.active.ctag-on-hold {
+        background: rgba(245, 158, 11, 0.2);
+        border-color: rgba(245, 158, 11, 0.52);
+        color: #fde68a;
+      }
+
+      .detail-tag-chip.active.ctag-custom {
+        background: rgba(129, 140, 248, 0.22);
+        border-color: rgba(129, 140, 248, 0.55);
+        color: #e0e7ff;
+      }
+
+      .detail-custom-tag-form {
+        display: flex;
+        gap: 6px;
+        align-items: center;
+      }
+
+      .detail-custom-tag-input {
+        flex: 1 1 auto;
+        min-width: 0;
+        height: 30px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        background: rgba(11, 15, 23, 0.85);
+        color: var(--text);
+        font-family: inherit;
+        font-size: 11px;
+        padding: 0 10px;
+      }
+
       .empty-box {
         border-radius: 16px;
         border: 1px dashed #334155;
@@ -4012,6 +4172,8 @@
             MINUTES_PER_EPISODE: 24,
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
+          CUSTOM_LISTS_SHEET_NAME: "Custom Lists",
+          CUSTOM_LIST_TAGS: ["Favorites", "Rewatch", "Dropped", "On Hold"],
           FEATURES: {
             CLIENT_CACHE: true,
             LOADING_SKELETONS: true,
@@ -4019,6 +4181,7 @@
             AUTO_WATCH: true,
             SMART_SEARCH: true,
             WATCH_STATS: true,
+            CUSTOM_LISTS: true,
           },
         };
 
@@ -4098,6 +4261,7 @@
               reserved_used: 0,
               reserved_remaining: 19,
             },
+            custom_lists: (boot && boot.custom_lists && typeof boot.custom_lists === "object") ? boot.custom_lists : {},
           });
         }
 
@@ -5614,6 +5778,227 @@
           },
         };
 
+        var CustomLists = {
+          normalizeKey: function (name) {
+            return String(name || "")
+              .toLowerCase()
+              .replace(/['’]/g, "")
+              .replace(/[^a-z0-9]+/g, " ")
+              .trim();
+          },
+          tagMeta: function (tag) {
+            var lk = String(tag || "").trim().toLowerCase();
+            if (lk === "favorites") return { icon: "♥", cls: "ctag-favorites" };
+            if (lk === "rewatch") return { icon: "↻", cls: "ctag-rewatch" };
+            if (lk === "dropped") return { icon: "✕", cls: "ctag-dropped" };
+            if (lk === "on hold") return { icon: "⏸", cls: "ctag-on-hold" };
+            return { icon: "🏷", cls: "ctag-custom" };
+          },
+          getTagsForName: function (name, customListsMap) {
+            if (!AppConfig.FEATURES.CUSTOM_LISTS) return [];
+            var key = this.normalizeKey(name);
+            if (!key || !customListsMap || typeof customListsMap !== "object") return [];
+            var entry = customListsMap[key];
+            return entry && Array.isArray(entry.tags) ? entry.tags.slice() : [];
+          },
+          hasTag: function (rec, tag, customListsMap) {
+            if (!AppConfig.FEATURES.CUSTOM_LISTS || !rec || !tag || tag === "All") return true;
+            var target = String(tag).trim().toLowerCase();
+            var tags = this.getTagsForName(rec.name || rec.title, customListsMap);
+            return tags.some(function (t) { return String(t).trim().toLowerCase() === target; });
+          },
+          getAllTagNames: function (records, customListsMap) {
+            var base = (AppConfig.CUSTOM_LIST_TAGS || ["Favorites", "Rewatch", "Dropped", "On Hold"]).slice();
+            var seen = {};
+            base.forEach(function (t) { seen[t.toLowerCase()] = t; });
+            var recs = Array.isArray(records) ? records : [];
+            var self = this;
+            recs.forEach(function (r) {
+              self.getTagsForName(r && r.name, customListsMap).forEach(function (t) {
+                var lk = String(t).toLowerCase();
+                if (!seen[lk]) {
+                  seen[lk] = t;
+                  base.push(t);
+                }
+              });
+            });
+            return base;
+          },
+          countByTag: function (records, customListsMap) {
+            var recs = Array.isArray(records) ? records : [];
+            var tags = this.getAllTagNames(recs, customListsMap);
+            var self = this;
+            return tags.map(function (t) {
+              var count = recs.filter(function (r) { return self.hasTag(r, t, customListsMap); }).length;
+              return { tag: t, count: count };
+            });
+          },
+          renderTagBadgesHtml: function (tags) {
+            if (!AppConfig.FEATURES.CUSTOM_LISTS || !Array.isArray(tags) || tags.length === 0) return "";
+            var self = this;
+            return (
+              '<div class="custom-tags-row">' +
+              tags
+                .map(function (t) {
+                  var meta = self.tagMeta(t);
+                  return '<span class="custom-tag-pill ' + meta.cls + '">' + meta.icon + " " + esc(t) + "</span>";
+                })
+                .join("") +
+              "</div>"
+            );
+          },
+          renderWatchlistListPillsHtml: function (records, customListsMap, activeTag) {
+            if (!AppConfig.FEATURES.CUSTOM_LISTS) return "";
+            var counts = this.countByTag(records, customListsMap);
+            var self = this;
+            var active = activeTag || "All";
+            var chips = [
+              '<button type="button" class="pill-btn ' + (active === "All" ? "active" : "") + '" data-list-tag-pill="All">All Lists</button>',
+            ].concat(
+              counts.map(function (item) {
+                var meta = self.tagMeta(item.tag);
+                var isAct = active.toLowerCase() === item.tag.toLowerCase();
+                return (
+                  '<button type="button" class="pill-btn ' +
+                  (isAct ? "active" : "") +
+                  '" data-list-tag-pill="' +
+                  esc(item.tag) +
+                  '">' +
+                  meta.icon +
+                  " " +
+                  esc(item.tag) +
+                  " (" +
+                  item.count +
+                  ")</button>"
+                );
+              })
+            );
+            return '<div id="watchlist-list-pills" class="watchlist-list-pills"><span class="watchlist-list-label">Lists</span>' + chips.join("") + "</div>";
+          },
+          renderDetailTagBarHtml: function (name, customListsMap, busyTag) {
+            if (!AppConfig.FEATURES.CUSTOM_LISTS || !name) return "";
+            var activeTags = this.getTagsForName(name, customListsMap);
+            var activeSet = {};
+            activeTags.forEach(function (t) { activeSet[String(t).toLowerCase()] = true; });
+            var catalog = (AppConfig.CUSTOM_LIST_TAGS || ["Favorites", "Rewatch", "Dropped", "On Hold"]).slice();
+            activeTags.forEach(function (t) {
+              if (!catalog.some(function (c) { return c.toLowerCase() === String(t).toLowerCase(); })) {
+                catalog.push(t);
+              }
+            });
+            var self = this;
+            var chipsHtml = catalog
+              .map(function (tag) {
+                var isAct = Boolean(activeSet[tag.toLowerCase()]);
+                var meta = self.tagMeta(tag);
+                var isBusy = busyTag && busyTag.toLowerCase() === tag.toLowerCase();
+                return (
+                  '<button type="button" class="detail-tag-chip ' +
+                  (isAct ? "active " : "") +
+                  meta.cls +
+                  '" data-toggle-custom-tag="' +
+                  esc(tag) +
+                  '" ' +
+                  (busyTag ? "disabled" : "") +
+                  ">" +
+                  (isBusy ? "Saving..." : meta.icon + " " + esc(tag)) +
+                  "</button>"
+                );
+              })
+              .join("");
+            return (
+              '<section id="detail-custom-tags-bar" class="detail-custom-tags-bar" aria-label="Custom Lists &amp; Tags">' +
+              '<div class="detail-custom-tags-head"><span>Custom Lists</span><span>Saved to \'' +
+              esc(AppConfig.CUSTOM_LISTS_SHEET_NAME || "Custom Lists") +
+              "' tab</span></div>" +
+              '<div class="detail-custom-tags-chips">' +
+              chipsHtml +
+              "</div>" +
+              '<div class="detail-custom-tag-form">' +
+              '<input id="detail-custom-tag-input" type="text" class="detail-custom-tag-input" maxlength="32" placeholder="Add custom tag (e.g. Peak, Co-op)..." ' +
+              (busyTag ? "disabled" : "") +
+              " />" +
+              '<button id="detail-custom-tag-add-btn" type="button" class="btn-ghost" style="height:30px;padding:0 10px;font-size:11px;" ' +
+              (busyTag ? "disabled" : "") +
+              ">+ Tag</button>" +
+              "</div>" +
+              "</section>"
+            );
+          },
+          toggleTagForAnime: function (deps, animeName, rowNumber, tag) {
+            var cleanName = String(animeName || "").trim();
+            var cleanTag = String(tag || "").trim();
+            var state = deps && deps.state;
+            if (!cleanName || !cleanTag || !state || state.savingCustomTag) return Promise.resolve();
+            state.savingCustomTag = cleanTag;
+            if (state.detail && state.detail.open && typeof deps.renderDetail === "function") deps.renderDetail();
+            var self = this;
+            return deps
+              .gasCall(
+                "omniverseSetCustomTags",
+                [{ name: cleanName, rowNumber: rowNumber || null, toggleTag: cleanTag }],
+                "Updating '" + cleanTag + "' tag for " + cleanName + "..."
+              )
+              .then(function (res) {
+                if (!state.bootstrap) state.bootstrap = normalizeBootstrapPayload({});
+                if (res && res.byKey && typeof res.byKey === "object") {
+                  state.bootstrap.custom_lists = res.byKey;
+                }
+                ClientCache.writeBootstrap(state.bootstrap);
+                var activeNow = self.getTagsForName(cleanName, state.bootstrap.custom_lists);
+                var hasIt = activeNow.some(function (t) { return String(t).toLowerCase() === cleanTag.toLowerCase(); });
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast("success", hasIt ? "Added '" + cleanName + "' to " + cleanTag : "Removed '" + cleanName + "' from " + cleanTag);
+                }
+                if (typeof deps.render === "function") deps.render();
+              })
+              .catch(function (err) {
+                if (typeof deps.pushToast === "function") {
+                  deps.pushToast("error", err && err.message ? err.message : "Failed to update custom list tag.");
+                }
+              })
+              .finally(function () {
+                state.savingCustomTag = null;
+                if (state.detail && state.detail.open && typeof deps.renderDetail === "function") deps.renderDetail();
+              });
+          },
+          bindDetailEvents: function (modal, rec, deps) {
+            if (!modal || !deps) return;
+            var self = this;
+            modal.querySelectorAll("[data-toggle-custom-tag]").forEach(function (btn) {
+              btn.addEventListener("click", function () {
+                var tag = btn.getAttribute("data-toggle-custom-tag");
+                if (tag) void self.toggleTagForAnime(deps, deps.state.detail.title, rec ? rec.row_number : null, tag);
+              });
+            });
+            var tagAddBtn = modal.querySelector("#detail-custom-tag-add-btn");
+            var tagInput = modal.querySelector("#detail-custom-tag-input");
+            var submitCustomTag = function () {
+              var raw = String((tagInput && tagInput.value) || "").trim();
+              if (!raw) return;
+              if (tagInput) tagInput.value = "";
+              void self.toggleTagForAnime(deps, deps.state.detail.title, rec ? rec.row_number : null, raw);
+            };
+            if (tagAddBtn) tagAddBtn.addEventListener("click", submitCustomTag);
+            if (tagInput) {
+              tagInput.addEventListener("keydown", function (ev) {
+                if (ev.key === "Enter") {
+                  ev.preventDefault();
+                  submitCustomTag();
+                }
+              });
+            }
+          },
+          bindWatchlistListPills: function (doc, state, renderFn) {
+            doc.querySelectorAll("[data-list-tag-pill]").forEach(function (btn) {
+              btn.onclick = function () {
+                state.watchlistListTag = btn.getAttribute("data-list-tag-pill") || "All";
+                renderFn();
+              };
+            });
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
@@ -5624,6 +6009,7 @@
           AutoWatch: AutoWatch,
           SmartSearch: SmartSearch,
           WatchStats: WatchStats,
+          CustomLists: CustomLists,
           SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
@@ -5686,6 +6072,7 @@
         const AutoWatch = window.OmniverseModules.AutoWatch;
         const SmartSearch = window.OmniverseModules.SmartSearch;
         const WatchStats = window.OmniverseModules.WatchStats;
+        const CustomLists = window.OmniverseModules.CustomLists;
         const {
           esc,
           normalizeTitle,
@@ -5704,6 +6091,7 @@
           domain: "anime",
           tab: "dashboard",
           watchlistFilter: "All",
+          watchlistListTag: "All",
           watchlistGenre: "All",
           watchlistYear: "All",
           watchlistMinRating: 0,
@@ -5733,6 +6121,7 @@
           addingCatalogKey: null,
           updatingRows: {},
           enrichingRows: {},
+          savingCustomTag: null,
           syncCount: 0,
           search: {
             open: false,
@@ -6545,6 +6934,9 @@
             rec.status === "Ongoing" && rec.episode_watching_now > 0
               ? `▶ Resume Ep ${resumeEp}`
               : "▶ Watch Now";
+          const customTagBadges = CustomLists.renderTagBadgesHtml(
+            CustomLists.getTagsForName(rec.name, state.bootstrap?.custom_lists)
+          );
 
           return `
             <article class="anime-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(safeName)}">
@@ -6567,6 +6959,7 @@
                     ${rec.genre ? `<span>${esc(rec.genre)}</span>` : ""}
                     ${rec.catalogue_release_year ? `<span>• ${rec.catalogue_release_year}</span>` : ""}
                   </div>
+                  ${customTagBadges}
                   ${rec.notes ? `<p class="notes-line">${esc(rec.notes)}</p>` : ""}
                 </div>
                 <div>
@@ -6716,7 +7109,14 @@
         }
 
         function getWatchlistFilteredSorted(records) {
-          return SmartSearch.filterAndSortRecords(records, {
+          const listTag = AppConfig.FEATURES.CUSTOM_LISTS ? state.watchlistListTag : "All";
+          const scoped =
+            listTag && listTag !== "All"
+              ? (Array.isArray(records) ? records : []).filter((r) =>
+                  CustomLists.hasTag(r, listTag, state.bootstrap?.custom_lists)
+                )
+              : records;
+          return SmartSearch.filterAndSortRecords(scoped, {
             query: state.watchlistQuery,
             status: state.watchlistFilter,
             genre: state.watchlistGenre,
@@ -6925,6 +7325,18 @@
                 actionLabel: "See all →",
                 emptyHtml: `<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new anime.</div>`,
               })}
+
+              ${(() => {
+                const favs = AppConfig.FEATURES.CUSTOM_LISTS
+                  ? records.filter((r) => CustomLists.hasTag(r, "Favorites", safeBoot.custom_lists))
+                  : [];
+                return favs.length > 0
+                  ? this.renderCarouselSection("♥ Favorites", favs, {
+                      actionId: "home-see-favorites-btn",
+                      actionLabel: `View Favorites (${favs.length}) →`,
+                    })
+                  : "";
+              })()}
 
               ${
                 topRatedCompleted.length > 0
@@ -7340,6 +7752,11 @@
         function renderWatchlist(boot) {
           const q = state.watchlistQuery;
           const filtered = getWatchlistFilteredSorted(boot.records);
+          const listPillsHtml = CustomLists.renderWatchlistListPillsHtml(
+            boot.records,
+            boot.custom_lists,
+            state.watchlistListTag
+          );
           const toolbarHtml = SmartSearch.renderWatchlistToolbarHtml({
             records: boot.records,
             query: q,
@@ -7353,6 +7770,7 @@
           });
           return `
             ${toolbarHtml}
+            ${listPillsHtml}
             <div id="watchlist-search-container">
               ${renderWatchlistResults(filtered, q)}
             </div>
@@ -7362,6 +7780,10 @@
         function renderWatchlistResults(filtered, q) {
           let listHtml = "";
           if (filtered.length === 0) {
+            const activeListLabel =
+              AppConfig.FEATURES.CUSTOM_LISTS && state.watchlistListTag !== "All"
+                ? `List: ${state.watchlistListTag}`
+                : "";
             listHtml = AppConfig.FEATURES.SMART_SEARCH
               ? SmartSearch.renderNoResultsHtml({
                   query: q,
@@ -7369,6 +7791,9 @@
                   genre: state.watchlistGenre,
                   year: state.watchlistYear,
                   minRating: state.watchlistMinRating,
+                  description: activeListLabel
+                    ? `No anime in "${state.watchlistListTag}" match your current search or filters.`
+                    : undefined,
                   resetBtnId: "watchlist-reset-filters-btn",
                   altBtnId: q.trim() ? "watchlist-empty-search-anikoto" : "",
                   altBtnLabel: q.trim() ? `Search Anikoto for "${q.trim()}" →` : "",
@@ -7934,6 +8359,14 @@
               if (state.detail.open) this.render();
             }
           },
+          toggleCustomTag(animeName, rowNumber, tag) {
+            return CustomLists.toggleTagForAnime(
+              { state, gasCall, render, pushToast, renderDetail: () => this.render() },
+              animeName,
+              rowNumber,
+              tag
+            );
+          },
           refreshEpisodeListOnly() {
             const listEl = document.getElementById("detail-ep-list");
             if (!listEl) return;
@@ -8131,6 +8564,8 @@
                     }
                   </section>
 
+                  ${CustomLists.renderDetailTagBarHtml(title, state.bootstrap?.custom_lists, state.savingCustomTag)}
+
                   ${epSectionHtml}
                 </div>
               </div>
@@ -8169,6 +8604,7 @@
                 if (meta) openAnimeModal(null, meta);
               }
             });
+            CustomLists.bindDetailEvents(modal, rec, { state, gasCall, render, pushToast, renderDetail: () => this.render() });
 
             EpisodeListView.bind(modal, {
               onAudioChange: (lang) => {
@@ -8465,6 +8901,10 @@
           document.getElementById("home-see-completed-btn")?.addEventListener("click", () => {
             navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "Completed" });
           });
+          document.getElementById("home-see-favorites-btn")?.addEventListener("click", () => {
+            state.watchlistListTag = "Favorites";
+            navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "All" });
+          });
           document.getElementById("home-empty-search-btn")?.addEventListener("click", () => SearchOverlay.open());
           document.getElementById("home-empty-add-btn")?.addEventListener("click", () => openAnimeModal(null, null));
           document.getElementById("continue-see-watchlist-btn")?.addEventListener("click", () => {
@@ -8480,6 +8920,7 @@
               render();
             };
           });
+          CustomLists.bindWatchlistListPills(document, state, render);
 
           document.getElementById("group-franchise-btn")?.addEventListener("click", () => {
             state.groupByFranchise = !state.groupByFranchise;
@@ -8497,6 +8938,7 @@
             reset: () => {
               state.watchlistQuery = "";
               state.watchlistFilter = "All";
+              state.watchlistListTag = "All";
               state.watchlistGenre = "All";
               state.watchlistYear = "All";
               state.watchlistMinRating = 0;

@@ -3791,6 +3791,220 @@ test('STEP 4 Feature 4: WatchStats computes episodes, hours, streaks, genre brea
   assert.ok(disabledHealthHtml.includes('System Diagnostics'));
 });
 
+test('STEP 4 Feature 5: Custom Lists/Tags persist in isolated Custom Lists sheet without altering Anime Watchlist and toggle cleanly behind CUSTOM_LISTS flag', async () => {
+  // 1. Backend Code.gs test with mock bound spreadsheet
+  const { sandbox: gs } = createAppsScriptSandbox({ fetchHandler: () => ({ status: 200, json: {} }) });
+  let animeSheetWrites = 0;
+  const sheets = new Map();
+
+  const makeMockSheet = (name, initialRows = []) => {
+    const grid = initialRows.map((r) => r.slice());
+    return {
+      _name: name,
+      _frozen: 0,
+      getName: () => name,
+      getLastRow: () => grid.length,
+      setFrozenRows: (n) => {
+        grid._frozen = n;
+      },
+      deleteRow: (row1Based) => {
+        grid.splice(row1Based - 1, 1);
+      },
+      getDataRange: () => ({
+        getValues: () => grid.map((r) => r.slice()),
+      }),
+      getRange: (row, col, numRows = 1, numCols = 1) => {
+        if (typeof row === 'string') {
+          return { getFormula: () => '', getDisplayValue: () => '' };
+        }
+        return {
+          getFormula: () => '',
+          getValues: () => {
+            const out = [];
+            for (let r = 0; r < numRows; r++) {
+              const rowArr = grid[row - 1 + r] || [];
+              out.push(Array.from({ length: numCols }, (_, c) => rowArr[col - 1 + c] ?? ''));
+            }
+            return out;
+          },
+          getDisplayValues: () => {
+            const out = [];
+            for (let r = 0; r < numRows; r++) {
+              const rowArr = grid[row - 1 + r] || [];
+              out.push(Array.from({ length: numCols }, (_, c) => String(rowArr[col - 1 + c] ?? '')));
+            }
+            return out;
+          },
+          setValues: (vals) => {
+            if (name === 'Anime Watchlist') animeSheetWrites += 1;
+            vals.forEach((rowVals, rIdx) => {
+              const targetIdx = row - 1 + rIdx;
+              while (grid.length <= targetIdx) grid.push([]);
+              rowVals.forEach((v, cIdx) => {
+                grid[targetIdx][col - 1 + cIdx] = v;
+              });
+            });
+          },
+          setFontWeight: () => {},
+        };
+      },
+    };
+  };
+
+  // Pre-seed minimal Anime Watchlist rows 1..9
+  const animeRows = Array.from({ length: 8 }, () => Array(16).fill(''));
+  animeRows[4] = ['1', '0', '', '12', '', '4.8', '', '1', '', '8.8'];
+  animeRows.push(['Solo Leveling', '', 'Completed', '12', '12', '100%', '', 'Action, Fantasy', 'Anikoto', '8.8', '', '', 'https://img.example/sl.jpg', 'Arise', '2024', 'https://anikoto.cz/watch/solo-leveling']);
+  const animeSheet = makeMockSheet('Anime Watchlist', animeRows);
+  sheets.set('Anime Watchlist', animeSheet);
+
+  const mockSpreadsheet = {
+    getSheetByName: (n) => (sheets.has(n) ? sheets.get(n) : null),
+    insertSheet: (n) => {
+      const created = makeMockSheet(n, []);
+      sheets.set(n, created);
+      return created;
+    },
+  };
+  gs.SpreadsheetApp.getActiveSpreadsheet = () => mockSpreadsheet;
+
+  // Initially 'Custom Lists' sheet does not exist and bootstrap succeeds cleanly
+  const initialBoot = gs.getOmniverseWebAppBootstrap();
+  assert.equal(initialBoot.ok, true);
+  assert.deepEqual(Object.keys(initialBoot.custom_lists || {}), []);
+  assert.equal(sheets.has('Custom Lists'), false);
+
+  // Toggling Favorites + Rewatch creates 'Custom Lists' sheet without touching 'Anime Watchlist'
+  const r1 = gs.omniverseSetCustomTags({ name: 'Solo Leveling', rowNumber: 9, toggleTag: 'Favorites' });
+  assert.equal(r1.ok, true);
+  assert.equal(sheets.has('Custom Lists'), true);
+  assert.equal(animeSheetWrites, 0);
+  assert.deepEqual(Array.from(r1.item.tags), ['Favorites']);
+
+  const r2 = gs.omniverseSetCustomTags({ name: 'Solo Leveling', rowNumber: 9, toggleTag: 'Rewatch' });
+  assert.deepEqual(Array.from(r2.item.tags), ['Favorites', 'Rewatch']);
+  assert.equal(animeSheetWrites, 0);
+
+  // Verify Custom Lists sheet contents directly
+  const customRows = sheets.get('Custom Lists').getDataRange().getValues();
+  assert.deepEqual(Array.from(customRows[0]), ['Anime Key', 'Anime Name', 'Row Number', 'Tags', 'Updated At']);
+  assert.equal(customRows.length, 2);
+  assert.equal(customRows[1][3], 'Favorites, Rewatch');
+
+  // Removing both tags deletes the row cleanly
+  gs.omniverseSetCustomTags({ name: 'Solo Leveling', rowNumber: 9, toggleTag: 'Favorites' });
+  const r4 = gs.omniverseSetCustomTags({ name: 'Solo Leveling', rowNumber: 9, toggleTag: 'Rewatch' });
+  assert.deepEqual(Array.from(r4.item.tags), []);
+  assert.equal(sheets.get('Custom Lists').getLastRow(), 1);
+  assert.equal(animeSheetWrites, 0);
+
+  // Re-add Favorites + On Hold for bootstrap integration test
+  gs.omniverseSetCustomTags({ name: 'Solo Leveling', rowNumber: 9, tags: ['Favorites', 'On Hold', 'Peak'] });
+  const bootWithTags = gs.handleBootstrap_({ bypassCache: true });
+  assert.deepEqual(Array.from(bootWithTags.custom_lists['solo leveling'].tags), ['Favorites', 'On Hold', 'Peak']);
+
+  // 2. Frontend Index.html CustomLists UI & flag test
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const gasCalls = [];
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    google: {
+      script: {
+        run: {
+          withSuccessHandler(fn) {
+            this._ok = fn;
+            return this;
+          },
+          withFailureHandler(fn) {
+            this._err = fn;
+            return this;
+          },
+          omniverseSetCustomTags(payload) {
+            gasCalls.push(payload);
+            const res = gs.omniverseSetCustomTags(payload);
+            this._ok(res);
+          },
+        },
+      },
+    },
+    window: {
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_5 = { AppConfig, CustomLists, renderWatchlist, renderAnimeCard, HomeFeed, DetailModal, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, CustomLists, renderWatchlist, renderAnimeCard, HomeFeed, DetailModal, state } = sandbox.__step4_5;
+  assert.equal(AppConfig.FEATURES.CUSTOM_LISTS, true);
+
+  const records = [
+    { row_number: 9, name: 'Solo Leveling', status: 'Completed', episode_watching_now: 12, episodes_in_season: 12, progress_percent: 100, genre: 'Action, Fantasy', rating: 8.8 },
+    { row_number: 10, name: 'Monster', status: 'Ongoing', episode_watching_now: 38, episodes_in_season: 74, progress_percent: 51.4, genre: 'Mystery', rating: 9.2 },
+  ];
+  state.bootstrap = {
+    records,
+    kpis: { total_seasons: 2, completed_anime: 1, episodes_watched: 50, hours_watched: 20, active_series: 1, average_rating: 9 },
+    capacity: { used_slots: 2, total_slots: 69, reserved_remaining: 19 },
+    custom_lists: bootWithTags.custom_lists,
+  };
+
+  // Watchlist renders list pills & filters by selected custom list
+  const wlAll = renderWatchlist(state.bootstrap);
+  assert.ok(wlAll.includes('id="watchlist-list-pills"'));
+  assert.ok(wlAll.includes('data-list-tag-pill="Favorites"'));
+  assert.ok(wlAll.includes('data-list-tag-pill="Rewatch"'));
+  assert.ok(wlAll.includes('data-list-tag-pill="Dropped"'));
+  assert.ok(wlAll.includes('data-list-tag-pill="On Hold"'));
+  assert.ok(wlAll.includes('Solo Leveling') && wlAll.includes('Monster'));
+
+  state.watchlistListTag = 'Favorites';
+  const wlFavs = renderWatchlist(state.bootstrap);
+  assert.ok(wlFavs.includes('Solo Leveling'));
+  assert.equal(wlFavs.includes('Monster'), false);
+
+  // Card badges & Home Favorites shelf
+  const cardHtml = renderAnimeCard(records[0]);
+  assert.ok(cardHtml.includes('ctag-favorites'));
+  assert.ok(cardHtml.includes('ctag-on-hold'));
+  assert.ok(HomeFeed.render(state.bootstrap).includes('♥ Favorites (1)'));
+
+  // Detail tag bar renders & toggle updates bootstrap custom_lists via omniverseSetCustomTags
+  const barHtml = CustomLists.renderDetailTagBarHtml('Monster', state.bootstrap.custom_lists, null);
+  assert.ok(barHtml.includes('data-toggle-custom-tag="Rewatch"'));
+  await DetailModal.toggleCustomTag('Monster', 10, 'Rewatch');
+  assert.equal(gasCalls.length, 1);
+  assert.ok(CustomLists.hasTag(records[1], 'Rewatch', state.bootstrap.custom_lists));
+
+  // Flag toggle: CUSTOM_LISTS = false hides custom list UI & filtering cleanly
+  AppConfig.FEATURES.CUSTOM_LISTS = false;
+  assert.equal(renderWatchlist(state.bootstrap).includes('id="watchlist-list-pills"'), false);
+  assert.equal(CustomLists.renderDetailTagBarHtml('Monster', state.bootstrap.custom_lists, null), '');
+  assert.equal(HomeFeed.render(state.bootstrap).includes('♥ Favorites'), false);
+});
+
+
 
 
 
