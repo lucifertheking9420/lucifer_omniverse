@@ -4495,6 +4495,172 @@ test('STEP 4 Feature 8: UserSettings persists theme accent, default landing tab,
   assert.equal(sb2.__step4_8.UserSettings.renderPageHtml(sb2.__step4_8.state), '');
 });
 
+test('STEP 5: Defensive Sheet validation, Apps Script quota/timeout retries, Player Open-in-Browser fallback, and Debug Log panel behind Settings', async () => {
+  // 1. Code.gs defensive rowToRecord_ validation on #ERROR!, #DIV/0!, bad URLs, bad types
+  const { sandbox: gs } = createAppsScriptSandbox({ fetchHandler: () => ({ status: 200, json: {} }) });
+  assert.equal(gs.rowToRecord_(9, null, []), null);
+  assert.equal(gs.rowToRecord_(9, ['#ERROR!', '', '', '', ''], []), null);
+  const sanitizedGsRec = gs.rowToRecord_(
+    10,
+    [
+      'Dandadan',
+      '',
+      'UNKNOWN_STATUS',
+      'bad-int',
+      '12',
+      '#DIV/0!',
+      '',
+      'Action',
+      '#N/A',
+      '99.9',
+      'Note',
+      '',
+      'javascript:alert(1)',
+      '',
+      '1800',
+      'http://anikoto.cz/watch/dandadan',
+    ],
+    []
+  );
+  assert.equal(sanitizedGsRec.name, 'Dandadan');
+  assert.equal(sanitizedGsRec.status, 'Plan to Watch');
+  assert.equal(sanitizedGsRec.episode_watching_now, 0);
+  assert.equal(sanitizedGsRec.episodes_in_season, 12);
+  assert.equal(sanitizedGsRec.progress_percent, 0);
+  assert.equal(sanitizedGsRec.platform, '');
+  assert.equal(sanitizedGsRec.rating, 10);
+  assert.equal(sanitizedGsRec.catalogue_poster_url, null);
+  assert.equal(sanitizedGsRec.catalogue_release_year, null);
+  assert.equal(sanitizedGsRec.catalogue_source_url, 'https://anikoto.cz/watch/dandadan');
+
+  // 2. Frontend defensive normalization, gasCall retry, Player fallback, and Debug Log
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const storageMap = new Map();
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+  const playerContainer = { innerHTML: '' };
+  let bootAttempt = 0;
+  const toasts = [];
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    localStorage: mockLocalStorage,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    google: {
+      script: {
+        run: {
+          withSuccessHandler(fn) {
+            this._ok = fn;
+            return this;
+          },
+          withFailureHandler(fn) {
+            this._err = fn;
+            return this;
+          },
+          getOmniverseWebAppBootstrap() {
+            bootAttempt += 1;
+            if (bootAttempt === 1) {
+              this._err({ message: 'Service invoked too many times for one day: urlfetch' });
+              return;
+            }
+            this._ok({ ok: true, records: [{ row_number: 9, name: 'Frieren', status: 'Ongoing', episode_watching_now: 5, episodes_in_season: 28 }] });
+          },
+          watchSearchAnime() {
+            this._err({ message: 'Service invoked too many times: quota exceeded' });
+          },
+        },
+      },
+    },
+    window: {
+      localStorage: mockLocalStorage,
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: (id) => (id === 'watch-player-content' ? playerContainer : null),
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step5 = { AppConfig, Reliability, normalizeBootstrapPayload, HomeFeed, PlayerEngine, UserSettings, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, Reliability, normalizeBootstrapPayload, HomeFeed, PlayerEngine, UserSettings, state } = sandbox.__step5;
+  AppConfig.RELIABILITY.RETRY_DELAYS_MS = [5, 5];
+
+  // Defensive normalizeBootstrapPayload drops #ERROR! / null rows and sanitizes wrong types
+  const normalized = normalizeBootstrapPayload({
+    records: [
+      null,
+      { row_number: 9, name: '#ERROR!' },
+      { row_number: 10, name: 'Valid Anime', status: 'BAD', episode_watching_now: 'abc', episodes_in_season: 12, rating: 99, catalogue_poster_url: 'ftp://bad.test/a.png', catalogue_release_year: 'nope' },
+    ],
+  });
+  assert.equal(normalized.records.length, 1);
+  assert.equal(normalized.records[0].name, 'Valid Anime');
+  assert.equal(normalized.records[0].status, 'Plan to Watch');
+  assert.equal(normalized.records[0].episode_watching_now, 0);
+  assert.equal(normalized.records[0].rating, null);
+  assert.equal(normalized.records[0].catalogue_poster_url, null);
+  assert.equal(HomeFeed.render(normalized).includes('Valid Anime'), true);
+
+  // Read-only gasCall retries transient quota/rate-limit failure and succeeds on retry
+  const bootRes = await Reliability.invokeGasWithRetry('getOmniverseWebAppBootstrap', [], 'Loading...', {
+    setSyncing: () => {},
+    pushToast: (t, m) => toasts.push({ t, m }),
+  });
+  assert.equal(bootRes.ok, true);
+  assert.equal(bootAttempt, 2);
+
+  // Exhausted quota failure surfaces friendly message & records into Debug Log
+  await assert.rejects(
+    () => Reliability.invokeGasWithRetry('watchSearchAnime', ['test'], 'Searching...', { setSyncing: () => {}, pushToast: (t, m) => toasts.push({ t, m }) }),
+    /quota\/rate limit reached/i
+  );
+  assert.ok(Reliability.getLogs().length >= 2);
+
+  // Settings page renders hidden collapsible Debug & Error Log panel with entries
+  const settingsHtml = UserSettings.renderPageHtml(state);
+  assert.ok(settingsHtml.includes('id="settings-debug-panel"'));
+  assert.ok(settingsHtml.includes('id="settings-copy-logs-btn"'));
+  assert.ok(settingsHtml.includes('id="settings-clear-logs-btn"'));
+  assert.ok(settingsHtml.includes('quota/rate limit reached'));
+  assert.equal(settingsHtml.includes('<details id="settings-debug-panel" class="details-box" open'), false);
+
+  Reliability.clearLogs();
+  assert.equal(Reliability.getLogs().length, 0);
+
+  // Player error fallback includes Retry + Open in Browser
+  state.player.open = true;
+  state.player.title = 'Dandadan';
+  state.player.slug = 'dandadan-123';
+  state.player.error = 'All stream servers timed out.';
+  PlayerEngine.render();
+  assert.ok(playerContainer.innerHTML.includes('id="watch-retry-btn"'));
+  assert.ok(playerContainer.innerHTML.includes('id="watch-open-browser-btn"'));
+  assert.ok(playerContainer.innerHTML.includes('https://anikoto.cz/watch/dandadan-123'));
+  assert.ok(playerContainer.innerHTML.includes('Open in Browser'));
+});
+
+
 
 
 

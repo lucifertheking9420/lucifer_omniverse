@@ -4283,6 +4283,22 @@
             RELEASES_KEY: "omniverse_release_tracker_v1",
             RELEASES_TTL_MS: 30 * 60 * 1000,
             SETTINGS_KEY: "omniverse_user_settings_v1",
+            DEBUG_LOG_KEY: "omniverse_debug_log_v1",
+            DEBUG_LOG_MAX: 40,
+          },
+          RELIABILITY: {
+            GAS_TIMEOUT_MS: 28000,
+            RETRY_DELAYS_MS: [900, 2200],
+            READ_ONLY_FNS: [
+              "getOmniverseWebAppBootstrap",
+              "omniverseDiagnostics",
+              "omniverseSearchKitsu",
+              "watchSearchAnime",
+              "watchGetEpisodes",
+              "watchResolveEpisode",
+              "omniverseGetCustomLists",
+              "omniverseCheckReleases",
+            ],
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
           CUSTOM_LISTS_SHEET_NAME: "Custom Lists",
@@ -4357,8 +4373,235 @@
           return Number.isFinite(num) ? num.toFixed(1) : "";
         }
 
+        var Reliability = {
+          _memLogs: [],
+          _safeHttps: function (val) {
+            if (!val) return null;
+            var s = String(val).trim();
+            if (/^http:\/\//i.test(s)) s = "https://" + s.slice(7);
+            return /^https:\/\/[^\s]+$/i.test(s) ? s : null;
+          },
+          sanitizeRecord: function (raw, fallbackIdx) {
+            if (!raw || typeof raw !== "object") return null;
+            var name = String(raw.name || "").trim();
+            if (!name || /^#(?:ERROR!|N\/A|REF!|VALUE!|NAME\?|DIV\/0!|NUM!)$/i.test(name)) return null;
+            var rowNum = Number(raw.row_number);
+            if (!Number.isFinite(rowNum) || rowNum < 1) rowNum = Number(fallbackIdx) || 9;
+            var statusRaw = String(raw.status || "").trim();
+            var matchedStatus = AppConfig.VALID_STATUSES.find(function (st) {
+              return st.toLowerCase() === statusRaw.toLowerCase();
+            });
+            var status = matchedStatus || "Plan to Watch";
+            var epNow = Number(raw.episode_watching_now);
+            epNow = Number.isFinite(epNow) && epNow >= 0 ? Math.floor(epNow) : 0;
+            var epTotal = Number(raw.episodes_in_season);
+            epTotal = Number.isFinite(epTotal) && epTotal >= 0 ? Math.floor(epTotal) : 0;
+            var pct = Number(raw.progress_percent);
+            if (!Number.isFinite(pct)) {
+              pct = epTotal > 0 ? Math.round(Math.max(0, Math.min(100, (epNow / epTotal) * 100)) * 10) / 10 : 0;
+            } else {
+              pct = Math.round(Math.max(0, Math.min(100, pct)) * 10) / 10;
+            }
+            var rating = raw.rating !== null && raw.rating !== undefined && raw.rating !== "" ? Number(raw.rating) : null;
+            if (rating !== null && (!Number.isFinite(rating) || rating < 0 || rating > 10)) rating = null;
+            var year = raw.catalogue_release_year !== null && raw.catalogue_release_year !== undefined && raw.catalogue_release_year !== ""
+              ? Number.parseInt(raw.catalogue_release_year, 10)
+              : null;
+            if (year !== null && (!Number.isFinite(year) || year < 1900 || year > 2100)) year = null;
+            var catPoster = this._safeHttps(raw.catalogue_poster_url);
+            var resolvedPoster = this._safeHttps(raw.resolved_poster_url) || catPoster;
+            var catSource = this._safeHttps(raw.catalogue_source_url);
+            return Object.assign({}, raw, {
+              row_number: rowNum,
+              name: name,
+              status: status,
+              episode_watching_now: epNow,
+              episodes_in_season: epTotal,
+              progress_percent: pct,
+              genre: typeof raw.genre === "string" ? raw.genre.trim() : "",
+              platform: typeof raw.platform === "string" ? raw.platform.trim() : "",
+              rating: rating,
+              notes: typeof raw.notes === "string" ? raw.notes.trim() : "",
+              franchise: typeof raw.franchise === "string" ? raw.franchise.trim() : "",
+              catalogue_poster_url: catPoster,
+              catalogue_synopsis: typeof raw.catalogue_synopsis === "string" ? raw.catalogue_synopsis.trim() : "",
+              catalogue_release_year: year,
+              catalogue_source_url: catSource,
+              resolved_poster_url: resolvedPoster,
+            });
+          },
+          getLogs: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.getItem === "function") {
+                var raw = ls.getItem(AppConfig.CACHE.DEBUG_LOG_KEY);
+                if (raw) {
+                  var parsed = JSON.parse(raw);
+                  if (Array.isArray(parsed)) return parsed;
+                }
+              }
+            } catch (_err) {}
+            return this._memLogs.slice();
+          },
+          _writeLogs: function (list) {
+            this._memLogs = list.slice(0, AppConfig.CACHE.DEBUG_LOG_MAX || 40);
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") {
+                ls.setItem(AppConfig.CACHE.DEBUG_LOG_KEY, JSON.stringify(this._memLogs));
+              }
+            } catch (_err) {}
+          },
+          logEvent: function (level, source, errOrMsg, detail) {
+            var msg = errOrMsg instanceof Error ? errOrMsg.message : String(errOrMsg || "Unknown error");
+            var entry = {
+              ts: new Date().toISOString(),
+              level: level || "error",
+              source: String(source || "app"),
+              message: msg.slice(0, 300),
+              detail: detail ? String(detail).slice(0, 200) : "",
+            };
+            var list = [entry].concat(this.getLogs()).slice(0, AppConfig.CACHE.DEBUG_LOG_MAX || 40);
+            this._writeLogs(list);
+            return entry;
+          },
+          clearLogs: function () {
+            this._memLogs = [];
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.removeItem === "function") ls.removeItem(AppConfig.CACHE.DEBUG_LOG_KEY);
+            } catch (_err) {}
+          },
+          isTransientGasError: function (msg) {
+            return /quota|rate limit|service invoked too many times|exceeded maximum execution|timed out|timeout|network|unavailable|try again|429|503|504|script error|optimistic_lock_conflict|sheet is busy/i.test(
+              String(msg || "")
+            );
+          },
+          toFriendlyGasError: function (err) {
+            var raw = err instanceof Error ? err.message : String(err || "Apps Script request failed.");
+            if (/quota|service invoked too many times|rate limit|429/i.test(raw)) {
+              return "Google Apps Script quota/rate limit reached. Wait a moment and tap Retry.";
+            }
+            if (/exceeded maximum execution|timed out|timeout|504/i.test(raw)) {
+              return "Apps Script request timed out. Tap Retry to try again.";
+            }
+            if (/sheet is busy|optimistic_lock_conflict/i.test(raw)) {
+              return "Google Sheet is busy processing another update. Please retry in a moment.";
+            }
+            return raw;
+          },
+          invokeGasWithRetry: function (fnName, args, label, hooks) {
+            var self = this;
+            var h = hooks || {};
+            var setSyncing = typeof h.setSyncing === "function" ? h.setSyncing : function () {};
+            var pushToast = typeof h.pushToast === "function" ? h.pushToast : function () {};
+            var timeoutMs = (AppConfig.RELIABILITY && AppConfig.RELIABILITY.GAS_TIMEOUT_MS) || 28000;
+            var delays = (AppConfig.RELIABILITY && AppConfig.RELIABILITY.RETRY_DELAYS_MS) || [900, 2200];
+            var readOnlyFns = (AppConfig.RELIABILITY && AppConfig.RELIABILITY.READ_ONLY_FNS) || [];
+            var isReadOnly = readOnlyFns.indexOf(fnName) !== -1;
+
+            var attemptOnce = function () {
+              return new Promise(function (resolve, reject) {
+                var g = (win && win.google) || (typeof google !== "undefined" ? google : null);
+                if (!g || !g.script || !g.script.run) {
+                  reject(new Error("google.script.run is unavailable outside Google Apps Script."));
+                  return;
+                }
+                var settled = false;
+                var timer = setTimeout(function () {
+                  if (settled) return;
+                  settled = true;
+                  reject(new Error("Apps Script timed out after " + Math.round(timeoutMs / 1000) + "s."));
+                }, timeoutMs);
+                var runner = g.script.run
+                  .withSuccessHandler(function (res) {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    if (res && (res.ok === false || res.success === false) && res.error) {
+                      reject(new Error(res.error));
+                      return;
+                    }
+                    resolve(res);
+                  })
+                  .withFailureHandler(function (err) {
+                    if (settled) return;
+                    settled = true;
+                    clearTimeout(timer);
+                    reject(new Error((err && err.message) || String(err) || "Apps Script call failed."));
+                  });
+                runner[fnName].apply(runner, Array.isArray(args) ? args : []);
+              });
+            };
+
+            var runAttempt = function (attemptIdx) {
+              return attemptOnce().catch(function (err) {
+                var msg = err && err.message ? err.message : String(err || "");
+                var canRetry =
+                  attemptIdx < delays.length &&
+                  (isReadOnly ? self.isTransientGasError(msg) : /sheet is busy|optimistic_lock_conflict|service invoked too many times|rate limit|429/i.test(msg));
+                if (canRetry) {
+                  var waitMs = delays[attemptIdx];
+                  self.logEvent("warn", "gasCall:" + fnName, "Transient error, retrying (" + (attemptIdx + 1) + "/" + delays.length + "): " + msg);
+                  setSyncing(0, "Apps Script busy — retrying (" + (attemptIdx + 1) + "/" + delays.length + ")...");
+                  return new Promise(function (res) { setTimeout(res, waitMs); }).then(function () {
+                    return runAttempt(attemptIdx + 1);
+                  });
+                }
+                var friendly = self.toFriendlyGasError(err);
+                self.logEvent("error", "gasCall:" + fnName, friendly, msg !== friendly ? msg : "");
+                if (/quota|timed out|busy/i.test(friendly)) {
+                  pushToast("error", friendly);
+                }
+                throw new Error(friendly);
+              });
+            };
+
+            setSyncing(1, label);
+            return runAttempt(0).finally(function () {
+              setSyncing(-1);
+            });
+          },
+          renderDebugPanelHtml: function () {
+            var logs = this.getLogs();
+            var rowsHtml = logs.length
+              ? logs
+                  .map(function (l) {
+                    var timeTxt = l.ts ? String(l.ts).slice(11, 19) : "";
+                    return (
+                      '<div style="padding:6px 8px;border-radius:8px;background:rgba(15,23,42,0.8);border:1px solid rgba(51,65,85,0.6);font-size:11px;">' +
+                      '<div style="display:flex;justify-content:space-between;gap:8px;color:var(--muted);">' +
+                      '<strong style="color:' + (l.level === "warn" ? "var(--amber)" : "var(--rose)") + ';">[' + esc(String(l.level || "error").toUpperCase()) + "] " + esc(l.source) + "</strong>" +
+                      "<span>" + esc(timeTxt) + "</span></div>" +
+                      '<div style="color:var(--text);margin-top:2px;word-break:break-word;">' + esc(l.message) + "</div>" +
+                      (l.detail ? '<div style="color:var(--muted);font-size:10px;margin-top:2px;">' + esc(l.detail) + "</div>" : "") +
+                      "</div>"
+                    );
+                  })
+                  .join("")
+              : '<div class="hero-sub">No errors recorded yet. Runtime &amp; Apps Script errors appear here.</div>';
+            return (
+              '<details id="settings-debug-panel" class="details-box" style="margin-top:4px;">' +
+              '<summary>Developer Debug &amp; Error Log (' + logs.length + ")</summary>" +
+              '<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">' +
+              '<div class="btn-group">' +
+              '<button id="settings-copy-logs-btn" type="button" class="btn-ghost" style="height:28px;padding:0 10px;font-size:11px;">Copy Logs</button>' +
+              '<button id="settings-clear-logs-btn" type="button" class="btn-ghost" style="height:28px;padding:0 10px;font-size:11px;">Clear Logs</button>' +
+              "</div>" +
+              '<div id="settings-debug-log-list" style="display:flex;flex-direction:column;gap:6px;max-height:240px;overflow-y:auto;">' +
+              rowsHtml +
+              "</div></div></details>"
+            );
+          },
+        };
+
         function normalizeBootstrapPayload(boot) {
-          var recs = Array.isArray(boot && boot.records) ? boot.records : [];
+          var rawRecs = Array.isArray(boot && boot.records) ? boot.records : [];
+          var recs = [];
+          rawRecs.forEach(function (r, idx) {
+            var clean = Reliability.sanitizeRecord(r, idx + 9);
+            if (clean) recs.push(clean);
+          });
           return Object.assign({}, boot, {
             records: recs,
             kpis: (boot && boot.kpis) || {
@@ -6735,6 +6978,7 @@
               "</div></div>" +
               '<button id="settings-open-proxy-btn" type="button" class="btn-ghost">Configure Proxy ⚙</button>' +
               "</div></div>" +
+              Reliability.renderDebugPanelHtml() +
               "</section>"
             );
           },
@@ -6782,6 +7026,28 @@
             if (backBtn && typeof deps.navigateTo === "function") {
               backBtn.onclick = function () {
                 deps.navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" });
+              };
+            }
+            var clearLogsBtn = doc.getElementById("settings-clear-logs-btn");
+            if (clearLogsBtn) {
+              clearLogsBtn.onclick = function () {
+                Reliability.clearLogs();
+                if (typeof deps.pushToast === "function") deps.pushToast("info", "Debug error log cleared.");
+                if (typeof deps.render === "function") deps.render();
+              };
+            }
+            var copyLogsBtn = doc.getElementById("settings-copy-logs-btn");
+            if (copyLogsBtn) {
+              copyLogsBtn.onclick = function () {
+                var payload = JSON.stringify(Reliability.getLogs(), null, 2);
+                var nav = typeof navigator !== "undefined" ? navigator : null;
+                if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+                  void nav.clipboard.writeText(payload).then(function () {
+                    if (typeof deps.pushToast === "function") deps.pushToast("success", "Debug logs copied to clipboard.");
+                  }).catch(function () {});
+                } else if (typeof deps.pushToast === "function") {
+                  deps.pushToast("info", "Logs ready (" + Reliability.getLogs().length + " entries).");
+                }
               };
             }
           },
@@ -6933,6 +7199,7 @@
           ReleaseTracker: ReleaseTracker,
           BackupExport: BackupExport,
           UserSettings: UserSettings,
+          Reliability: Reliability,
           SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
@@ -6980,10 +7247,12 @@
         if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
           window.addEventListener("error", (ev) => {
             const lineInfo = ev?.lineno ? `line ${ev.lineno}` : "";
+            window.OmniverseModules?.Reliability?.logEvent("error", "window.error", ev?.message || ev?.error?.message || "Uncaught script error", lineInfo);
             showGlobalErrorBanner(ev?.message || ev?.error?.message || "Uncaught script error", lineInfo);
           });
           window.addEventListener("unhandledrejection", (ev) => {
             const msg = ev?.reason instanceof Error ? ev.reason.message : String(ev?.reason || "Unhandled promise rejection");
+            window.OmniverseModules?.Reliability?.logEvent("error", "unhandledrejection", msg, "async");
             showGlobalErrorBanner(msg, "async");
           });
         }
@@ -6999,6 +7268,7 @@
         const ReleaseTracker = window.OmniverseModules.ReleaseTracker;
         const BackupExport = window.OmniverseModules.BackupExport;
         const UserSettings = window.OmniverseModules.UserSettings;
+        const Reliability = window.OmniverseModules.Reliability;
         const {
           esc,
           normalizeTitle,
@@ -7166,28 +7436,7 @@
         }
 
         function gasCall(fnName, args = [], label = "Syncing with Google Apps Script...") {
-          setSyncing(1, label);
-          return new Promise((resolve, reject) => {
-            if (!window.google || !google.script || !google.script.run) {
-              setSyncing(-1);
-              reject(new Error("google.script.run is unavailable outside Google Apps Script."));
-              return;
-            }
-            const runner = google.script.run
-              .withSuccessHandler((res) => {
-                setSyncing(-1);
-                if (res && (res.ok === false || res.success === false) && res.error) {
-                  reject(new Error(res.error));
-                  return;
-                }
-                resolve(res);
-              })
-              .withFailureHandler((err) => {
-                setSyncing(-1);
-                reject(new Error((err && err.message) || String(err) || "Apps Script call failed."));
-              });
-            runner[fnName](...args);
-          });
+          return Reliability.invokeGasWithRetry(fnName, args, label, { setSyncing, pushToast });
         }
 
         function isProxyConfigured() {
@@ -11735,6 +11984,7 @@
             this.mountMedia();
           },
           handleServerFailure(reason) {
+            Reliability.logEvent("warn", "player:server", reason, state.player.title || "");
             const servers = state.player.data?.servers || [];
             const curIdx = state.player.serverIdx;
             state.player.failedServers[curIdx] = true;
@@ -11743,7 +11993,7 @@
               this.switchServer(nextIdx, reason);
               return;
             }
-            state.player.fallbackPrompt = `${reason} Try another server above or tap Open Source.`;
+            state.player.fallbackPrompt = `${reason} Tap Retry or Open in Browser.`;
             this.render();
           },
           renderSyncSlotHtml() {
@@ -12134,7 +12384,15 @@
             const activeSrv = PlayerState.getActiveServer();
             const rec = PlayerState.findSheetRecord();
             const useModeA = PlayerState.shouldUseModeA(activeSrv);
-            const openExternalUrl = activeSrv?.embed_url || activeSrv?.stream_url || data?.source_page_url || "";
+            const openExternalUrl =
+              activeSrv?.embed_url ||
+              activeSrv?.stream_url ||
+              data?.source_page_url ||
+              rec?.catalogue_source_url ||
+              p.metaItem?.watch_url ||
+              p.metaItem?.source_url ||
+              buildAnikotoWatchUrl(p.slug) ||
+              (p.title ? `https://anikoto.cz/filter?keyword=${encodeURIComponent(p.title)}` : "");
             const episodes = data?.episodes || [];
             const curEp = p.episode;
             const totalEp = data?.total_episodes || episodes.length || curEp;
@@ -12196,11 +12454,14 @@
                 p.fallbackPrompt
                   ? `<div class="fallback-banner">
                       <span>${esc(p.fallbackPrompt)}</span>
-                      ${
-                        openExternalUrl
-                          ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Source ↗</a>`
-                          : ""
-                      }
+                      <div class="btn-group">
+                        <button id="watch-banner-retry-btn" type="button" class="btn-chip btn-chip-cyan">↻ Retry</button>
+                        ${
+                          openExternalUrl
+                            ? `<a id="watch-banner-open-browser-btn" class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open in Browser ↗</a>`
+                            : ""
+                        }
+                      </div>
                     </div>`
                   : ""
               }
@@ -12212,10 +12473,15 @@
                   p.loading
                     ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
                     : p.error
-                    ? `<div class="player-loading-overlay">
-                        <div class="alert-error" style="margin:0;">${esc(p.error)}</div>
-                        <div class="btn-group">
-                          <button id="watch-retry-btn" type="button" class="btn-primary">Retry</button>
+                    ? `<div class="player-loading-overlay" style="max-width:460px;margin:0 auto;">
+                        <div class="alert-error" style="margin:0;"><strong>Playback could not start inside the app.</strong><div style="margin-top:4px;opacity:0.9;">${esc(p.error)}</div></div>
+                        <div class="btn-group" style="justify-content:center;">
+                          <button id="watch-retry-btn" type="button" class="btn-primary">↻ Retry</button>
+                          ${
+                            openExternalUrl
+                              ? `<a id="watch-open-browser-btn" class="btn-chip btn-chip-cyan" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open in Browser ↗</a>`
+                              : ""
+                          }
                           <button id="watch-switch-match-btn" type="button" class="btn-chip btn-chip-indigo">Wrong anime? Switch match</button>
                           <button id="watch-err-back-btn" type="button" class="btn-ghost">Back</button>
                         </div>
@@ -12472,6 +12738,9 @@
             document.getElementById("watch-retry-btn")?.addEventListener("click", () => {
               void this.loadEpisode(state.player.episode, state.player.audioType, false);
             });
+            document.getElementById("watch-banner-retry-btn")?.addEventListener("click", () => {
+              void this.loadEpisode(state.player.episode, state.player.audioType, false);
+            });
             document.getElementById("watch-switch-match-btn")?.addEventListener("click", () => {
               void this.openSwitchMatchPicker();
             });
@@ -12574,11 +12843,7 @@
                   state.player.iframeTimer = null;
                   if (!state.player.open) return;
                   if (cue) cue.classList.add("hidden");
-                  const servers = state.player.data?.servers || [];
-                  const nextIdx = servers.findIndex((_, idx) => idx > state.player.serverIdx && !state.player.failedServers[idx]);
-                  if (nextIdx !== -1) {
-                    this.handleServerFailure(`${activeSrv.server_label} timed out loading.`);
-                  }
+                  this.handleServerFailure(`${activeSrv.server_label} timed out loading.`);
                 }, IFRAME_LOAD_TIMEOUT_MS);
                 iframe.onload = () => {
                   if (state.player.iframeTimer !== null) {

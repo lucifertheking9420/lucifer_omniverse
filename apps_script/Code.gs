@@ -1931,12 +1931,20 @@ function handleBootstrap_(options) {
 
   var records = [];
   var populatedRows = [];
+  var skippedBadRows = [];
   for (var i = 0; i < numRows; i++) {
     var rowNum = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
-    var rec = rowToRecord_(rowNum, values[i], b9Rules);
-    if (rec) {
-      records.push(rec);
-      populatedRows.push(rowNum);
+    try {
+      var rec = rowToRecord_(rowNum, values[i], b9Rules);
+      if (rec) {
+        records.push(rec);
+        populatedRows.push(rowNum);
+      }
+    } catch (rowParseErr) {
+      skippedBadRows.push({
+        row_number: rowNum,
+        error: rowParseErr && rowParseErr.message ? rowParseErr.message : String(rowParseErr),
+      });
     }
   }
 
@@ -1954,6 +1962,7 @@ function handleBootstrap_(options) {
     records: records,
     capacity: computeCapacity_(populatedRows),
     custom_lists: customListsByKey,
+    row_warnings: skippedBadRows,
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),
     cached: false,
@@ -2601,32 +2610,40 @@ function resolveB9Poster_(title, b9Rules) {
   return null;
 }
 
+function cleanSheetText_(val) {
+  if (val === null || val === undefined) return '';
+  var s = String(val).trim();
+  if (/^#(?:ERROR!|N\/A|REF!|VALUE!|NAME\?|DIV\/0!|NUM!)$/i.test(s)) return '';
+  return s;
+}
+
 function rowToRecord_(rowNum, row, b9Rules) {
-  var name = String(row[0] || '').trim();
+  if (!Array.isArray(row)) return null;
+  var name = cleanSheetText_(row[0]);
   if (!name) return null;
 
-  var status = normalizeStatus_(row[2]);
+  var status = normalizeStatus_(cleanSheetText_(row[2]));
   var epNow = parseNonNegInt_(row[3], 0);
   var epTotal = parseNonNegInt_(row[4], 0);
-  var pct = parseProgress_(String(row[5] || ''), epNow, epTotal);
-  var ratingRaw = String(row[9] || '').replace(/,/g, '').trim();
+  var pct = parseProgress_(cleanSheetText_(row[5]), epNow, epTotal);
+  var ratingRaw = cleanSheetText_(row[9]).replace(/,/g, '');
   var rating = ratingRaw ? parseFloat(ratingRaw) : null;
-  if (rating !== null && isNaN(rating)) rating = null;
+  if (rating !== null && !isFinite(rating)) rating = null;
   if (rating !== null) rating = Math.max(0, Math.min(10, Math.round(rating * 100) / 100));
 
-  var catPoster = String(row[12] || '').trim() || null;
-  var catYearRaw = String(row[14] || '').trim();
+  var catPoster = sanitizeHttps_(cleanSheetText_(row[12])) || null;
+  var catYearRaw = cleanSheetText_(row[14]);
   var catYear = catYearRaw ? parseInt(catYearRaw, 10) : null;
-  if (catYear !== null && isNaN(catYear)) catYear = null;
-  var catSource = String(row[15] || '').trim() || null;
+  if (catYear !== null && (isNaN(catYear) || catYear < 1900 || catYear > 2100)) catYear = null;
+  var catSource = sanitizeHttps_(cleanSheetText_(row[15])) || null;
 
   var resolvedPoster = catPoster;
   var posterSource = catPoster ? 'catalogue' : 'none';
   if (!resolvedPoster) {
-    var fallback = resolveB9Poster_(name, b9Rules);
+    var fallback = resolveB9Poster_(name, Array.isArray(b9Rules) ? b9Rules : []);
     if (fallback) {
-      resolvedPoster = fallback;
-      posterSource = 'sheet_b9_rule';
+      resolvedPoster = sanitizeHttps_(fallback) || null;
+      if (resolvedPoster) posterSource = 'sheet_b9_rule';
     }
   }
 
@@ -2638,13 +2655,13 @@ function rowToRecord_(rowNum, row, b9Rules) {
     episode_watching_now: epNow,
     episodes_in_season: epTotal,
     progress_percent: pct,
-    genre: String(row[7] || '').trim(),
-    platform: String(row[8] || '').trim(),
+    genre: cleanSheetText_(row[7]),
+    platform: cleanSheetText_(row[8]),
     rating: rating,
-    notes: String(row[10] || '').trim(),
-    franchise: String(row[11] || '').trim(),
+    notes: cleanSheetText_(row[10]),
+    franchise: cleanSheetText_(row[11]),
     catalogue_poster_url: catPoster,
-    catalogue_synopsis: String(row[13] || '').trim(),
+    catalogue_synopsis: cleanSheetText_(row[13]),
     catalogue_release_year: catYear,
     catalogue_source_url: catSource,
     resolved_poster_url: resolvedPoster,
