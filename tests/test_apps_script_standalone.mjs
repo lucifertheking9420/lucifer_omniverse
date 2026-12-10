@@ -3625,6 +3625,173 @@ test('STEP 4 Feature 3: Smart Search, Genre/Status/Rating/Year filters, multi-so
   assert.equal(SmartSearch.filterAndSortRecords(records, { query: 'fantasy 2024' }).length, 0);
 });
 
+test('STEP 4 Feature 4: WatchStats computes episodes, hours, streaks, genre breakdown, monthly activity, and WATCH_STATS flag', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const records = [
+    {
+      row_number: 9,
+      name: 'Solo Leveling',
+      status: 'Completed',
+      episode_watching_now: 12,
+      episodes_in_season: 12,
+      genre: 'Action, Fantasy',
+      rating: 8.8,
+    },
+    {
+      row_number: 10,
+      name: 'Monster',
+      status: 'Ongoing',
+      episode_watching_now: 38,
+      episodes_in_season: 74,
+      genre: 'Mystery, Thriller, Psychological',
+      rating: 9.2,
+    },
+    {
+      row_number: 11,
+      name: 'Frieren',
+      status: 'Plan to Watch',
+      episode_watching_now: 0,
+      episodes_in_season: 28,
+      genre: 'Adventure, Fantasy, Drama',
+      rating: 9.4,
+    },
+    {
+      row_number: 12,
+      name: 'Haikyu',
+      status: 'On Hold',
+      episode_watching_now: 10,
+      episodes_in_season: 25,
+      genre: 'Sports, Comedy, School, Drama',
+      rating: 8.5,
+    },
+    {
+      row_number: 13,
+      name: 'Cyberpunk',
+      status: 'Dropped',
+      episode_watching_now: 5,
+      episodes_in_season: 10,
+      genre: 'Sci-Fi, Action',
+      rating: 8.0,
+    },
+  ];
+
+  const storageMap = new Map();
+  const mockLocalStorage = {
+    getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+    setItem: (k, v) => storageMap.set(k, String(v)),
+    removeItem: (k) => storageMap.delete(k),
+  };
+
+  // Seed a prior AutoResume entry on 2026-12-03 so getWatchActivityMap seeds once from resume history
+  const dec3Ts = new Date(2026, 11, 3, 14, 0, 0).getTime();
+  storageMap.set(
+    'omniverse_resume_map_v1',
+    JSON.stringify({
+      's:monster': { episode: 38, timestamp: 120, title: 'Monster', slug: 'monster', updatedAt: dec3Ts },
+    })
+  );
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    setTimeout,
+    clearTimeout,
+    localStorage: mockLocalStorage,
+    navigator: { maxTouchPoints: 0, userAgent: '' },
+    window: {
+      localStorage: mockLocalStorage,
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_4 = { AppConfig, ClientCache, WatchStats, AutoWatch, renderHealth, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, ClientCache, WatchStats, AutoWatch, renderHealth, state } = sandbox.__step4_4;
+  assert.equal(AppConfig.FEATURES.WATCH_STATS, true);
+
+  // Resume history seeding works once
+  const seeded = ClientCache.getWatchActivityMap();
+  assert.equal(seeded['2026-12-03'], 1);
+
+  // Record activity & verify Undo rolls it back cleanly
+  ClientCache.recordWatchActivity(3, new Date(2026, 11, 10, 10, 0, 0));
+  assert.equal(ClientCache.getWatchActivityMap()['2026-12-10'], 3);
+  ClientCache.recordWatchActivity(-2, new Date(2026, 11, 10, 10, 0, 0));
+  assert.equal(ClientCache.getWatchActivityMap()['2026-12-10'], 1);
+
+  // Deterministic stats check
+  const nowRef = new Date(2026, 11, 10, 12, 0, 0); // 2026-12-10
+  const activityDays = {
+    '2026-07-15': 4,
+    '2026-09-01': 1,
+    '2026-09-02': 2,
+    '2026-09-03': 3,
+    '2026-09-04': 1, // best streak = 4 days
+    '2026-12-08': 2,
+    '2026-12-09': 3,
+    '2026-12-10': 2, // current streak = 3 days
+  };
+
+  const stats = WatchStats.computeStats({ records }, activityDays, nowRef);
+  assert.equal(stats.totalEpisodes, 65); // 12 + 38 + 0 + 10 + 5
+  assert.equal(stats.hoursEstimate, 26); // 65 * 24 / 60 = 26.0
+  assert.equal(stats.streaks.currentStreak, 3);
+  assert.equal(stats.streaks.bestStreak, 4);
+  assert.equal(stats.streaks.todayEpisodes, 2);
+  assert.equal(stats.streaks.activeDaysCount, 8);
+
+  // Genre breakdown: Mystery/Thriller/Psychological (38 eps) lead, plus Other bucket since >7 unique genres
+  assert.equal(stats.genres[0].episodes, 38);
+  assert.equal(stats.genres[stats.genres.length - 1].genre, 'Other');
+
+  // Monthly activity: 6 months Jul..Dec 2026
+  assert.equal(stats.monthly.months.length, 6);
+  assert.deepEqual(
+    Array.from(stats.monthly.months, (m) => m.key),
+    ['2026-07', '2026-08', '2026-09', '2026-10', '2026-11', '2026-12']
+  );
+  assert.equal(stats.monthly.months[0].episodes, 4);
+  assert.equal(stats.monthly.months[2].episodes, 7);
+  assert.equal(stats.monthly.thisMonthEpisodes, 7);
+  assert.equal(stats.monthly.last6MonthsTotal, 18);
+
+  // Yesterday-still-alive streak check when today has 0 episodes so far
+  const yesterdayAlive = WatchStats.computeStreaks({ '2026-12-08': 1, '2026-12-09': 2 }, nowRef);
+  assert.equal(yesterdayAlive.currentStreak, 2);
+
+  // Health tab renders WatchStats section & charts when WATCH_STATS = true
+  state.bootstrap = { records, kpis: { episodes_watched: 65, hours_watched: 26, average_rating: 8.78 } };
+  const healthHtml = renderHealth();
+  assert.ok(healthHtml.includes('id="health-watch-stats"'));
+  assert.ok(healthHtml.includes('id="wstats-genre-chart"'));
+  assert.ok(healthHtml.includes('id="wstats-monthly-chart"'));
+  assert.ok(healthHtml.includes('~26h'));
+
+  // Flag toggle: WATCH_STATS = false omits WatchStats from Health tab
+  AppConfig.FEATURES.WATCH_STATS = false;
+  const disabledHealthHtml = renderHealth();
+  assert.equal(disabledHealthHtml.includes('id="health-watch-stats"'), false);
+  assert.ok(disabledHealthHtml.includes('System Diagnostics'));
+});
+
+
 
 
 
