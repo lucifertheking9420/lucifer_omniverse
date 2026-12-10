@@ -599,6 +599,29 @@
         }
       }
 
+      /* Phase 4: Compact List View Mode */
+      .cards-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+
+      .cards-list .anime-card {
+        padding: 9px 11px;
+        border-radius: 14px;
+        gap: 10px;
+      }
+
+      .cards-list .poster-box {
+        width: 52px;
+        height: 74px;
+        border-radius: 9px;
+      }
+
+      .cards-list .card-actions {
+        gap: 6px;
+      }
+
       .anime-card {
         display: flex;
         gap: 12px;
@@ -1514,6 +1537,131 @@
         align-items: center;
         justify-content: space-between;
         gap: 12px;
+      }
+
+      /* Phase 4: Detail Season Switcher, Trailer, Similar Anime & Mini Resume Bar */
+      .detail-season-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+
+      .detail-season-pill {
+        min-height: 36px;
+        padding: 6px 11px;
+        border-radius: 999px;
+        border: 1px solid rgba(51, 65, 85, 0.85);
+        background: rgba(15, 23, 42, 0.72);
+        color: var(--muted);
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        transition: border-color 0.15s ease, color 0.15s ease, background-color 0.15s ease;
+      }
+
+      .detail-season-pill.active {
+        border-color: var(--cyan);
+        background: rgba(34, 211, 238, 0.16);
+        color: var(--cyan);
+      }
+
+      .detail-trailer-box {
+        margin: 14px 16px 0;
+        padding: 12px;
+        border-radius: 14px;
+        border: 1px solid var(--border);
+        background: rgba(15, 23, 42, 0.65);
+      }
+
+      .detail-trailer-frame {
+        margin-top: 10px;
+        position: relative;
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        border-radius: 10px;
+        overflow: hidden;
+        background: #020617;
+      }
+
+      .detail-trailer-frame iframe {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        border: 0;
+      }
+
+      .detail-similar-section {
+        padding: 14px 16px 4px;
+      }
+
+      .mini-resume-bar {
+        position: fixed;
+        left: 50%;
+        transform: translateX(-50%);
+        bottom: calc(82px + env(safe-area-inset-bottom));
+        z-index: 8900;
+        width: min(calc(100vw - 24px), 520px);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 10px;
+        border-radius: 16px;
+        border: 1px solid rgba(34, 211, 238, 0.38);
+        background: rgba(11, 15, 23, 0.92);
+        backdrop-filter: blur(18px);
+        -webkit-backdrop-filter: blur(18px);
+        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.68);
+      }
+
+      .mini-resume-thumb {
+        width: 34px;
+        height: 46px;
+        border-radius: 8px;
+        object-fit: cover;
+        flex-shrink: 0;
+        background: #0f172a;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+      }
+
+      .mini-resume-info {
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+
+      .mini-resume-title {
+        font-size: 12px;
+        font-weight: 800;
+        color: var(--text);
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+
+      .mini-resume-sub {
+        font-size: 11px;
+        color: var(--cyan);
+        font-weight: 600;
+      }
+
+      .watch-shell {
+        position: relative;
+      }
+
+      .player-ambient-glow {
+        position: absolute;
+        top: 30px;
+        left: -24px;
+        right: -24px;
+        height: 280px;
+        background-size: cover;
+        background-position: center;
+        filter: blur(44px) saturate(1.4);
+        opacity: 0.24;
+        pointer-events: none;
+        z-index: 0;
       }
 
       .detail-custom-tag-input {
@@ -4352,6 +4500,7 @@
       <div id="watch-player-drawer" class="watch-drawer hidden" role="dialog" aria-modal="true" aria-label="In-App Watch Player">
         <div id="watch-player-content" class="watch-shell"></div>
       </div>
+      <div id="mini-resume-bar-slot"></div>
     </div>
 
     <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>
@@ -4406,6 +4555,8 @@
             DEBUG_LOG_MAX: 40,
             LAST_SYNC_KEY: "omniverse_last_sync_at_v1",
             ONBOARDING_KEY: "omniverse_onboarding_dismissed_v1",
+            WATCHLIST_PREFS_KEY: "omniverse_watchlist_prefs_v1",
+            MINI_BAR_DISMISSED_KEY: "omniverse_minibar_dismissed_v1",
           },
           RELIABILITY: {
             GAS_TIMEOUT_MS: 28000,
@@ -4420,6 +4571,7 @@
               "omniverseGetCustomLists",
               "omniverseCheckReleases",
               "omniverseGetDriveBackupStatus",
+              "omniverseGetAnimeTrailer",
             ],
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
@@ -4445,6 +4597,10 @@
             BECAUSE_YOU_WATCHED: true,
             OFFLINE_BANNER: true,
             ONBOARDING_HINTS: true,
+            WATCHLIST_PREFS: true,
+            DETAIL_ENHANCEMENTS: true,
+            MINI_RESUME_BAR: true,
+            PLAYER_WAKE_LOCK: true,
           },
         };
 
@@ -4937,6 +5093,19 @@
               }
             });
             if (changed) this._writeResumeMap(map);
+          },
+          getLatestResumeEntry: function () {
+            if (!AppConfig.FEATURES.AUTO_RESUME) return null;
+            var map = this._readResumeMap();
+            var best = null;
+            Object.keys(map).forEach(function (k) {
+              var e = map[k];
+              if (!e || typeof e !== "object" || !(Number(e.episode) >= 1) || !(e.title || e.slug)) return;
+              if (!best || (Number(e.updatedAt) || 0) > (Number(best.updatedAt) || 0)) {
+                best = e;
+              }
+            });
+            return best;
           },
           _formatLocalDateKey: function (dateInput) {
             var d = dateInput instanceof Date ? dateInput : new Date(dateInput || Date.now());
@@ -5957,12 +6126,19 @@
                 (hasExtra ? '<button id="watchlist-clear-filters-btn" type="button" class="link-btn" style="font-size:11px;">Reset Filters</button>' : "") +
                 "</div>"
               : "";
+            var viewModeBtn = AppConfig.FEATURES.WATCHLIST_PREFS
+              ? '<button id="watchlist-view-mode-btn" type="button" class="btn-ghost" title="Toggle Grid or Compact List view">' +
+                (o.viewMode === "list" ? "☰ List" : "⊞ Grid") +
+                "</button>"
+              : "";
             return (
               '<div class="toolbar-row"><div class="search-wrap" style="flex:1;"><input id="watchlist-search-input" class="search-input" type="search" value="' +
               esc(q) +
               '" placeholder="Search title, genre, studio, year, notes..." />' +
               (q ? '<button id="watchlist-search-clear" class="search-clear" type="button">✕</button>' : "") +
-              '</div><div class="toolbar-controls"><button id="group-franchise-btn" type="button" class="btn-ghost">' +
+              '</div><div class="toolbar-controls">' +
+              viewModeBtn +
+              '<button id="group-franchise-btn" type="button" class="btn-ghost">' +
               (o.groupByFranchise ? "Franchises: On" : "Franchises") +
               '</button><select id="sort-select" class="select-input">' +
               sortOptions +
@@ -5989,11 +6165,23 @@
           bindWatchlistControls: function (doc, state, opts) {
             var bindSel = function (id, fn) {
               var el = doc.getElementById(id);
-              if (el) el.addEventListener("change", function (e) { fn(e.target.value); opts.render(); });
+              if (el) el.addEventListener("change", function (e) {
+                fn(e.target.value);
+                if (typeof opts.onSave === "function") opts.onSave();
+                opts.render();
+              });
             };
             bindSel("watchlist-genre-select", function (v) { state.watchlistGenre = v || "All"; });
             bindSel("watchlist-year-select", function (v) { state.watchlistYear = v || "All"; });
             bindSel("watchlist-rating-select", function (v) { state.watchlistMinRating = Number(v) || 0; });
+            var viewBtn = doc.getElementById("watchlist-view-mode-btn");
+            if (viewBtn) {
+              viewBtn.addEventListener("click", function () {
+                state.watchlistViewMode = state.watchlistViewMode === "list" ? "grid" : "list";
+                if (typeof opts.onSave === "function") opts.onSave();
+                opts.render();
+              });
+            }
             var clr = doc.getElementById("watchlist-clear-filters-btn");
             if (clr) clr.addEventListener("click", opts.reset);
             var rst = doc.getElementById("watchlist-reset-filters-btn");
@@ -7958,6 +8146,363 @@
           },
         };
 
+        var WatchlistPrefs = {
+          DEFAULTS: {
+            watchlistFilter: "All",
+            watchlistListTag: "All",
+            watchlistGenre: "All",
+            watchlistYear: "All",
+            watchlistMinRating: 0,
+            sortBy: "row",
+            groupByFranchise: false,
+            watchlistViewMode: "grid",
+          },
+          read: function () {
+            var base = Object.assign({}, this.DEFAULTS);
+            if (!AppConfig.FEATURES.WATCHLIST_PREFS) return base;
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (!ls || typeof ls.getItem !== "function") return base;
+              var raw = ls.getItem(AppConfig.CACHE.WATCHLIST_PREFS_KEY);
+              if (!raw) return base;
+              var parsed = JSON.parse(raw);
+              if (!parsed || typeof parsed !== "object") return base;
+              if (typeof parsed.watchlistFilter === "string" && parsed.watchlistFilter) base.watchlistFilter = parsed.watchlistFilter;
+              if (typeof parsed.watchlistListTag === "string" && parsed.watchlistListTag) base.watchlistListTag = parsed.watchlistListTag;
+              if (typeof parsed.watchlistGenre === "string" && parsed.watchlistGenre) base.watchlistGenre = parsed.watchlistGenre;
+              if (typeof parsed.watchlistYear === "string" && parsed.watchlistYear) base.watchlistYear = parsed.watchlistYear;
+              if (Number.isFinite(Number(parsed.watchlistMinRating))) base.watchlistMinRating = Number(parsed.watchlistMinRating);
+              if (typeof parsed.sortBy === "string" && parsed.sortBy) base.sortBy = parsed.sortBy;
+              if (typeof parsed.groupByFranchise === "boolean") base.groupByFranchise = parsed.groupByFranchise;
+              if (parsed.watchlistViewMode === "list" || parsed.watchlistViewMode === "grid") base.watchlistViewMode = parsed.watchlistViewMode;
+              return base;
+            } catch (_err) {
+              return base;
+            }
+          },
+          save: function (stateObj) {
+            if (!AppConfig.FEATURES.WATCHLIST_PREFS || !stateObj) return null;
+            var payload = {
+              watchlistFilter: stateObj.watchlistFilter || "All",
+              watchlistListTag: stateObj.watchlistListTag || "All",
+              watchlistGenre: stateObj.watchlistGenre || "All",
+              watchlistYear: stateObj.watchlistYear || "All",
+              watchlistMinRating: Number(stateObj.watchlistMinRating) || 0,
+              sortBy: stateObj.sortBy || "row",
+              groupByFranchise: Boolean(stateObj.groupByFranchise),
+              watchlistViewMode: stateObj.watchlistViewMode === "list" ? "list" : "grid",
+            };
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") {
+                ls.setItem(AppConfig.CACHE.WATCHLIST_PREFS_KEY, JSON.stringify(payload));
+              }
+            } catch (_err) {}
+            return payload;
+          },
+          reset: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.removeItem === "function") {
+                ls.removeItem(AppConfig.CACHE.WATCHLIST_PREFS_KEY);
+              }
+            } catch (_err) {}
+            return Object.assign({}, this.DEFAULTS);
+          },
+        };
+
+        var DetailEnhancements = {
+          findFranchiseSeasons: function (records, activeRec, title) {
+            if (!AppConfig.FEATURES.DETAIL_ENHANCEMENTS || !Array.isArray(records) || records.length < 2) return [];
+            var activeFranchise = activeRec && activeRec.franchise ? String(activeRec.franchise).trim().toLowerCase() : "";
+            var activeBase = SearchMatcherCore.stripSeasonKey(title || (activeRec && activeRec.name) || "");
+            var siblings = records.filter(function (r) {
+              if (!r || !r.name) return false;
+              var rf = r.franchise ? String(r.franchise).trim().toLowerCase() : "";
+              if (activeFranchise && rf && rf === activeFranchise) return true;
+              if (activeBase && activeBase.length >= 4) {
+                return SearchMatcherCore.stripSeasonKey(r.name) === activeBase;
+              }
+              return false;
+            });
+            if (siblings.length < 2) return [];
+            return siblings.slice().sort(function (a, b) {
+              var ya = Number(a.catalogue_release_year) || 9999;
+              var yb = Number(b.catalogue_release_year) || 9999;
+              return ya - yb || String(a.name).localeCompare(String(b.name)) || (Number(a.row_number) || 0) - (Number(b.row_number) || 0);
+            });
+          },
+          renderSeasonsHtml: function (records, activeRec, title) {
+            var seasons = this.findFranchiseSeasons(records, activeRec, title);
+            if (seasons.length < 2) return "";
+            var activeRow = activeRec ? Number(activeRec.row_number) : -1;
+            var pills = seasons
+              .map(function (s, idx) {
+                var isCur = Number(s.row_number) === activeRow;
+                var label = String(s.name || "Season " + (idx + 1));
+                return (
+                  '<button type="button" class="detail-season-pill ' +
+                  (isCur ? "active" : "") +
+                  '" data-switch-season-row="' +
+                  s.row_number +
+                  '" ' +
+                  (isCur ? 'aria-current="true"' : "") +
+                  ">" +
+                  esc(label) +
+                  (s.catalogue_release_year ? " (" + s.catalogue_release_year + ")" : "") +
+                  "</button>"
+                );
+              })
+              .join("");
+            return (
+              '<div id="detail-season-switcher" style="margin-top:10px;">' +
+              '<div class="hero-sub" style="margin-bottom:4px;font-weight:700;">Franchise &amp; Seasons (' +
+              seasons.length +
+              ")</div>" +
+              '<div class="detail-season-row">' +
+              pills +
+              "</div></div>"
+            );
+          },
+          findSimilarRecords: function (records, activeRec, genres, maxCount) {
+            if (!AppConfig.FEATURES.DETAIL_ENHANCEMENTS || !Array.isArray(records) || records.length < 2) return [];
+            var targetGenres = (Array.isArray(genres) ? genres : []).map(function (g) { return String(g || "").trim().toLowerCase(); }).filter(Boolean);
+            if (!targetGenres.length) return [];
+            var activeRow = activeRec ? Number(activeRec.row_number) : -1;
+            var activeBase = SearchMatcherCore.stripSeasonKey((activeRec && activeRec.name) || "");
+            return records
+              .filter(function (r) {
+                if (!r || Number(r.row_number) === activeRow) return false;
+                if (activeBase && SearchMatcherCore.stripSeasonKey(r.name) === activeBase) return false;
+                return true;
+              })
+              .map(function (r) {
+                var rg = String(r.genre || "").split(/[,/]+/).map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean);
+                var overlap = 0;
+                targetGenres.forEach(function (g) { if (rg.indexOf(g) !== -1) overlap += 1; });
+                return { record: r, overlap: overlap };
+              })
+              .filter(function (x) { return x.overlap > 0; })
+              .sort(function (a, b) {
+                return b.overlap - a.overlap || (Number(b.record.rating) || 0) - (Number(a.record.rating) || 0);
+              })
+              .slice(0, maxCount || 8)
+              .map(function (x) { return x.record; });
+          },
+          renderSimilarHtml: function (records, activeRec, genres, releases) {
+            var similar = this.findSimilarRecords(records, activeRec, genres, 8);
+            if (!similar.length) return "";
+            return (
+              '<section id="detail-similar-section" class="detail-similar-section">' +
+              HomeFeedCore.renderCarouselSection("More Like This", similar, { releases: releases }) +
+              "</section>"
+            );
+          },
+          getTrailerKey: function (title, malId) {
+            return Number(malId) > 0 ? "mal:" + Number(malId) : "t:" + normalizeTitle(title || "").toLowerCase();
+          },
+          renderTrailerHtml: function (detailState, title, malId) {
+            if (!AppConfig.FEATURES.DETAIL_ENHANCEMENTS || !title) return "";
+            var key = this.getTrailerKey(title, malId);
+            var cached = detailState && detailState.trailerCache ? detailState.trailerCache[key] : null;
+            var isLoading = Boolean(detailState && detailState.trailerLoadingKey === key);
+            var bodyHtml = "";
+            if (isLoading) {
+              bodyHtml = '<div class="hero-sub" style="margin-top:8px;">Looking up official trailer via Jikan...</div>';
+            } else if (cached && cached.embed_url) {
+              bodyHtml =
+                '<div class="detail-trailer-frame">' +
+                '<iframe src="' + esc(cached.embed_url) + '" title="Trailer: ' + esc(title) + '" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe>' +
+                "</div>" +
+                (cached.watch_url
+                  ? '<div style="margin-top:6px;"><a class="link-btn" href="' + esc(cached.watch_url) + '" target="_blank" rel="noopener noreferrer">Open on YouTube ↗</a></div>'
+                  : "");
+            } else if (cached && !cached.embed_url) {
+              var ytSearch = "https://www.youtube.com/results?search_query=" + encodeURIComponent(String(title) + " official trailer anime");
+              bodyHtml =
+                '<div class="hero-sub" style="margin-top:8px;">No embedded trailer listed on Jikan. ' +
+                '<a class="link-btn" href="' + ytSearch + '" target="_blank" rel="noopener noreferrer">Search on YouTube ↗</a></div>';
+            }
+            return (
+              '<section id="detail-trailer-box" class="detail-trailer-box">' +
+              '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">' +
+              '<span style="font-size:12px;font-weight:800;color:var(--text);">🎬 Official Trailer</span>' +
+              (!cached && !isLoading
+                ? '<button id="detail-load-trailer-btn" type="button" class="btn-chip btn-chip-cyan" style="min-height:36px;">▶ Load Trailer</button>'
+                : "") +
+              "</div>" +
+              bodyHtml +
+              "</section>"
+            );
+          },
+          fetchTrailer: function (deps, title, malId) {
+            if (!AppConfig.FEATURES.DETAIL_ENHANCEMENTS || !deps || !deps.state || !deps.state.detail || typeof deps.gasCall !== "function") {
+              return Promise.resolve(null);
+            }
+            var d = deps.state.detail;
+            var key = this.getTrailerKey(title, malId);
+            if (!d.trailerCache) d.trailerCache = {};
+            if (d.trailerCache[key]) return Promise.resolve(d.trailerCache[key]);
+            d.trailerLoadingKey = key;
+            if (typeof deps.renderDetail === "function") deps.renderDetail();
+            return deps
+              .gasCall("omniverseGetAnimeTrailer", [title, malId || null], "Fetching trailer...")
+              .then(function (res) {
+                d.trailerCache[key] = res && res.ok !== false ? res : { ok: true, embed_url: null };
+                return d.trailerCache[key];
+              })
+              .catch(function () {
+                d.trailerCache[key] = { ok: false, embed_url: null };
+                return d.trailerCache[key];
+              })
+              .finally(function () {
+                if (d.trailerLoadingKey === key) d.trailerLoadingKey = null;
+                if (d.open && typeof deps.renderDetail === "function") deps.renderDetail();
+              });
+          },
+          bindDetailEvents: function (modal, deps) {
+            if (!AppConfig.FEATURES.DETAIL_ENHANCEMENTS || !modal || !deps) return;
+            var self = this;
+            modal.querySelectorAll("[data-switch-season-row]").forEach(function (btn) {
+              btn.onclick = function () {
+                var rowNum = Number(btn.getAttribute("data-switch-season-row"));
+                if (rowNum && typeof deps.openFromRecord === "function") {
+                  deps.openFromRecord(rowNum, null);
+                }
+              };
+            });
+            var trBtn = modal.querySelector("#detail-load-trailer-btn");
+            if (trBtn) {
+              trBtn.onclick = function () {
+                void self.fetchTrailer(deps, deps.title, deps.malId);
+              };
+            }
+          },
+        };
+
+        var MiniResumeBar = {
+          isDismissed: function () {
+            if (!AppConfig.FEATURES.MINI_RESUME_BAR) return true;
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              return Boolean(ls && typeof ls.getItem === "function" && ls.getItem(AppConfig.CACHE.MINI_BAR_DISMISSED_KEY) === "1");
+            } catch (_err) {
+              return false;
+            }
+          },
+          dismiss: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") {
+                ls.setItem(AppConfig.CACHE.MINI_BAR_DISMISSED_KEY, "1");
+              }
+            } catch (_err) {}
+          },
+          clearDismiss: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.removeItem === "function") {
+                ls.removeItem(AppConfig.CACHE.MINI_BAR_DISMISSED_KEY);
+              }
+            } catch (_err) {}
+          },
+          renderHtml: function (stateObj, records) {
+            if (!AppConfig.FEATURES.MINI_RESUME_BAR || this.isDismissed()) return "";
+            if (!stateObj || (stateObj.player && stateObj.player.open) || (stateObj.detail && stateObj.detail.open) || (stateObj.search && stateObj.search.open)) {
+              return "";
+            }
+            var latest = ClientCache.getLatestResumeEntry();
+            if (!latest) return "";
+            var list = Array.isArray(records) ? records : [];
+            var matched = SearchMatcherCore.findExactRecord({ title: latest.title, slug: latest.slug }, list);
+            var poster = matched ? (matched.resolved_poster_url || matched.catalogue_poster_url || "") : "";
+            var tsLabel = Number(latest.timestamp) >= 3 ? " • " + AutoResume.formatTime(Number(latest.timestamp)) : "";
+            return (
+              '<aside id="mini-resume-bar" class="mini-resume-bar" role="region" aria-label="Quick Resume Last Watched">' +
+              (poster ? '<img class="mini-resume-thumb" src="' + esc(poster) + '" alt="" />' : "") +
+              '<div class="mini-resume-info">' +
+              '<div class="mini-resume-title">' + esc(latest.title || matched?.name || "Last Watched") + "</div>" +
+              '<div class="mini-resume-sub">Continue Ep ' + latest.episode + tsLabel + "</div></div>" +
+              '<button id="mini-resume-play-btn" type="button" class="btn-chip btn-chip-cyan" style="min-height:40px;padding:0 14px;">▶ Resume</button>' +
+              '<button id="mini-resume-dismiss-btn" type="button" class="icon-btn" style="width:36px;height:36px;" aria-label="Dismiss resume bar">✕</button>' +
+              "</aside>"
+            );
+          },
+          updateDom: function (doc, stateObj, opts) {
+            var d = doc || (typeof document !== "undefined" ? document : null);
+            if (!d) return false;
+            var slot = d.getElementById("mini-resume-bar-slot");
+            if (!slot) return false;
+            var records = (stateObj && stateObj.bootstrap && stateObj.bootstrap.records) || [];
+            var html = this.renderHtml(stateObj, records);
+            slot.innerHTML = html;
+            if (!html) return false;
+            var self = this;
+            var playBtn = d.getElementById("mini-resume-play-btn");
+            if (playBtn) {
+              playBtn.onclick = function () {
+                var latest = ClientCache.getLatestResumeEntry();
+                if (!latest || !opts || typeof opts.openWatchPlayer !== "function") return;
+                var matched = SearchMatcherCore.findExactRecord({ title: latest.title, slug: latest.slug }, records);
+                void opts.openWatchPlayer({
+                  slug: latest.slug || extractAnikotoSlugFromUrl(matched && matched.catalogue_source_url) || "",
+                  title: latest.title || (matched && matched.name) || "",
+                  episode: latest.episode,
+                  autoResume: true,
+                  metaItem: matched
+                    ? {
+                        title: matched.name,
+                        poster_url: matched.resolved_poster_url || matched.catalogue_poster_url || null,
+                        episode_count: matched.episodes_in_season || null,
+                        source_url: matched.catalogue_source_url || null,
+                        slug: latest.slug || extractAnikotoSlugFromUrl(matched.catalogue_source_url) || "",
+                      }
+                    : null,
+                });
+              };
+            }
+            var dismissBtn = d.getElementById("mini-resume-dismiss-btn");
+            if (dismissBtn) {
+              dismissBtn.onclick = function () {
+                self.dismiss();
+                slot.innerHTML = "";
+              };
+            }
+            return true;
+          },
+        };
+
+        var PlayerWakeLock = {
+          _sentinel: null,
+          acquire: function (navObj) {
+            if (!AppConfig.FEATURES.PLAYER_WAKE_LOCK) return Promise.resolve(false);
+            var nav = navObj || (typeof navigator !== "undefined" ? navigator : null);
+            if (!nav || !nav.wakeLock || typeof nav.wakeLock.request !== "function") {
+              return Promise.resolve(false);
+            }
+            var self = this;
+            return Promise.resolve()
+              .then(function () { return nav.wakeLock.request("screen"); })
+              .then(function (sentinel) {
+                self._sentinel = sentinel || null;
+                return Boolean(sentinel);
+              })
+              .catch(function () { return false; });
+          },
+          release: function () {
+            var cur = this._sentinel;
+            this._sentinel = null;
+            if (!cur || typeof cur.release !== "function") return Promise.resolve();
+            return Promise.resolve()
+              .then(function () { return cur.release(); })
+              .catch(function () {});
+          },
+          renderAmbientHtml: function (posterUrl) {
+            if (!AppConfig.FEATURES.PLAYER_WAKE_LOCK || !posterUrl) return "";
+            return '<div class="player-ambient-glow" aria-hidden="true" style="background-image:url(\'' + esc(posterUrl) + '\')"></div>';
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
@@ -7968,6 +8513,10 @@
           AutoResume: AutoResume,
           AutoWatch: AutoWatch,
           SmartSearch: SmartSearch,
+          WatchlistPrefs: WatchlistPrefs,
+          DetailEnhancements: DetailEnhancements,
+          MiniResumeBar: MiniResumeBar,
+          PlayerWakeLock: PlayerWakeLock,
           WatchStats: WatchStats,
           CustomLists: CustomLists,
           ReleaseTracker: ReleaseTracker,
@@ -8051,6 +8600,10 @@
         const OptimisticUI = window.OmniverseModules.OptimisticUI;
         const MetadataIds = window.OmniverseModules.MetadataIds;
         const SheetHealthScanner = window.OmniverseModules.SheetHealthScanner;
+        const WatchlistPrefs = window.OmniverseModules.WatchlistPrefs;
+        const DetailEnhancements = window.OmniverseModules.DetailEnhancements;
+        const MiniResumeBar = window.OmniverseModules.MiniResumeBar;
+        const PlayerWakeLock = window.OmniverseModules.PlayerWakeLock;
         const {
           esc,
           normalizeTitle,
@@ -8065,16 +8618,18 @@
         const STATUSES = AppConfig.VALID_STATUSES;
         const ANIME_TAB = AppConfig.SHEET_NAME;
 
+        const _savedWPrefs = WatchlistPrefs.read();
         const state = {
           domain: "anime",
           tab: UserSettings.getDefaultTab(),
-          watchlistFilter: "All",
-          watchlistListTag: "All",
-          watchlistGenre: "All",
-          watchlistYear: "All",
-          watchlistMinRating: 0,
-          sortBy: "row",
-          groupByFranchise: false,
+          watchlistFilter: _savedWPrefs.watchlistFilter,
+          watchlistListTag: _savedWPrefs.watchlistListTag,
+          watchlistGenre: _savedWPrefs.watchlistGenre,
+          watchlistYear: _savedWPrefs.watchlistYear,
+          watchlistMinRating: _savedWPrefs.watchlistMinRating,
+          sortBy: _savedWPrefs.sortBy,
+          groupByFranchise: _savedWPrefs.groupByFranchise,
+          watchlistViewMode: _savedWPrefs.watchlistViewMode,
           dashboardQuery: "",
           watchlistQuery: "",
           discoverQuery: "",
@@ -8141,6 +8696,8 @@
             savingAction: null,
             enriching: false,
             enrichAttemptedRows: {},
+            trailerCache: {},
+            trailerLoadingKey: null,
           },
           player: {
             open: false,
@@ -9512,6 +10069,7 @@
             minRating: state.watchlistMinRating,
             sortBy: state.sortBy,
             groupByFranchise: state.groupByFranchise,
+            viewMode: state.watchlistViewMode,
             statuses: STATUSES,
           });
           return `
@@ -9546,6 +10104,7 @@
                 })
               : `<div class="empty-box">No matching anime entries found in your watchlist.</div>`;
           } else if (state.groupByFranchise) {
+            const listCls = state.watchlistViewMode === "list" && AppConfig.FEATURES.WATCHLIST_PREFS ? "cards-list" : "cards-grid";
             const buckets = {};
             filtered.forEach((r) => {
               const k = r.franchise?.trim() || "Standalone / Unassigned";
@@ -9560,13 +10119,14 @@
                     <div class="section-header">
                       <h3 class="section-title cyan">${esc(fname)} (${recs.length})</h3>
                     </div>
-                    <div class="cards-grid">${recs.map(renderAnimeCard).join("")}</div>
+                    <div class="${listCls}">${recs.map(renderAnimeCard).join("")}</div>
                   </section>
                 `
               )
               .join("");
           } else {
-            listHtml = `<div class="cards-grid">${filtered.map(renderAnimeCard).join("")}</div>`;
+            const listCls = state.watchlistViewMode === "list" && AppConfig.FEATURES.WATCHLIST_PREFS ? "cards-list" : "cards-grid";
+            listHtml = `<div class="${listCls}">${filtered.map(renderAnimeCard).join("")}</div>`;
           }
 
           return `
@@ -9727,6 +10287,7 @@
             if (backBtn) backBtn.classList.toggle("hidden", !canGoBack());
             const proxyBtn = document.getElementById("proxy-settings-btn");
             if (proxyBtn) proxyBtn.classList.toggle("proxy-active", isProxyConfigured());
+            MiniResumeBar.updateDom(document, state, { openWatchPlayer });
           },
           focusSearch() {
             SearchOverlay.open();
@@ -10274,6 +10835,7 @@
                               <div class="progress-fill" style="width:${pct}%"></div>
                             </div>
                           </div>
+                          ${DetailEnhancements.renderSeasonsHtml(state.bootstrap?.records || [], rec, title)}
                         </div>
                       </div>
 
@@ -10332,7 +10894,11 @@
 
                   ${CustomLists.renderDetailTagBarHtml(title, state.bootstrap?.custom_lists, state.savingCustomTag)}
 
+                  ${DetailEnhancements.renderTrailerHtml(d, title, state.bootstrap?.metadata_ids?.byKey?.[normalizeTitle(title).toLowerCase()]?.mal_id || null)}
+
                   ${epSectionHtml}
+
+                  ${DetailEnhancements.renderSimilarHtml(state.bootstrap?.records || [], rec, genres, state.releases)}
                 </div>
               </div>
             `;
@@ -10374,6 +10940,16 @@
             modal.querySelector("#detail-sync-ids-btn")?.addEventListener("click", () => {
               void MetadataIds.syncForAnime({ state, gasCall, render, pushToast, renderDetail: () => this.render() }, state.detail.title, rec?.row_number || null);
             });
+            DetailEnhancements.bindDetailEvents(modal, {
+              state,
+              gasCall,
+              title: rec?.name || cat?.title || state.detail.title,
+              malId: state.bootstrap?.metadata_ids?.byKey?.[normalizeTitle(rec?.name || cat?.title || state.detail.title).toLowerCase()]?.mal_id || null,
+              openFromRecord: (row) => this.openFromRecord(row, null),
+              renderDetail: () => this.render(),
+            });
+            const similarSec = modal.querySelector("#detail-similar-section");
+            if (similarSec) bindCardActionEvents(similarSec);
 
             EpisodeListView.bind(modal, {
               onAudioChange: (lang) => {
@@ -10691,24 +11267,31 @@
           document.querySelectorAll("[data-status-pill]").forEach((btn) => {
             btn.onclick = () => {
               state.watchlistFilter = btn.getAttribute("data-status-pill") || "All";
+              WatchlistPrefs.save(state);
               render();
             };
           });
-          CustomLists.bindWatchlistListPills(document, state, render);
+          CustomLists.bindWatchlistListPills(document, state, () => {
+            WatchlistPrefs.save(state);
+            render();
+          });
 
           document.getElementById("group-franchise-btn")?.addEventListener("click", () => {
             state.groupByFranchise = !state.groupByFranchise;
+            WatchlistPrefs.save(state);
             render();
           });
           const sortSel = document.getElementById("sort-select");
           if (sortSel) {
             sortSel.onchange = (e) => {
               state.sortBy = e.target.value;
+              WatchlistPrefs.save(state);
               render();
             };
           }
           SmartSearch.bindWatchlistControls(document, state, {
             render,
+            onSave: () => WatchlistPrefs.save(state),
             reset: () => {
               state.watchlistQuery = "";
               state.watchlistFilter = "All";
@@ -10717,6 +11300,8 @@
               state.watchlistYear = "All";
               state.watchlistMinRating = 0;
               state.sortBy = "row";
+              state.watchlistViewMode = "grid";
+              WatchlistPrefs.reset();
               triggerUniversalCatalogSearch("");
               render();
             },
@@ -10789,7 +11374,7 @@
               navigateTo({
                 domain: "anime",
                 tab: nextTab,
-                watchlistFilter: nextTab === "watchlist" ? "All" : state.watchlistFilter,
+                watchlistFilter: nextTab === "watchlist" && !AppConfig.FEATURES.WATCHLIST_PREFS ? "All" : state.watchlistFilter,
               });
             };
           });
@@ -12621,6 +13206,7 @@
             PlayerGestures.cleanup();
             if (!preserveFullscreen) {
               PlayerFullscreen.cleanup();
+              void PlayerWakeLock.release();
             }
             PlayerPlugins.notify("onCleanup", { state: state.player });
             if (state.player.hlsInstance) {
@@ -12646,6 +13232,8 @@
           },
           async open({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime", autoResume = false }) {
             this.cleanupMedia();
+            MiniResumeBar.clearDismiss();
+            void PlayerWakeLock.acquire(navigator);
             try {
               if (!state.player.open && window.history?.pushState) {
                 internalBrowserDepth += 1;
@@ -12662,6 +13250,7 @@
           close(fromPopState = false) {
             this._loadSeq += 1;
             this.cleanupMedia();
+            void PlayerWakeLock.release();
             state.player.open = false;
             state.player.data = null;
             const drawer = document.getElementById("watch-player-drawer");
@@ -13511,6 +14100,8 @@
               </div>
             `;
 
+            const playerPoster = rec?.resolved_poster_url || rec?.catalogue_poster_url || p.metaItem?.poster_url || data?.poster_url || "";
+            const ambientGlowHtml = PlayerWakeLock.renderAmbientHtml(playerPoster);
             const existingStage = document.getElementById("player-stage");
             const existingInner = document.getElementById("player-stage-inner");
             if (PlayerFullscreen.isActive() && existingStage && existingInner && existingStage.parentNode === container) {
@@ -13519,10 +14110,10 @@
               Array.from(container.children).forEach((ch) => {
                 if (ch !== existingStage) ch.remove();
               });
-              existingStage.insertAdjacentHTML("beforebegin", preStageHtml);
+              existingStage.insertAdjacentHTML("beforebegin", ambientGlowHtml + preStageHtml);
               existingStage.insertAdjacentHTML("afterend", postStageHtml);
             } else {
-              container.innerHTML = `${preStageHtml}<div id="player-stage" class="${stageClassName}"><div id="player-stage-inner" class="player-stage-inner">${stageInnerHtml}</div></div>${postStageHtml}`;
+              container.innerHTML = `${ambientGlowHtml}${preStageHtml}<div id="player-stage" class="${stageClassName}"><div id="player-stage-inner" class="player-stage-inner">${stageInnerHtml}</div></div>${postStageHtml}`;
             }
 
             this.bindPlayerEvents();

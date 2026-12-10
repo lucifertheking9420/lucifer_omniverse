@@ -5170,6 +5170,192 @@ test('PHASE 3 (Tier 1+2): Daily Drive Backup (keep 7), Hero Carousel, Because Yo
   assert.ok(!gatedBackup.includes('drive-backup-toggle-btn'));
 });
 
+test('PHASE 4 (Tier 2+3): Watchlist Grid/List & Prefs, Detail Season Switcher/Similar/Trailer, Mini Resume Bar & Wake Lock', async () => {
+  // 1. Backend Code.gs test for omniverseGetAnimeTrailer (Jikan v4 + CacheService)
+  let fetchCount = 0;
+  const { sandbox: gs } = createAppsScriptSandbox({
+    fetchHandler: (url) => {
+      fetchCount += 1;
+      if (String(url).includes('api.jikan.moe/v4/anime/52991')) {
+        return {
+          status: 200,
+          json: {
+            data: {
+              mal_id: 52991,
+              trailer: {
+                youtube_id: 'ZEkwCGJ3o7M',
+                embed_url: 'https://www.youtube.com/embed/ZEkwCGJ3o7M?enablejsapi=1',
+                url: 'https://www.youtube.com/watch?v=ZEkwCGJ3o7M',
+              },
+            },
+          },
+        };
+      }
+      return {
+        status: 200,
+        json: { data: [{ mal_id: 16498, trailer: { youtube_id: 'MGRm4IzK1SQ' } }] },
+      };
+    },
+  });
+
+  const tr1 = gs.omniverseGetAnimeTrailer('Frieren', 52991);
+  assert.equal(tr1.ok, true);
+  assert.equal(tr1.youtube_id, 'ZEkwCGJ3o7M');
+  assert.equal(tr1.embed_url, 'https://www.youtube-nocookie.com/embed/ZEkwCGJ3o7M?rel=0');
+  assert.equal(fetchCount, 1);
+
+  // Second call hits CacheService (no additional UrlFetchApp.fetch)
+  const trCached = gs.omniverseGetAnimeTrailer('Frieren', 52991);
+  assert.equal(trCached.youtube_id, 'ZEkwCGJ3o7M');
+  assert.equal(fetchCount, 1);
+
+  const trByTitle = gs.omniverseGetAnimeTrailer('Attack on Titan', null);
+  assert.equal(trByTitle.youtube_id, 'MGRm4IzK1SQ');
+  assert.equal(fetchCount, 2);
+
+  // 2. Frontend Index.html Phase 4 tests
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const lsStore = {};
+  let wakeReleased = false;
+  let wakeRequested = false;
+  const sentinelMock = {
+    release: async () => { wakeReleased = true; },
+  };
+  const mockNav = {
+    onLine: true,
+    wakeLock: {
+      request: async (kind) => {
+        assert.equal(kind, 'screen');
+        wakeRequested = true;
+        return sentinelMock;
+      },
+    },
+  };
+
+  const sandbox = {
+    console,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    navigator: mockNav,
+    google: { script: { run: null } },
+    window: {
+      location: { hash: '' },
+      navigator: mockNav,
+      localStorage: {
+        getItem: (k) => (Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null),
+        setItem: (k, v) => { lsStore[k] = String(v); },
+        removeItem: (k) => { delete lsStore[k]; },
+      },
+      innerWidth: 390,
+      innerHeight: 844,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      history: { pushState: () => {}, back: () => {}, state: null },
+      getComputedStyle: () => ({ overflowX: 'visible' }),
+    },
+    document: {
+      readyState: 'loading',
+      activeElement: null,
+      body: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: {} },
+      documentElement: { classList: { add: () => {}, remove: () => {}, contains: () => false }, style: { setProperty: () => {} }, setAttribute: () => {}, removeAttribute: () => {} },
+      addEventListener: () => {},
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__p4 = { AppConfig, ClientCache, WatchlistPrefs, DetailEnhancements, MiniResumeBar, PlayerWakeLock, renderWatchlist, state };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { AppConfig, ClientCache, WatchlistPrefs, DetailEnhancements, MiniResumeBar, PlayerWakeLock, renderWatchlist, state } = sandbox.__p4;
+  assert.equal(AppConfig.FEATURES.WATCHLIST_PREFS, true);
+  assert.equal(AppConfig.FEATURES.DETAIL_ENHANCEMENTS, true);
+  assert.equal(AppConfig.FEATURES.MINI_RESUME_BAR, true);
+  assert.equal(AppConfig.FEATURES.PLAYER_WAKE_LOCK, true);
+
+  // Watchlist grid/list toggle + remembered prefs
+  const records = [
+    { row_number: 9, name: 'Attack on Titan', franchise: 'Attack on Titan', status: 'Completed', episode_watching_now: 25, episodes_in_season: 25, progress_percent: 100, genre: 'Action, Dark Fantasy', rating: 9.2, catalogue_release_year: 2013 },
+    { row_number: 10, name: 'Attack on Titan Season 2', franchise: 'Attack on Titan', status: 'Completed', episode_watching_now: 12, episodes_in_season: 12, progress_percent: 100, genre: 'Action, Dark Fantasy', rating: 9.0, catalogue_release_year: 2017 },
+    { row_number: 11, name: 'Jujutsu Kaisen', franchise: '', status: 'Ongoing', episode_watching_now: 7, episodes_in_season: 24, progress_percent: 29.2, genre: 'Action, Supernatural', rating: 8.7, catalogue_release_year: 2020, resolved_poster_url: 'https://img.test/jjk.jpg' },
+    { row_number: 12, name: 'Chainsaw Man', franchise: '', status: 'Plan to Watch', episode_watching_now: 0, episodes_in_season: 12, progress_percent: 0, genre: 'Action, Dark Fantasy', rating: 8.6, catalogue_release_year: 2022 },
+  ];
+  state.bootstrap = { records, kpis: {}, capacity: {}, custom_lists: {} };
+
+  assert.ok(renderWatchlist(state.bootstrap).includes('class="cards-grid"'));
+  state.watchlistViewMode = 'list';
+  state.sortBy = 'rating';
+  WatchlistPrefs.save(state);
+  const restored = WatchlistPrefs.read();
+  assert.equal(restored.watchlistViewMode, 'list');
+  assert.equal(restored.sortBy, 'rating');
+  const listHtml = renderWatchlist(state.bootstrap);
+  assert.ok(listHtml.includes('class="cards-list"'));
+  assert.ok(listHtml.includes('id="watchlist-view-mode-btn"'));
+
+  // Detail Enhancements: Season Switcher, Similar Anime, Official Trailer
+  const seasonHtml = DetailEnhancements.renderSeasonsHtml(records, records[0], 'Attack on Titan');
+  assert.ok(seasonHtml.includes('id="detail-season-switcher"'));
+  assert.ok(seasonHtml.includes('data-switch-season-row="10"'));
+
+  const similarHtml = DetailEnhancements.renderSimilarHtml(records, records[0], ['Action', 'Dark Fantasy'], null);
+  assert.ok(similarHtml.includes('More Like This'));
+  assert.ok(similarHtml.includes('Chainsaw Man'));
+
+  await DetailEnhancements.fetchTrailer(
+    {
+      state,
+      gasCall: async (fn, args) => {
+        assert.equal(fn, 'omniverseGetAnimeTrailer');
+        return gs.omniverseGetAnimeTrailer(args[0], args[1]);
+      },
+      renderDetail: () => {},
+    },
+    'Frieren',
+    52991
+  );
+  const trailerHtml = DetailEnhancements.renderTrailerHtml(state.detail, 'Frieren', 52991);
+  assert.ok(trailerHtml.includes('youtube-nocookie.com/embed/ZEkwCGJ3o7M'));
+
+  // Mini Resume Bar
+  ClientCache.savePlaybackResume({ slug: 'jujutsu-kaisen', title: 'Jujutsu Kaisen', episode: 7, timestamp: 145, duration: 1400 });
+  const latest = ClientCache.getLatestResumeEntry();
+  assert.equal(latest.title, 'Jujutsu Kaisen');
+  assert.equal(latest.episode, 7);
+  const barHtml = MiniResumeBar.renderHtml(state, records);
+  assert.ok(barHtml.includes('id="mini-resume-bar"'));
+  assert.ok(barHtml.includes('Continue Ep 7'));
+  assert.ok(barHtml.includes('02:25'));
+  // Hidden while player open or dismissed
+  state.player.open = true;
+  assert.equal(MiniResumeBar.renderHtml(state, records), '');
+  state.player.open = false;
+  MiniResumeBar.dismiss();
+  assert.equal(MiniResumeBar.renderHtml(state, records), '');
+
+  // Wake Lock acquire & release + ambient glow
+  assert.equal(await PlayerWakeLock.acquire(mockNav), true);
+  assert.equal(wakeRequested, true);
+  await PlayerWakeLock.release();
+  assert.equal(wakeReleased, true);
+  assert.ok(PlayerWakeLock.renderAmbientHtml('https://img.test/jjk.jpg').includes('player-ambient-glow'));
+
+  // Feature flags disable Phase 4 additions cleanly
+  AppConfig.FEATURES.WATCHLIST_PREFS = false;
+  AppConfig.FEATURES.DETAIL_ENHANCEMENTS = false;
+  AppConfig.FEATURES.MINI_RESUME_BAR = false;
+  AppConfig.FEATURES.PLAYER_WAKE_LOCK = false;
+  assert.equal(DetailEnhancements.renderSeasonsHtml(records, records[0], 'Attack on Titan'), '');
+  assert.equal(DetailEnhancements.renderTrailerHtml(state.detail, 'Frieren', 52991), '');
+  MiniResumeBar.clearDismiss();
+  assert.equal(MiniResumeBar.renderHtml(state, records), '');
+  assert.equal(PlayerWakeLock.renderAmbientHtml('https://img.test/jjk.jpg'), '');
+});
+
 
 
 

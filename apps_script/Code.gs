@@ -1903,6 +1903,8 @@ function dispatchAction_(action, payload) {
       return withScriptLock_(function () {
         return runDailyDriveBackup();
       });
+    case 'getAnimeTrailer':
+      return handleGetAnimeTrailer_(payload && payload.title, payload && payload.malId);
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
@@ -4059,6 +4061,67 @@ function omniverseRunDriveBackupNow() {
     return withScriptLock_(function () {
       return runDailyDriveBackup();
     });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+/* ============================================================================
+ * PHASE 4 (Tier 2): Official Trailer Lookup (Jikan v4 + CacheService)
+ * ============================================================================ */
+
+function handleGetAnimeTrailer_(title, malId) {
+  var cleaned = String(title || '').trim();
+  var numericMalId = Number(malId) > 0 ? Math.floor(Number(malId)) : null;
+  if (!cleaned && !numericMalId) {
+    throw makeError_('Title or MAL ID is required for trailer lookup.', 'validation_rule_error', 422);
+  }
+  var cacheKey = watchCacheKey_(
+    'trailer:',
+    numericMalId ? 'mal:' + numericMalId : normalizeCustomListKey_(cleaned)
+  );
+  var cached = watchCacheGet_(cacheKey);
+  if (cached) return cached;
+
+  var media = null;
+  try {
+    var apiUrl = numericMalId
+      ? 'https://api.jikan.moe/v4/anime/' + numericMalId
+      : 'https://api.jikan.moe/v4/anime?q=' + encodeURIComponent(cleaned) + '&limit=1';
+    var resp = UrlFetchApp.fetch(apiUrl, {
+      method: 'get',
+      muteHttpExceptions: true,
+      headers: { Accept: 'application/json', 'User-Agent': 'AnimeTrackerPersonalApp/1.0' },
+    });
+    if (resp.getResponseCode() >= 200 && resp.getResponseCode() < 300) {
+      var parsed = JSON.parse(resp.getContentText());
+      media = Array.isArray(parsed && parsed.data) ? parsed.data[0] : (parsed && parsed.data) || null;
+    }
+  } catch (_err) {
+    media = null;
+  }
+
+  var tr = (media && media.trailer) || null;
+  var ytId = (tr && tr.youtube_id && String(tr.youtube_id).trim()) || null;
+  if (!ytId && tr && tr.embed_url) {
+    var m = String(tr.embed_url).match(/\/embed\/([A-Za-z0-9_-]{6,})/);
+    if (m) ytId = m[1];
+  }
+  var result = {
+    ok: true,
+    mal_id: (media && media.mal_id ? Number(media.mal_id) : numericMalId) || null,
+    youtube_id: ytId,
+    embed_url: ytId ? 'https://www.youtube-nocookie.com/embed/' + ytId + '?rel=0' : null,
+    watch_url: ytId ? 'https://www.youtube.com/watch?v=' + ytId : ((tr && tr.url) || null),
+    source: 'jikan',
+  };
+  watchCachePut_(cacheKey, result, 86400);
+  return result;
+}
+
+function omniverseGetAnimeTrailer(title, malId) {
+  try {
+    return handleGetAnimeTrailer_(title, malId);
   } catch (err) {
     return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
   }
