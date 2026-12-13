@@ -5802,25 +5802,31 @@ test('UPGRADES: UserWatchState backend+bootstrap persistence, Last Watched Spotl
   sb2.__u.PlayerEngine.close(false);
 });
 
-test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/tiny taps do not, edge-swipe guarded, mobile arrows hidden', () => {
+test('HERO SPOTLIGHT SWIPE: GPU hero track transitions with zero full-page re-render, swipe/dot/auto-slide preserve DOM nodes, mobile arrows hidden', () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
 
-  // CSS hides .spotlight-nav-group on mobile/touch and enables touch-action: pan-y on .spotlight-card
+  // CSS hides .spotlight-nav-group on mobile/touch, enables touch-action: pan-y, locks title height & adds GPU layer rules
   assert.ok(html.includes('touch-action: pan-y;'));
+  assert.ok(html.includes('contain: layout paint;'));
+  assert.ok(html.includes('backface-visibility: hidden;'));
+  assert.ok(html.includes('min-height: 2.5em;'));
   assert.ok(/@media \(max-width: 767px\), \(pointer: coarse\)\s*\{\s*\.spotlight-nav-group\s*\{\s*display:\s*none !important;/m.test(html));
   assert.ok(html.includes("node.classList.contains(\"spotlight-card\")"));
 
   const listeners = {};
   const captureListeners = {};
-  const cardClasses = new Set();
-  const contentStyle = { transform: '', opacity: '' };
-  const cardEl = {
+  const trackClasses = new Set();
+  const trackStyle = { transform: 'translate3d(0%, 0, 0)' };
+  const heroTrackEl = {
+    style: trackStyle,
     classList: {
-      add: (c) => cardClasses.add(c),
-      remove: (c) => cardClasses.delete(c),
-      contains: (c) => cardClasses.has(c),
+      add: (c) => trackClasses.add(c),
+      remove: (c) => trackClasses.delete(c),
+      contains: (c) => trackClasses.has(c),
     },
-    querySelector: (sel) => (sel === '.spotlight-content' ? { style: contentStyle } : null),
+  };
+  const cardEl = {
+    querySelector: (sel) => (sel === '[data-hero-track]' ? heroTrackEl : null),
     addEventListener: (type, fn, capture) => {
       const isCapture = capture === true || Boolean(capture && capture.capture);
       if (isCapture) {
@@ -5832,15 +5838,26 @@ test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/ti
       }
     },
   };
-  const dots = [0, 1, 2].map((i) => ({
-    idx: i,
-    getAttribute: (k) => (k === 'data-hero-dot' ? String(i) : null),
-    onclick: null,
-  }));
+  const dots = [0, 1, 2].map((i) => {
+    const cls = new Set(i === 0 ? ['spotlight-dot', 'active'] : ['spotlight-dot']);
+    const attrs = new Map([['data-hero-dot', String(i)], ['aria-current', i === 0 ? 'true' : 'false']]);
+    return {
+      idx: i,
+      classList: {
+        toggle: (c, f) => { if (f) cls.add(c); else cls.delete(c); },
+        contains: (c) => cls.has(c),
+      },
+      getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      onclick: null,
+    };
+  });
   const mainEl = { innerHTML: '' };
+  const upNextSectionNode = { id: 'up-next-sentinel' };
   let intervalCalls = 0;
   let clearedIntervals = 0;
   let nextIntervalId = 100;
+  let activeIntervalFn = null;
 
   const sandbox = {
     URL,
@@ -5850,12 +5867,14 @@ test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/ti
     JSON,
     setTimeout,
     clearTimeout,
-    setInterval: () => {
+    setInterval: (fn) => {
       intervalCalls += 1;
+      activeIntervalFn = fn;
       return ++nextIntervalId;
     },
     clearInterval: () => {
       clearedIntervals += 1;
+      activeIntervalFn = null;
     },
     navigator: { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
     window: {
@@ -5870,8 +5889,8 @@ test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/ti
       readyState: 'loading',
       body: { classList: { add() {}, remove() {}, contains() { return false; } }, style: {} },
       documentElement: { classList: { add() {}, remove() {}, contains() { return false; } }, style: { setProperty() {} } },
-      getElementById: (id) => (id === 'main-content' ? mainEl : null),
-      querySelector: (sel) => (sel === '.spotlight-card' ? cardEl : null),
+      getElementById: (id) => (id === 'main-content' ? mainEl : id === 'up-next-sentinel' ? upNextSectionNode : null),
+      querySelector: (sel) => (sel === '.spotlight-card' ? cardEl : sel === '[data-hero-track]' ? heroTrackEl : null),
       querySelectorAll: (sel) => (sel === '[data-hero-dot]' ? dots : []),
       addEventListener: () => {},
     },
@@ -5905,9 +5924,20 @@ test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/ti
   };
 
   doRender();
+  const initialHtmlSnapshot = mainEl.innerHTML;
+  const beforeUpNextEl = sandbox.document.getElementById('up-next-sentinel');
+  assert.equal(renderCount, 1);
   assert.equal(state.heroIdx, 0);
-  assert.ok(mainEl.innerHTML.includes('data-hero-dot="0"'));
-  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="0"'));
+  // Pre-rendered track includes all 3 slides at once
+  assert.ok(initialHtmlSnapshot.includes('data-hero-track="true"'));
+  assert.ok(initialHtmlSnapshot.includes('data-hero-slide="0"'));
+  assert.ok(initialHtmlSnapshot.includes('data-hero-slide="1"'));
+  assert.ok(initialHtmlSnapshot.includes('data-hero-slide="2"'));
+  assert.ok(initialHtmlSnapshot.includes('Naruto: Shippuden'));
+  assert.ok(initialHtmlSnapshot.includes('Dr. Stone'));
+  assert.ok(initialHtmlSnapshot.includes('Solo Leveling'));
+  assert.equal(dots[0].classList.contains('active'), true);
+  assert.equal(dots[0].getAttribute('aria-current'), 'true');
 
   const emitTouch = (type, x, y, extra = {}) => {
     let prevented = false;
@@ -5924,40 +5954,49 @@ test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/ti
     return { prevented, stopped };
   };
 
-  // 1. Swipe Left (dx = -65) -> next ongoing anime (heroIdx 0 -> 1), active dot updates, timer resets
+  // 1. Swipe Left (dx = -65) -> updates heroTrack transform & dots WITHOUT calling render()
   const intervalsBefore = intervalCalls;
   emitTouch('touchstart', 260, 120);
   assert.equal(HomeFeedCore._heroPaused, true);
   const moveLeft = emitTouch('touchmove', 195, 125);
   assert.equal(moveLeft.prevented, true);
   assert.equal(moveLeft.stopped, true);
-  assert.ok(contentStyle.transform.includes('translate3d(-'));
+  assert.equal(trackClasses.has('is-dragging'), true);
+  assert.equal(trackStyle.transform, 'translate3d(calc(-0% + -65px), 0, 0)');
   emitTouch('touchend', 195, 125);
   assert.equal(state.heroIdx, 1);
+  assert.equal(renderCount, 1, 'Swipe must NOT trigger full-page re-render');
+  assert.equal(mainEl.innerHTML, initialHtmlSnapshot);
+  assert.equal(sandbox.document.getElementById('up-next-sentinel'), beforeUpNextEl);
+  assert.equal(trackClasses.has('is-dragging'), false);
+  assert.equal(trackStyle.transform, 'translate3d(-100%, 0, 0)');
   assert.equal(HomeFeedCore._heroPaused, false);
   assert.ok(intervalCalls > intervalsBefore, 'Timer resets after manual swipe');
-  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="1"'));
+  assert.equal(dots[0].classList.contains('active'), false);
+  assert.equal(dots[1].classList.contains('active'), true);
+  assert.equal(dots[1].getAttribute('aria-current'), 'true');
 
   // Trailing click right after real swipe is suppressed so card detail does not open
   let clickStopped = false;
   (captureListeners.click || []).forEach((fn) => fn({ preventDefault: () => {}, stopPropagation: () => { clickStopped = true; } }));
   assert.equal(clickStopped, true);
 
-  // 2. Swipe Right (dx = +70) -> previous ongoing anime (heroIdx 1 -> 0)
+  // 2. Swipe Right (dx = +70) -> previous ongoing anime (heroIdx 1 -> 0) without re-render
   emitTouch('touchstart', 120, 120);
   emitTouch('touchmove', 190, 122);
   emitTouch('touchend', 190, 122);
   assert.equal(state.heroIdx, 0);
-  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="0"'));
+  assert.equal(renderCount, 1);
+  assert.equal(trackStyle.transform, 'translate3d(-0%, 0, 0)');
+  assert.equal(dots[0].classList.contains('active'), true);
 
   // 3. Vertical swipe (|dy| > |dx|) does NOT switch slides and does NOT preventDefault
-  const rendersBeforeVert = renderCount;
   emitTouch('touchstart', 180, 100);
   const moveVert = emitTouch('touchmove', 186, 175);
   assert.equal(moveVert.prevented, false);
   emitTouch('touchend', 186, 175);
   assert.equal(state.heroIdx, 0);
-  assert.equal(renderCount, rendersBeforeVert);
+  assert.equal(renderCount, 1);
 
   // 4. Tiny tap (< 10px, |dx| < 40) after swipe window does NOT switch slides and does NOT block clicks on buttons
   HomeFeedCore._lastHeroSwipeAt = 0;
@@ -5965,15 +6004,27 @@ test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/ti
   emitTouch('touchmove', 204, 151);
   emitTouch('touchend', 204, 151);
   assert.equal(state.heroIdx, 0);
-  assert.equal(renderCount, rendersBeforeVert);
+  assert.equal(renderCount, 1);
   let tapClickBlocked = false;
   (captureListeners.click || []).forEach((fn) => fn({ preventDefault: () => { tapClickBlocked = true; }, stopPropagation: () => { tapClickBlocked = true; } }));
   assert.equal(tapClickBlocked, false, 'Micro-tap under 10px must not block button click');
 
-  // 5. Pagination dot tap jumps directly to slide 2
+  // 5. Pagination dot tap jumps directly to slide 2 without re-rendering dashboard
   dots[2].onclick({ stopPropagation: () => {} });
   assert.equal(state.heroIdx, 2);
-  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="2"'));
+  assert.equal(renderCount, 1);
+  assert.equal(trackStyle.transform, 'translate3d(-200%, 0, 0)');
+  assert.equal(dots[2].classList.contains('active'), true);
+  assert.equal(dots[2].getAttribute('aria-current'), 'true');
+
+  // 6. Auto-rotate interval advances slide smoothly without calling render()
+  assert.equal(typeof activeIntervalFn, 'function');
+  activeIntervalFn();
+  assert.equal(state.heroIdx, 0);
+  assert.equal(renderCount, 1, 'Auto-advance must NOT call render()');
+  assert.equal(trackStyle.transform, 'translate3d(-0%, 0, 0)');
+  assert.equal(dots[0].classList.contains('active'), true);
+  assert.equal(sandbox.document.getElementById('up-next-sentinel'), beforeUpNextEl);
 
   if (HomeFeedCore._heroTimer) {
     clearInterval(HomeFeedCore._heroTimer);

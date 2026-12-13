@@ -3714,29 +3714,41 @@
         cursor: pointer;
         touch-action: pan-y;
         user-select: none;
+        contain: layout paint;
         transition: border-color 0.16s ease, transform 0.16s ease;
       }
 
-      @keyframes heroSlideFromRight {
-        from { opacity: 0.55; transform: translate3d(26px, 0, 0); }
-        to { opacity: 1; transform: translate3d(0, 0, 0); }
+      .hero-viewport {
+        position: relative;
+        width: 100%;
+        overflow: hidden;
+        contain: layout paint;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
       }
 
-      @keyframes heroSlideFromLeft {
-        from { opacity: 0.55; transform: translate3d(-26px, 0, 0); }
-        to { opacity: 1; transform: translate3d(0, 0, 0); }
+      .hero-track {
+        display: flex;
+        align-items: stretch;
+        width: 100%;
+        will-change: transform;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
+        transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
       }
 
-      .spotlight-card.hero-slide-next .spotlight-content {
-        animation: heroSlideFromRight 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-      }
-
-      .spotlight-card.hero-slide-prev .spotlight-content {
-        animation: heroSlideFromLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
-      }
-
-      .spotlight-card.is-swiping .spotlight-content {
+      .hero-track.is-dragging {
         transition: none !important;
+      }
+
+      .hero-slide {
+        position: relative;
+        flex: 0 0 100%;
+        min-width: 100%;
+        overflow: hidden;
+        cursor: pointer;
+        backface-visibility: hidden;
+        -webkit-backface-visibility: hidden;
       }
 
       @media (min-width: 640px) {
@@ -3779,8 +3791,6 @@
         align-items: center;
         gap: 14px;
         padding: 14px;
-        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
-        will-change: transform;
       }
 
       @media (min-width: 640px) {
@@ -3845,7 +3855,8 @@
         margin: 0;
         font-size: 17px;
         font-weight: 800;
-        line-height: 1.24;
+        line-height: 1.25;
+        min-height: 2.5em;
         color: var(--text);
         display: -webkit-box;
         -webkit-line-clamp: 2;
@@ -3861,9 +3872,13 @@
 
       .spotlight-meta {
         display: flex;
-        flex-wrap: wrap;
+        flex-wrap: nowrap;
         align-items: center;
         gap: 6px;
+        min-height: 22px;
+        max-height: 22px;
+        overflow: hidden;
+        white-space: nowrap;
         font-size: 11.5px;
         color: #cbd5e1;
       }
@@ -7904,7 +7919,6 @@
         var HomeFeedCore = {
           _heroTimer: null,
           _heroPaused: false,
-          _lastSwipeDir: "",
           _lastHeroSwipeAt: 0,
           pickSpotlightCandidates: function (records, maxCount, userWatchState) {
             var recs = Array.isArray(records) ? records : [];
@@ -7983,21 +7997,7 @@
             var list = this.pickSpotlightCandidates(records, 1, userWatchState);
             return list[0] || null;
           },
-          renderSpotlight: function (recOrList, activeIdx) {
-            var list = Array.isArray(recOrList) ? recOrList : recOrList ? [recOrList] : [];
-            if (list.length === 0) {
-              return (
-                '<section class="spotlight-card" style="padding:20px;"><div class="spotlight-scrim"></div>' +
-                '<div class="spotlight-info" style="position:relative;z-index:1;">' +
-                '<span class="spotlight-eyebrow">LUCIFER OMNIVERSE</span>' +
-                '<h2 class="spotlight-title">Your Anime Universe Awaits</h2>' +
-                '<p class="hero-sub">Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.</p>' +
-                '<div class="spotlight-actions"><button id="home-empty-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>' +
-                '<button id="home-empty-add-btn" type="button" class="btn-ghost">+ Add Anime</button></div></div></section>'
-              );
-            }
-            var idx = ((Number(activeIdx) || 0) % list.length + list.length) % list.length;
-            var rec = list[idx];
+          _renderSpotlightSlideHtml: function (rec, sIdx) {
             var isLw = Boolean(rec._isLastWatched);
             var safeName = String(rec.name || "Untitled");
             var initials = safeName.split(/\s+/).slice(0, 2).map(function (w) { return w[0] || ""; }).join("").toUpperCase() || "?";
@@ -8036,16 +8036,52 @@
             var cardAttr = hasRow ? 'data-detail-row="' + rec.row_number + '"' : 'data-detail-last-watched="1"';
             var watchAttr = (hasRow ? 'data-watch-row="' + rec.row_number + '"' : "") + (isLw ? ' data-watch-last-watched="1"' : "");
             var infoAttr = hasRow ? 'data-detail-row-btn="' + rec.row_number + '"' : 'data-detail-last-watched="1"';
+            return (
+              '<div class="hero-slide" data-hero-slide="' + sIdx + '" ' + cardAttr + ' role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
+              (poster ? '<div class="spotlight-bg" style="background-image:url(\'' + esc(poster) + '\')"></div>' : "") +
+              '<div class="spotlight-scrim"></div><div class="spotlight-content"><div class="spotlight-poster">' +
+              (poster ? '<img src="' + esc(poster) + '" alt="' + esc(safeName) + '" />' : '<span class="poster-initials">' + esc(initials) + "</span>") +
+              '</div><div class="spotlight-info"><span class="spotlight-eyebrow">' + eyebrow + '</span><h2 class="spotlight-title">' + esc(safeName) + "</h2>" +
+              '<div class="spotlight-meta">' +
+              '<span class="badge status-ongoing" data-spotlight-audio-badge="true" style="font-size:10px;padding:2px 7px;">' + esc(savedAudio) + "</span>" +
+              (ratingTxt ? '<span style="color:var(--amber);font-weight:800;">★ ' + ratingTxt + "</span>" : "") +
+              (rec.catalogue_release_year ? "<span>" + rec.catalogue_release_year + "</span>" : "") +
+              (rec.genre ? "<span>• " + esc(rec.genre) + "</span>" : "") +
+              '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>Ep ' + epNow + " / " + (epTotal || "?") + "</span><span>" + pct + '%</span></div>' +
+              '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
+              '<div class="spotlight-actions"><button type="button" class="btn-watch" ' + watchAttr + '>' + primaryLabel + "</button>" +
+              '<button type="button" class="btn-ghost" ' + infoAttr + '>ⓘ More Info</button></div></div></div></div>'
+            );
+          },
+          renderSpotlight: function (recOrList, activeIdx) {
+            var list = Array.isArray(recOrList) ? recOrList : recOrList ? [recOrList] : [];
+            if (list.length === 0) {
+              return (
+                '<section class="spotlight-card" style="padding:20px;"><div class="spotlight-scrim"></div>' +
+                '<div class="spotlight-info" style="position:relative;z-index:1;">' +
+                '<span class="spotlight-eyebrow">LUCIFER OMNIVERSE</span>' +
+                '<h2 class="spotlight-title">Your Anime Universe Awaits</h2>' +
+                '<p class="hero-sub">Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.</p>' +
+                '<div class="spotlight-actions"><button id="home-empty-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>' +
+                '<button id="home-empty-add-btn" type="button" class="btn-ghost">+ Add Anime</button></div></div></section>'
+              );
+            }
+            var idx = ((Number(activeIdx) || 0) % list.length + list.length) % list.length;
+            var self = this;
+            var slidesHtml = list.map(function (item, sIdx) { return self._renderSpotlightSlideHtml(item, sIdx); }).join("");
             var showCarouselControls = AppConfig.FEATURES.HERO_CAROUSEL && list.length > 1;
             var controlsHtml = "";
             if (showCarouselControls) {
               var dotsHtml = list
                 .map(function (item, dIdx) {
+                  var isActive = dIdx === idx;
                   return (
                     '<button type="button" class="spotlight-dot' +
-                    (dIdx === idx ? " active" : "") +
+                    (isActive ? " active" : "") +
                     '" data-hero-dot="' +
                     dIdx +
+                    '" aria-current="' +
+                    (isActive ? "true" : "false") +
                     '" aria-label="Slide ' +
                     (dIdx + 1) +
                     ": " +
@@ -8062,23 +8098,13 @@
                 '<button type="button" class="spotlight-nav-btn" data-hero-nav="1" aria-label="Next spotlight">›</button>' +
                 "</div></div>";
             }
-            var slideAnimCls = this._lastSwipeDir === "next" ? " hero-slide-next" : this._lastSwipeDir === "prev" ? " hero-slide-prev" : "";
-            this._lastSwipeDir = "";
             return (
-              '<section class="spotlight-card' + slideAnimCls + '" ' + cardAttr + ' role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
-              (poster ? '<div class="spotlight-bg" style="background-image:url(\'' + esc(poster) + '\')"></div>' : "") +
-              '<div class="spotlight-scrim"></div><div class="spotlight-content"><div class="spotlight-poster">' +
-              (poster ? '<img src="' + esc(poster) + '" alt="' + esc(safeName) + '" />' : '<span class="poster-initials">' + esc(initials) + "</span>") +
-              '</div><div class="spotlight-info"><span class="spotlight-eyebrow">' + eyebrow + '</span><h2 class="spotlight-title">' + esc(safeName) + "</h2>" +
-              '<div class="spotlight-meta">' +
-              '<span class="badge status-ongoing" data-spotlight-audio-badge="true" style="font-size:10px;padding:2px 7px;">' + esc(savedAudio) + "</span>" +
-              (ratingTxt ? '<span style="color:var(--amber);font-weight:800;">★ ' + ratingTxt + "</span>" : "") +
-              (rec.catalogue_release_year ? "<span>" + rec.catalogue_release_year + "</span>" : "") +
-              (rec.genre ? "<span>• " + esc(rec.genre) + "</span>" : "") +
-              '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>Ep ' + epNow + " / " + (epTotal || "?") + "</span><span>" + pct + '%</span></div>' +
-              '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
-              '<div class="spotlight-actions"><button type="button" class="btn-watch" ' + watchAttr + '>' + primaryLabel + "</button>" +
-              '<button type="button" class="btn-ghost" ' + infoAttr + '>ⓘ More Info</button></div></div></div>' +
+              '<section class="spotlight-card" aria-label="Featured Spotlight">' +
+              '<div class="hero-viewport"><div class="hero-track" data-hero-track="true" style="transform:translate3d(-' +
+              (idx * 100) +
+              '%, 0, 0);">' +
+              slidesHtml +
+              "</div></div>" +
               controlsHtml +
               "</section>"
             );
@@ -8138,6 +8164,37 @@
               var stopBubble = function (e) {
                 if (e && typeof e.stopPropagation === "function") e.stopPropagation();
               };
+              var card = typeof doc.querySelector === "function" ? doc.querySelector(".spotlight-card") : null;
+              var heroTrack =
+                (card && typeof card.querySelector === "function" && card.querySelector("[data-hero-track]")) ||
+                (typeof doc.querySelector === "function" ? doc.querySelector("[data-hero-track]") : null);
+              var getDots = function () {
+                return typeof doc.querySelectorAll === "function" ? doc.querySelectorAll("[data-hero-dot]") : [];
+              };
+              var applyHeroSlide = function (targetIdx) {
+                var nextIdx = ((Number(targetIdx) || 0) % candidates.length + candidates.length) % candidates.length;
+                s.heroIdx = nextIdx;
+                self._heroPaused = false;
+                if (heroTrack) {
+                  if (heroTrack.classList && typeof heroTrack.classList.remove === "function") {
+                    heroTrack.classList.remove("is-dragging");
+                  }
+                  if (heroTrack.style) {
+                    heroTrack.style.transform = "translate3d(-" + (nextIdx * 100) + "%, 0, 0)";
+                  }
+                }
+                getDots().forEach(function (dotEl, idxPos) {
+                  var rawIdx = typeof dotEl.getAttribute === "function" ? dotEl.getAttribute("data-hero-dot") : null;
+                  var dotIdx = rawIdx !== null ? Number(rawIdx) : idxPos;
+                  var isActive = dotIdx === nextIdx;
+                  if (dotEl.classList && typeof dotEl.classList.toggle === "function") {
+                    dotEl.classList.toggle("active", isActive);
+                  }
+                  if (typeof dotEl.setAttribute === "function") {
+                    dotEl.setAttribute("aria-current", isActive ? "true" : "false");
+                  }
+                });
+              };
               var rotateMs = (AppConfig.TIMINGS && AppConfig.TIMINGS.HERO_ROTATE_MS) || 7000;
               var startAutoTimer = function () {
                 if (self._heroTimer) {
@@ -8146,9 +8203,7 @@
                 }
                 self._heroTimer = setInterval(function () {
                   if (self._heroPaused || s.tab !== "dashboard" || s.domain !== "anime" || s.search?.open || s.detail?.open || s.player?.open) return;
-                  self._lastSwipeDir = "next";
-                  s.heroIdx = ((Number(s.heroIdx) || 0) + 1) % candidates.length;
-                  if (typeof deps.render === "function") deps.render();
+                  applyHeroSlide((Number(s.heroIdx) || 0) + 1);
                 }, rotateMs);
               };
               var pauseAutoTimer = function () {
@@ -8159,10 +8214,8 @@
                 }
               };
               var goToSlideDelta = function (delta) {
-                self._lastSwipeDir = delta > 0 ? "next" : "prev";
-                s.heroIdx = (((Number(s.heroIdx) || 0) + delta) % candidates.length + candidates.length) % candidates.length;
-                self._heroPaused = false;
-                if (typeof deps.render === "function") deps.render();
+                applyHeroSlide((Number(s.heroIdx) || 0) + delta);
+                startAutoTimer();
               };
 
               doc.querySelectorAll("[data-hero-nav]").forEach(function (btn) {
@@ -8171,26 +8224,24 @@
                   goToSlideDelta(Number(btn.getAttribute("data-hero-nav")) || 1);
                 };
               });
-              doc.querySelectorAll("[data-hero-dot]").forEach(function (dot) {
+              getDots().forEach(function (dot) {
                 dot.onclick = function (e) {
                   stopBubble(e);
                   var targetIdx = Number(dot.getAttribute("data-hero-dot")) || 0;
-                  self._lastSwipeDir = targetIdx >= (Number(s.heroIdx) || 0) ? "next" : "prev";
-                  s.heroIdx = ((targetIdx % candidates.length) + candidates.length) % candidates.length;
-                  self._heroPaused = false;
-                  if (typeof deps.render === "function") deps.render();
+                  applyHeroSlide(targetIdx);
+                  startAutoTimer();
                 };
               });
 
-              var card = typeof doc.querySelector === "function" ? doc.querySelector(".spotlight-card") : null;
               if (card && typeof card.addEventListener === "function") {
-                var contentEl = typeof card.querySelector === "function" ? card.querySelector(".spotlight-content") : null;
                 var drag = { active: false, startX: 0, startY: 0, lastDx: 0, lock: "pending", moved: false };
-                var resetVisual = function () {
-                  if (card.classList && typeof card.classList.remove === "function") card.classList.remove("is-swiping");
-                  if (contentEl && contentEl.style) {
-                    contentEl.style.transform = "";
-                    contentEl.style.opacity = "";
+                var resetDragVisual = function () {
+                  if (heroTrack) {
+                    if (heroTrack.classList && typeof heroTrack.classList.remove === "function") heroTrack.classList.remove("is-dragging");
+                    if (heroTrack.style) {
+                      var curIdx = ((Number(s.heroIdx) || 0) % candidates.length + candidates.length) % candidates.length;
+                      heroTrack.style.transform = "translate3d(-" + (curIdx * 100) + "%, 0, 0)";
+                    }
                   }
                 };
                 var isControlTarget = function (target) {
@@ -8215,11 +8266,13 @@
                     if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
                     if (Math.abs(dx) > Math.abs(dy) * 1.2) {
                       drag.lock = "horizontal";
-                      if (card.classList && typeof card.classList.add === "function") card.classList.add("is-swiping");
+                      if (heroTrack && heroTrack.classList && typeof heroTrack.classList.add === "function") {
+                        heroTrack.classList.add("is-dragging");
+                      }
                     } else {
                       drag.lock = "vertical";
                       drag.active = false;
-                      resetVisual();
+                      resetDragVisual();
                       self._heroPaused = false;
                       startAutoTimer();
                       return;
@@ -8230,10 +8283,10 @@
                     drag.lastDx = dx;
                     if (ev && ev.cancelable && typeof ev.preventDefault === "function") ev.preventDefault();
                     if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
-                    if (contentEl && contentEl.style) {
-                      var clamped = Math.max(-96, Math.min(96, dx * 0.55));
-                      contentEl.style.transform = "translate3d(" + clamped + "px, 0, 0)";
-                      contentEl.style.opacity = String(Math.max(0.72, 1 - Math.abs(clamped) / 260));
+                    if (heroTrack && heroTrack.style) {
+                      var curIdx = ((Number(s.heroIdx) || 0) % candidates.length + candidates.length) % candidates.length;
+                      var clamped = Math.max(-140, Math.min(140, dx));
+                      heroTrack.style.transform = "translate3d(calc(-" + (curIdx * 100) + "% + " + clamped + "px), 0, 0)";
                     }
                   }
                 };
@@ -8248,12 +8301,12 @@
                   if (drag.moved || isHorizSwipe) {
                     self._lastHeroSwipeAt = Date.now();
                   }
-                  resetVisual();
                   if (isHorizSwipe && Math.abs(dx) >= 40) {
                     if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
                     goToSlideDelta(dx <= -40 ? 1 : -1);
                     return;
                   }
+                  resetDragVisual();
                   self._heroPaused = false;
                   startAutoTimer();
                 };
@@ -8272,7 +8325,7 @@
                 }, { passive: true });
                 card.addEventListener("touchcancel", function () {
                   drag.active = false;
-                  resetVisual();
+                  resetDragVisual();
                   self._heroPaused = false;
                   startAutoTimer();
                 }, { passive: true });
@@ -8293,7 +8346,7 @@
                 card.addEventListener("pointercancel", function (e) {
                   if (!e || e.pointerType === "touch") return;
                   drag.active = false;
-                  resetVisual();
+                  resetDragVisual();
                   self._heroPaused = false;
                   startAutoTimer();
                 });
