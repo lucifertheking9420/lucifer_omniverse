@@ -1449,13 +1449,14 @@
         z-index: 2;
         display: flex;
         align-items: center;
-        justify-content: space-between;
+        justify-content: center;
         gap: 10px;
         padding: 0 14px 12px;
       }
 
-      @media (min-width: 640px) {
+      @media (min-width: 768px) and (pointer: fine) {
         .spotlight-controls {
+          justify-content: space-between;
           padding: 0 20px 14px;
         }
       }
@@ -1463,6 +1464,7 @@
       .spotlight-dots {
         display: flex;
         align-items: center;
+        justify-content: center;
         gap: 6px;
       }
 
@@ -1486,6 +1488,12 @@
         display: flex;
         align-items: center;
         gap: 6px;
+      }
+
+      @media (max-width: 767px), (pointer: coarse) {
+        .spotlight-nav-group {
+          display: none !important;
+        }
       }
 
       .spotlight-nav-btn {
@@ -3704,7 +3712,31 @@
         background: #0f172a;
         box-shadow: 0 20px 44px rgba(2, 6, 23, 0.62);
         cursor: pointer;
+        touch-action: pan-y;
+        user-select: none;
         transition: border-color 0.16s ease, transform 0.16s ease;
+      }
+
+      @keyframes heroSlideFromRight {
+        from { opacity: 0.55; transform: translate3d(26px, 0, 0); }
+        to { opacity: 1; transform: translate3d(0, 0, 0); }
+      }
+
+      @keyframes heroSlideFromLeft {
+        from { opacity: 0.55; transform: translate3d(-26px, 0, 0); }
+        to { opacity: 1; transform: translate3d(0, 0, 0); }
+      }
+
+      .spotlight-card.hero-slide-next .spotlight-content {
+        animation: heroSlideFromRight 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .spotlight-card.hero-slide-prev .spotlight-content {
+        animation: heroSlideFromLeft 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+      }
+
+      .spotlight-card.is-swiping .spotlight-content {
+        transition: none !important;
       }
 
       @media (min-width: 640px) {
@@ -3747,6 +3779,8 @@
         align-items: center;
         gap: 14px;
         padding: 14px;
+        transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.22s ease;
+        will-change: transform;
       }
 
       @media (min-width: 640px) {
@@ -7869,6 +7903,9 @@
 
         var HomeFeedCore = {
           _heroTimer: null,
+          _heroPaused: false,
+          _lastSwipeDir: "",
+          _lastHeroSwipeAt: 0,
           pickSpotlightCandidates: function (records, maxCount, userWatchState) {
             var recs = Array.isArray(records) ? records : [];
             var uws = userWatchState || ClientCache.readUserWatchState();
@@ -8025,8 +8062,10 @@
                 '<button type="button" class="spotlight-nav-btn" data-hero-nav="1" aria-label="Next spotlight">›</button>' +
                 "</div></div>";
             }
+            var slideAnimCls = this._lastSwipeDir === "next" ? " hero-slide-next" : this._lastSwipeDir === "prev" ? " hero-slide-prev" : "";
+            this._lastSwipeDir = "";
             return (
-              '<section class="spotlight-card" ' + cardAttr + ' role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
+              '<section class="spotlight-card' + slideAnimCls + '" ' + cardAttr + ' role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
               (poster ? '<div class="spotlight-bg" style="background-image:url(\'' + esc(poster) + '\')"></div>' : "") +
               '<div class="spotlight-scrim"></div><div class="spotlight-content"><div class="spotlight-poster">' +
               (poster ? '<img src="' + esc(poster) + '" alt="' + esc(safeName) + '" />' : '<span class="poster-initials">' + esc(initials) + "</span>") +
@@ -8088,36 +8127,186 @@
               clearInterval(this._heroTimer);
               this._heroTimer = null;
             }
+            this._heroPaused = false;
             if (!doc || !deps || !deps.state) return;
             var s = deps.state;
             if (s.domain !== "anime" || s.tab !== "dashboard") return;
             var records = (s.bootstrap && Array.isArray(s.bootstrap.records)) ? s.bootstrap.records : [];
             var candidates = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5, s.userWatchState) : [];
+            var self = this;
             if (candidates.length > 1) {
               var stopBubble = function (e) {
                 if (e && typeof e.stopPropagation === "function") e.stopPropagation();
               };
+              var rotateMs = (AppConfig.TIMINGS && AppConfig.TIMINGS.HERO_ROTATE_MS) || 7000;
+              var startAutoTimer = function () {
+                if (self._heroTimer) {
+                  clearInterval(self._heroTimer);
+                  self._heroTimer = null;
+                }
+                self._heroTimer = setInterval(function () {
+                  if (self._heroPaused || s.tab !== "dashboard" || s.domain !== "anime" || s.search?.open || s.detail?.open || s.player?.open) return;
+                  self._lastSwipeDir = "next";
+                  s.heroIdx = ((Number(s.heroIdx) || 0) + 1) % candidates.length;
+                  if (typeof deps.render === "function") deps.render();
+                }, rotateMs);
+              };
+              var pauseAutoTimer = function () {
+                self._heroPaused = true;
+                if (self._heroTimer) {
+                  clearInterval(self._heroTimer);
+                  self._heroTimer = null;
+                }
+              };
+              var goToSlideDelta = function (delta) {
+                self._lastSwipeDir = delta > 0 ? "next" : "prev";
+                s.heroIdx = (((Number(s.heroIdx) || 0) + delta) % candidates.length + candidates.length) % candidates.length;
+                self._heroPaused = false;
+                if (typeof deps.render === "function") deps.render();
+              };
+
               doc.querySelectorAll("[data-hero-nav]").forEach(function (btn) {
                 btn.onclick = function (e) {
                   stopBubble(e);
-                  var delta = Number(btn.getAttribute("data-hero-nav")) || 1;
-                  s.heroIdx = (((Number(s.heroIdx) || 0) + delta) % candidates.length + candidates.length) % candidates.length;
-                  if (typeof deps.render === "function") deps.render();
+                  goToSlideDelta(Number(btn.getAttribute("data-hero-nav")) || 1);
                 };
               });
               doc.querySelectorAll("[data-hero-dot]").forEach(function (dot) {
                 dot.onclick = function (e) {
                   stopBubble(e);
-                  s.heroIdx = Number(dot.getAttribute("data-hero-dot")) || 0;
+                  var targetIdx = Number(dot.getAttribute("data-hero-dot")) || 0;
+                  self._lastSwipeDir = targetIdx >= (Number(s.heroIdx) || 0) ? "next" : "prev";
+                  s.heroIdx = ((targetIdx % candidates.length) + candidates.length) % candidates.length;
+                  self._heroPaused = false;
                   if (typeof deps.render === "function") deps.render();
                 };
               });
-              var rotateMs = (AppConfig.TIMINGS && AppConfig.TIMINGS.HERO_ROTATE_MS) || 7000;
-              this._heroTimer = setInterval(function () {
-                if (s.tab !== "dashboard" || s.domain !== "anime" || s.search?.open || s.detail?.open || s.player?.open) return;
-                s.heroIdx = ((Number(s.heroIdx) || 0) + 1) % candidates.length;
-                if (typeof deps.render === "function") deps.render();
-              }, rotateMs);
+
+              var card = typeof doc.querySelector === "function" ? doc.querySelector(".spotlight-card") : null;
+              if (card && typeof card.addEventListener === "function") {
+                var contentEl = typeof card.querySelector === "function" ? card.querySelector(".spotlight-content") : null;
+                var drag = { active: false, startX: 0, startY: 0, lastDx: 0, lock: "pending", moved: false };
+                var resetVisual = function () {
+                  if (card.classList && typeof card.classList.remove === "function") card.classList.remove("is-swiping");
+                  if (contentEl && contentEl.style) {
+                    contentEl.style.transform = "";
+                    contentEl.style.opacity = "";
+                  }
+                };
+                var isControlTarget = function (target) {
+                  return Boolean(target && typeof target.closest === "function" && target.closest("[data-hero-dot], [data-hero-nav]"));
+                };
+                var beginDrag = function (clientX, clientY, target) {
+                  if (isControlTarget(target)) return false;
+                  drag.active = true;
+                  drag.startX = Number(clientX) || 0;
+                  drag.startY = Number(clientY) || 0;
+                  drag.lastDx = 0;
+                  drag.lock = "pending";
+                  drag.moved = false;
+                  pauseAutoTimer();
+                  return true;
+                };
+                var moveDrag = function (clientX, clientY, ev) {
+                  if (!drag.active) return;
+                  var dx = (Number(clientX) || 0) - drag.startX;
+                  var dy = (Number(clientY) || 0) - drag.startY;
+                  if (drag.lock === "pending") {
+                    if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+                    if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+                      drag.lock = "horizontal";
+                      if (card.classList && typeof card.classList.add === "function") card.classList.add("is-swiping");
+                    } else {
+                      drag.lock = "vertical";
+                      drag.active = false;
+                      resetVisual();
+                      self._heroPaused = false;
+                      startAutoTimer();
+                      return;
+                    }
+                  }
+                  if (drag.lock === "horizontal") {
+                    if (Math.abs(dx) >= 10) drag.moved = true;
+                    drag.lastDx = dx;
+                    if (ev && ev.cancelable && typeof ev.preventDefault === "function") ev.preventDefault();
+                    if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+                    if (contentEl && contentEl.style) {
+                      var clamped = Math.max(-96, Math.min(96, dx * 0.55));
+                      contentEl.style.transform = "translate3d(" + clamped + "px, 0, 0)";
+                      contentEl.style.opacity = String(Math.max(0.72, 1 - Math.abs(clamped) / 260));
+                    }
+                  }
+                };
+                var endDrag = function (clientX, clientY, ev) {
+                  if (!drag.active) return;
+                  drag.active = false;
+                  var dx = clientX !== null && clientX !== undefined ? Number(clientX) - drag.startX : drag.lastDx;
+                  var dy = clientY !== null && clientY !== undefined ? Number(clientY) - drag.startY : 0;
+                  var isHorizSwipe =
+                    drag.lock === "horizontal" ||
+                    (drag.lock === "pending" && Math.abs(dx) >= 40 && Math.abs(dx) > Math.abs(dy) * 1.2);
+                  if (drag.moved || isHorizSwipe) {
+                    self._lastHeroSwipeAt = Date.now();
+                  }
+                  resetVisual();
+                  if (isHorizSwipe && Math.abs(dx) >= 40) {
+                    if (ev && typeof ev.stopPropagation === "function") ev.stopPropagation();
+                    goToSlideDelta(dx <= -40 ? 1 : -1);
+                    return;
+                  }
+                  self._heroPaused = false;
+                  startAutoTimer();
+                };
+
+                card.addEventListener("touchstart", function (e) {
+                  if (!e || !e.touches || e.touches.length !== 1) return;
+                  beginDrag(e.touches[0].clientX, e.touches[0].clientY, e.target);
+                }, { passive: true });
+                card.addEventListener("touchmove", function (e) {
+                  if (!drag.active || !e || !e.touches || e.touches.length !== 1) return;
+                  moveDrag(e.touches[0].clientX, e.touches[0].clientY, e);
+                }, { passive: false });
+                card.addEventListener("touchend", function (e) {
+                  var ct = e && e.changedTouches && e.changedTouches[0];
+                  endDrag(ct ? ct.clientX : null, ct ? ct.clientY : null, e);
+                }, { passive: true });
+                card.addEventListener("touchcancel", function () {
+                  drag.active = false;
+                  resetVisual();
+                  self._heroPaused = false;
+                  startAutoTimer();
+                }, { passive: true });
+
+                card.addEventListener("pointerdown", function (e) {
+                  if (!e || e.pointerType === "touch" || (e.button !== undefined && e.button !== 0)) return;
+                  if (e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select")) return;
+                  beginDrag(e.clientX, e.clientY, e.target);
+                });
+                card.addEventListener("pointermove", function (e) {
+                  if (!drag.active || !e || e.pointerType === "touch") return;
+                  moveDrag(e.clientX, e.clientY, e);
+                });
+                card.addEventListener("pointerup", function (e) {
+                  if (!drag.active || !e || e.pointerType === "touch") return;
+                  endDrag(e.clientX, e.clientY, e);
+                });
+                card.addEventListener("pointercancel", function (e) {
+                  if (!e || e.pointerType === "touch") return;
+                  drag.active = false;
+                  resetVisual();
+                  self._heroPaused = false;
+                  startAutoTimer();
+                });
+
+                card.addEventListener("click", function (e) {
+                  if (Date.now() - self._lastHeroSwipeAt < 350) {
+                    if (e && typeof e.preventDefault === "function") e.preventDefault();
+                    if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+                  }
+                }, true);
+              }
+
+              startAutoTimer();
             }
           },
           render: function (boot, opts) {
@@ -9586,6 +9775,7 @@
             let node = target instanceof HTMLElement ? target : null;
             while (node && node !== document.body) {
               if (
+                node.classList.contains("spotlight-card") ||
                 node.classList.contains("seek-track-wrap") ||
                 node.classList.contains("seek-slider") ||
                 node.classList.contains("volume-slider") ||

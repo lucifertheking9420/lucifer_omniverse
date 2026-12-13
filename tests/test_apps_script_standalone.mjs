@@ -5802,6 +5802,186 @@ test('UPGRADES: UserWatchState backend+bootstrap persistence, Last Watched Spotl
   sb2.__u.PlayerEngine.close(false);
 });
 
+test('HERO SPOTLIGHT SWIPE: horizontal swipe switches slides & dots, vertical/tiny taps do not, edge-swipe guarded, mobile arrows hidden', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+
+  // CSS hides .spotlight-nav-group on mobile/touch and enables touch-action: pan-y on .spotlight-card
+  assert.ok(html.includes('touch-action: pan-y;'));
+  assert.ok(/@media \(max-width: 767px\), \(pointer: coarse\)\s*\{\s*\.spotlight-nav-group\s*\{\s*display:\s*none !important;/m.test(html));
+  assert.ok(html.includes("node.classList.contains(\"spotlight-card\")"));
+
+  const listeners = {};
+  const captureListeners = {};
+  const cardClasses = new Set();
+  const contentStyle = { transform: '', opacity: '' };
+  const cardEl = {
+    classList: {
+      add: (c) => cardClasses.add(c),
+      remove: (c) => cardClasses.delete(c),
+      contains: (c) => cardClasses.has(c),
+    },
+    querySelector: (sel) => (sel === '.spotlight-content' ? { style: contentStyle } : null),
+    addEventListener: (type, fn, capture) => {
+      const isCapture = capture === true || Boolean(capture && capture.capture);
+      if (isCapture) {
+        captureListeners[type] = captureListeners[type] || [];
+        captureListeners[type].push(fn);
+      } else {
+        listeners[type] = listeners[type] || [];
+        listeners[type].push(fn);
+      }
+    },
+  };
+  const dots = [0, 1, 2].map((i) => ({
+    idx: i,
+    getAttribute: (k) => (k === 'data-hero-dot' ? String(i) : null),
+    onclick: null,
+  }));
+  const mainEl = { innerHTML: '' };
+  let intervalCalls = 0;
+  let clearedIntervals = 0;
+  let nextIntervalId = 100;
+
+  const sandbox = {
+    URL,
+    URLSearchParams,
+    Date,
+    Math,
+    JSON,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => {
+      intervalCalls += 1;
+      return ++nextIntervalId;
+    },
+    clearInterval: () => {
+      clearedIntervals += 1;
+    },
+    navigator: { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
+    window: {
+      innerWidth: 390,
+      innerHeight: 844,
+      history: { pushState: () => {}, back: () => {}, state: null },
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    },
+    google: { script: { run: { withSuccessHandler() { return this; }, withFailureHandler() { return this; } } } },
+    document: {
+      readyState: 'loading',
+      body: { classList: { add() {}, remove() {}, contains() { return false; } }, style: {} },
+      documentElement: { classList: { add() {}, remove() {}, contains() { return false; } }, style: { setProperty() {} } },
+      getElementById: (id) => (id === 'main-content' ? mainEl : null),
+      querySelector: (sel) => (sel === '.spotlight-card' ? cardEl : null),
+      querySelectorAll: (sel) => (sel === '[data-hero-dot]' ? dots : []),
+      addEventListener: () => {},
+    },
+  };
+  sandbox.window.document = sandbox.document;
+  sandbox.window.google = sandbox.google;
+
+  const code = `${extractCombinedInlineJs(html)}\n;this.__s = { state, HomeFeed, HomeFeedCore };`;
+  vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+
+  const { state, HomeFeed, HomeFeedCore } = sandbox.__s;
+  state.domain = 'anime';
+  state.tab = 'dashboard';
+  state.bootstrap = {
+    records: [
+      { row_number: 9, name: 'Naruto: Shippuden', status: 'Ongoing', episode_watching_now: 42, episodes_in_season: 500, progress_percent: 8.4, genre: 'Action', rating: 8.7 },
+      { row_number: 10, name: 'Dr. Stone', status: 'Ongoing', episode_watching_now: 5, episodes_in_season: 24, progress_percent: 20.8, genre: 'Sci-Fi', rating: 8.5 },
+      { row_number: 11, name: 'Solo Leveling', status: 'Ongoing', episode_watching_now: 2, episodes_in_season: 12, progress_percent: 16.7, genre: 'Action', rating: 8.8 },
+    ],
+    kpis: { total_seasons: 3 },
+    capacity: { used_slots: 3, total_slots: 69 },
+  };
+
+  let renderCount = 0;
+  const doRender = () => {
+    renderCount += 1;
+    Object.keys(listeners).forEach((k) => delete listeners[k]);
+    Object.keys(captureListeners).forEach((k) => delete captureListeners[k]);
+    mainEl.innerHTML = HomeFeed.render(state.bootstrap);
+    HomeFeedCore.bindHomeInteractive(sandbox.document, { state, render: doRender });
+  };
+
+  doRender();
+  assert.equal(state.heroIdx, 0);
+  assert.ok(mainEl.innerHTML.includes('data-hero-dot="0"'));
+  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="0"'));
+
+  const emitTouch = (type, x, y, extra = {}) => {
+    let prevented = false;
+    let stopped = false;
+    const ev = {
+      touches: type === 'touchend' ? [] : [{ clientX: x, clientY: y }],
+      changedTouches: [{ clientX: x, clientY: y }],
+      cancelable: true,
+      target: extra.target || cardEl,
+      preventDefault: () => { prevented = true; },
+      stopPropagation: () => { stopped = true; },
+    };
+    (listeners[type] || []).forEach((fn) => fn(ev));
+    return { prevented, stopped };
+  };
+
+  // 1. Swipe Left (dx = -65) -> next ongoing anime (heroIdx 0 -> 1), active dot updates, timer resets
+  const intervalsBefore = intervalCalls;
+  emitTouch('touchstart', 260, 120);
+  assert.equal(HomeFeedCore._heroPaused, true);
+  const moveLeft = emitTouch('touchmove', 195, 125);
+  assert.equal(moveLeft.prevented, true);
+  assert.equal(moveLeft.stopped, true);
+  assert.ok(contentStyle.transform.includes('translate3d(-'));
+  emitTouch('touchend', 195, 125);
+  assert.equal(state.heroIdx, 1);
+  assert.equal(HomeFeedCore._heroPaused, false);
+  assert.ok(intervalCalls > intervalsBefore, 'Timer resets after manual swipe');
+  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="1"'));
+
+  // Trailing click right after real swipe is suppressed so card detail does not open
+  let clickStopped = false;
+  (captureListeners.click || []).forEach((fn) => fn({ preventDefault: () => {}, stopPropagation: () => { clickStopped = true; } }));
+  assert.equal(clickStopped, true);
+
+  // 2. Swipe Right (dx = +70) -> previous ongoing anime (heroIdx 1 -> 0)
+  emitTouch('touchstart', 120, 120);
+  emitTouch('touchmove', 190, 122);
+  emitTouch('touchend', 190, 122);
+  assert.equal(state.heroIdx, 0);
+  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="0"'));
+
+  // 3. Vertical swipe (|dy| > |dx|) does NOT switch slides and does NOT preventDefault
+  const rendersBeforeVert = renderCount;
+  emitTouch('touchstart', 180, 100);
+  const moveVert = emitTouch('touchmove', 186, 175);
+  assert.equal(moveVert.prevented, false);
+  emitTouch('touchend', 186, 175);
+  assert.equal(state.heroIdx, 0);
+  assert.equal(renderCount, rendersBeforeVert);
+
+  // 4. Tiny tap (< 10px, |dx| < 40) after swipe window does NOT switch slides and does NOT block clicks on buttons
+  HomeFeedCore._lastHeroSwipeAt = 0;
+  emitTouch('touchstart', 200, 150);
+  emitTouch('touchmove', 204, 151);
+  emitTouch('touchend', 204, 151);
+  assert.equal(state.heroIdx, 0);
+  assert.equal(renderCount, rendersBeforeVert);
+  let tapClickBlocked = false;
+  (captureListeners.click || []).forEach((fn) => fn({ preventDefault: () => { tapClickBlocked = true; }, stopPropagation: () => { tapClickBlocked = true; } }));
+  assert.equal(tapClickBlocked, false, 'Micro-tap under 10px must not block button click');
+
+  // 5. Pagination dot tap jumps directly to slide 2
+  dots[2].onclick({ stopPropagation: () => {} });
+  assert.equal(state.heroIdx, 2);
+  assert.ok(mainEl.innerHTML.includes('class="spotlight-dot active" data-hero-dot="2"'));
+
+  if (HomeFeedCore._heroTimer) {
+    clearInterval(HomeFeedCore._heroTimer);
+    HomeFeedCore._heroTimer = null;
+  }
+  assert.ok(clearedIntervals >= 1);
+});
+
 
 
 
