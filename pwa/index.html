@@ -180,6 +180,96 @@
         font-size: 12px;
         min-height: 16px;
       }
+
+      .top-player-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 50;
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        height: 100dvh;
+        background: #000;
+        padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+      }
+
+      .top-player-bar {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        min-height: 44px;
+        padding: 6px 10px;
+        background: rgba(11, 15, 23, 0.96);
+        border-bottom: 1px solid #1e293b;
+        flex-shrink: 0;
+      }
+
+      .top-player-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1 1 auto;
+      }
+
+      .top-player-btn {
+        border: 1px solid #334155;
+        background: #111827;
+        color: #f1f5f9;
+        border-radius: 9px;
+        padding: 6px 10px;
+        font-size: 12px;
+        font-weight: 700;
+        cursor: pointer;
+        white-space: nowrap;
+        text-decoration: none;
+      }
+
+      .top-player-btn.accent {
+        border-color: rgba(52, 211, 153, 0.5);
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+      }
+
+      .top-player-text {
+        min-width: 0;
+        display: flex;
+        flex-direction: column;
+      }
+
+      .top-player-title {
+        font-size: 12px;
+        font-weight: 800;
+        color: #f8fafc;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .top-player-meta {
+        font-size: 10px;
+        color: #94a3b8;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+
+      .top-player-actions {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        flex-shrink: 0;
+      }
+
+      .top-player-frame {
+        flex: 1 1 auto;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: #000;
+        display: block;
+      }
     </style>
   </head>
   <body>
@@ -199,6 +289,30 @@
       <a id="direct-exec-link" href="#" target="_blank" rel="noopener noreferrer">Open /exec ↗</a>
       <span>•</span>
       <button id="change-url-btn" type="button">URL</button>
+    </div>
+
+    <div id="top-player-overlay" class="top-player-overlay hidden" role="dialog" aria-modal="true" aria-label="Theater Player">
+      <div class="top-player-bar">
+        <div class="top-player-left">
+          <button id="top-player-back-btn" type="button" class="top-player-btn">← Back to Lucifer</button>
+          <div class="top-player-text">
+            <span id="top-player-title" class="top-player-title">Now Playing</span>
+            <span id="top-player-meta" class="top-player-meta"></span>
+          </div>
+        </div>
+        <div class="top-player-actions">
+          <button id="top-player-mark-btn" type="button" class="top-player-btn accent">✓ Mark Watched</button>
+          <a id="top-player-source-link" class="top-player-btn hidden" href="#" target="_blank" rel="noopener noreferrer">Source ↗</a>
+        </div>
+      </div>
+      <iframe
+        id="top-player-frame"
+        class="top-player-frame"
+        title="Lucifer Theater Player"
+        allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
+        allowfullscreen
+        referrerpolicy="origin"
+      ></iframe>
     </div>
 
     <div id="setup-screen" class="setup-screen hidden">
@@ -301,6 +415,110 @@
           localStorage.setItem(STORAGE_KEY, val);
           launchUrl(val);
         });
+
+        const topOverlay = document.getElementById('top-player-overlay');
+        const topFrame = document.getElementById('top-player-frame');
+        const topTitle = document.getElementById('top-player-title');
+        const topMeta = document.getElementById('top-player-meta');
+        const topBackBtn = document.getElementById('top-player-back-btn');
+        const topMarkBtn = document.getElementById('top-player-mark-btn');
+        const topSourceLink = document.getElementById('top-player-source-link');
+
+        const ALLOWED_GAS_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)?(script\.google\.com|googleusercontent\.com)$/i;
+        const ALLOWED_STREAM_HOST_RE = /^([a-z0-9-]+\.)?(netmirror\.live|vidgold\.net|moonflix\.(website|info)|vidbolt\.(xyz|st)|vidrift\.net|vidly\.pro|vumeto\.xyz|playapi1\.pages\.dev|playapi\.cyou|vidfast\.pro|vidcore\.org|vidnest\.fun|vidvault\.tech|filmu\.in|peachify\.net)$/i;
+        let lastGasOrigin = '*';
+
+        function isAllowedGasOrigin(origin) {
+          return ALLOWED_GAS_ORIGIN_RE.test(String(origin || '').trim());
+        }
+
+        function isAllowedStreamUrl(raw) {
+          try {
+            const u = new URL(String(raw || '').trim());
+            return u.protocol === 'https:' && ALLOWED_STREAM_HOST_RE.test(u.hostname);
+          } catch {
+            return false;
+          }
+        }
+
+        function postToGasFrame(payload, targetOrigin) {
+          try {
+            if (frame && frame.contentWindow && typeof frame.contentWindow.postMessage === 'function') {
+              frame.contentWindow.postMessage(payload, targetOrigin || lastGasOrigin || '*');
+            }
+          } catch {}
+        }
+
+        function openTopPlayerOverlay(data) {
+          const streamUrl = String((data && data.url) || '').trim();
+          if (!isAllowedStreamUrl(streamUrl)) return false;
+          if (topTitle) topTitle.textContent = String((data && data.title) || 'Now Playing');
+          if (topMeta) {
+            const parts = [data && data.subtitle, data && data.serverLabel].filter(Boolean);
+            topMeta.textContent = parts.join(' • ');
+          }
+          if (topSourceLink) {
+            const srcUrl = data && isAllowedStreamUrl(data.sourceUrl) ? data.sourceUrl : streamUrl;
+            topSourceLink.href = srcUrl;
+            topSourceLink.classList.remove('hidden');
+          }
+          if (topMarkBtn) topMarkBtn.textContent = '✓ Mark Watched';
+          if (topFrame) topFrame.src = streamUrl;
+          if (topOverlay) topOverlay.classList.remove('hidden');
+          return true;
+        }
+
+        function closeTopPlayerOverlay(notifyChild = true) {
+          if (topFrame) {
+            try { topFrame.src = 'about:blank'; } catch {}
+          }
+          if (topOverlay) topOverlay.classList.add('hidden');
+          if (notifyChild) {
+            postToGasFrame({ type: 'OMNIVERSE_TOP_PLAYER_CLOSED' });
+          }
+        }
+
+        if (topBackBtn) {
+          topBackBtn.addEventListener('click', () => closeTopPlayerOverlay(true));
+        }
+        if (topMarkBtn) {
+          topMarkBtn.addEventListener('click', () => {
+            postToGasFrame({ type: 'OMNIVERSE_MARK_WATCHED' });
+            topMarkBtn.textContent = '✓ Synced!';
+            setTimeout(() => {
+              if (topMarkBtn) topMarkBtn.textContent = '✓ Mark Watched';
+            }, 1600);
+          });
+        }
+        window.addEventListener('keydown', (e) => {
+          if (e.key === 'Escape' && topOverlay && !topOverlay.classList.contains('hidden')) {
+            closeTopPlayerOverlay(true);
+          }
+        });
+        window.addEventListener('message', (e) => {
+          if (!e || !e.data || typeof e.data !== 'object') return;
+          if (frame && frame.contentWindow && e.source !== frame.contentWindow) return;
+          if (!isAllowedGasOrigin(e.origin)) return;
+          lastGasOrigin = e.origin;
+          if (e.data.type === 'OMNIVERSE_PWA_PING') {
+            postToGasFrame({ type: 'OMNIVERSE_PWA_HELLO' }, e.origin);
+          } else if (e.data.type === 'OMNIVERSE_OPEN_TOP_PLAYER') {
+            openTopPlayerOverlay(e.data);
+          } else if (e.data.type === 'OMNIVERSE_CLOSE_TOP_PLAYER') {
+            closeTopPlayerOverlay(false);
+          }
+        });
+        if (frame) {
+          frame.addEventListener('load', () => {
+            postToGasFrame({ type: 'OMNIVERSE_PWA_HELLO' }, '*');
+          });
+        }
+        window.__omniversePwaBridge = {
+          isAllowedGasOrigin,
+          isAllowedStreamUrl,
+          openTopPlayerOverlay,
+          closeTopPlayerOverlay,
+        };
 
         const initial = resolveTargetUrl();
         if (initial) {

@@ -6261,12 +6261,12 @@ test('MOVIES MODE: isolated Movies Watchlist CRUD, TMDB + zero-key NetMirror pro
   const movWatch = gsSandbox.movieResolveWatch('27205', 'movie', 0, 1);
   assert.equal(movWatch.ok, true);
   assert.equal(movWatch.source_page_url, 'https://netmirror.live/watch-tmdb/27205?type=movie');
-  assert.equal(movWatch.servers[0].embed_url, 'https://netmirror.live/watch-tmdb/27205?type=movie');
+  assert.ok(movWatch.servers.some((s) => s.embed_url === 'https://netmirror.live/watch-tmdb/27205?type=movie'));
 
   const tvWatch = gsSandbox.movieResolveWatch('1396', 'tv', 2, 4);
   assert.equal(tvWatch.ok, true);
   assert.equal(tvWatch.source_page_url, 'https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=4');
-  assert.equal(tvWatch.servers[0].embed_url, 'https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=4');
+  assert.ok(tvWatch.servers.some((s) => s.embed_url === 'https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=4'));
 
   // TMDB key config saves secretly without leaking the key in getMovieProviderConfig
   const savedCfg = gsSandbox.saveMovieProviderConfig('secret-tmdb-key-12345');
@@ -6488,6 +6488,225 @@ test('MOVIES MODE: isolated Movies Watchlist CRUD, TMDB + zero-key NetMirror pro
   assert.ok(detExtras.seasonPickerHtml.includes('id="detail-season-select"'));
   assert.ok(detExtras.seasonPickerHtml.includes('Season 2 (13 eps)'));
   assert.equal(detExtras.progressLabel, 'S2 • Ep 5 / 13');
+});
+
+test('MOVIES PLAYBACK & RANKING: featurette ranking, VidRift direct HLS + multi-server embeds, Exit FS CSS hide, Movie sandbox=off, and PWA Theater bridge', async () => {
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const pwaHtml = fs.readFileSync(path.join(ROOT, 'pwa', 'index.html'), 'utf8');
+
+  // 1. Code.gs: TMDB ranking & VidRift Direct HLS + NetMirror multi-server embeds
+  const scriptProps = new Map([['TMDB_API_KEY', 'test-tmdb-key-abc']]);
+  const scriptCache = new Map();
+  const gsSandbox = {
+    PropertiesService: {
+      getScriptProperties: () => ({
+        getProperty: (k) => (scriptProps.has(k) ? scriptProps.get(k) : null),
+      }),
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (scriptCache.has(k) ? scriptCache.get(k) : null),
+        put: (k, v) => scriptCache.set(k, String(v)),
+      }),
+    },
+    UrlFetchApp: {
+      fetch: (url) => {
+        if (url.includes('api.themoviedb.org/3/search/multi')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              results: [
+                { id: 999001, media_type: 'movie', title: 'Spider-Man 3 on Location', popularity: 1.4, vote_count: 2, release_date: '2007-05-01', poster_path: null },
+                { id: 999002, media_type: 'movie', title: 'Spider-Man 3: Behind the Scenes Featurette', popularity: 2.1, vote_count: 5, release_date: '2007-05-01', poster_path: null },
+                { id: 559, media_type: 'movie', title: 'Spider-Man 3', popularity: 95.2, vote_count: 14120, vote_average: 6.4, release_date: '2007-05-01', poster_path: '/sm3.jpg' },
+              ],
+            }),
+          };
+        }
+        if (url.includes('netmirror.live/watch-tmdb/559')) {
+          const embedsJson = JSON.stringify([
+            { n: 2, m: 'https://player.vidgold.net/embed/movie/{tmdb}', t: 'https://player.vidgold.net/embed/tv/{tmdb}/{se}/{ep}', tag: 'No pop-ups', sb: 0 },
+            { n: 3, m: 'https://player.moonflix.website/movie/{tmdb}', t: 'https://player.moonflix.website/tv/{tmdb}/{se}/{ep}', tag: 'Hindi · Multi-audio', sb: 1 },
+            { n: 5, m: 'https://embed.vidrift.net/embed/movie/{tmdb}?brandColor=e50914', t: 'https://embed.vidrift.net/embed/tv/{tmdb}/{se}/{ep}?brandColor=e50914', tag: 'No pop-ups', sb: 0 },
+          ]).replace(/"/g, '&quot;');
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => `<div id="player-config" data-tmdbid="559" data-type="movie" data-title="Spider-Man 3" data-embeds="${embedsJson}"></div>`,
+          };
+        }
+        if (url.includes('netmirror.live/watch-tmdb/1396')) {
+          const embedsJson = JSON.stringify([
+            { n: 2, m: 'https://player.vidgold.net/embed/movie/{tmdb}', t: 'https://player.vidgold.net/embed/tv/{tmdb}/{se}/{ep}', tag: 'No pop-ups', sb: 0 },
+            { n: 3, m: 'https://player.moonflix.website/movie/{tmdb}', t: 'https://player.moonflix.website/tv/{tmdb}/{se}/{ep}', tag: 'Hindi · Multi-audio', sb: 1 },
+          ]).replace(/"/g, '&quot;');
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => `<div id="player-config" data-tmdbid="1396" data-type="tv" data-title="Breaking Bad" data-seasons="[{&quot;se&quot;:2,&quot;ep&quot;:13}]" data-embeds="${embedsJson}"></div>`,
+          };
+        }
+        if (url.includes('embed.vidrift.net/embed/')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () =>
+              'var embedMeta = {"bigbangUrl":"https://hazel9.grey58.top/p/abc123/index.m3u8?cdn=e1","bigbangFallback":"https://hazel9.grey58.top/p/abc123/index.m3u8?cdn=pl","bigbangSubtitles":[{"code":"bb-en","lang":"en","label":"English · BigBang","url":"https://fern3.darkbright6.top/hls/abc123/sub.vtt"}]};',
+          };
+        }
+        return { getResponseCode: () => 404, getContentText: () => '' };
+      },
+    },
+    Utilities: {
+      computeDigest: (_alg, val) => Array.from(String(val)).map((c) => c.charCodeAt(0) & 255),
+      DigestAlgorithm: { SHA_256: 'SHA_256' },
+    },
+    Date,
+    JSON,
+    Math,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+  };
+  vm.runInNewContext(codeGs, gsSandbox, { filename: 'Code.gs' });
+
+  const searchRes = gsSandbox.movieSearchCatalog('Spider-Man 3', 10);
+  assert.equal(searchRes.ok, true);
+  assert.equal(searchRes.results[0].tmdb_id, '559');
+  assert.equal(searchRes.results[0].title, 'Spider-Man 3');
+
+  const movRes = gsSandbox.movieResolveWatch('559', 'movie', 0, 1);
+  assert.equal(movRes.ok, true);
+  assert.equal(movRes.servers[0].playback_mode, 'hls');
+  assert.equal(movRes.servers[0].stream_url, 'https://hazel9.grey58.top/p/abc123/index.m3u8?cdn=e1');
+  assert.equal(movRes.servers[0].subtitles[0].url, 'https://fern3.darkbright6.top/hls/abc123/sub.vtt');
+  assert.equal(movRes.servers[1].playback_mode, 'hls');
+  assert.ok(movRes.servers.some((s) => s.embed_url === 'https://player.moonflix.website/movie/559' && /Hindi/i.test(s.server_label)));
+  assert.ok(movRes.servers.some((s) => s.embed_url === 'https://player.vidgold.net/embed/movie/559'));
+
+  const tvRes = gsSandbox.movieResolveWatch('1396', 'tv', 2, 4);
+  assert.ok(tvRes.servers.some((s) => s.embed_url === 'https://player.vidgold.net/embed/tv/1396/2/4'));
+  assert.ok(tvRes.servers.some((s) => s.embed_url === 'https://player.moonflix.website/tv/1396/2/4'));
+
+  // 2. Index.html: Exit Fullscreen CSS stays strictly hidden in non-fullscreen & Movies embed omits sandbox by default
+  assert.match(html, /\.player-stage\s+\.player-iframe-exit-fs\s*\{[^}]*display:\s*none\s*!important;/);
+  assert.match(html, /\.player-stage\.is-fullscreen\s+\.player-iframe-exit-fs,\s*\.player-stage\.is-css-fullscreen\s+\.player-iframe-exit-fs\s*\{[^}]*display:\s*inline-flex\s*!important;/);
+
+  const lsMap = new Map();
+  const appCode = `${extractCombinedInlineJs(html)}\n;this.__m = { state, PlayerState, Movies: window.OmniverseModules.Movies };`;
+  const appSandbox = {
+    console,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    URL,
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 1,
+    clearInterval: () => {},
+    localStorage: { getItem: (k) => lsMap.get(k) || null, setItem: (k, v) => lsMap.set(k, String(v)), removeItem: (k) => lsMap.delete(k) },
+    navigator: { userAgent: 'Mozilla/5.0' },
+    window: {
+      location: { href: 'https://script.google.com/macros/s/test/exec' },
+      addEventListener: () => {},
+    },
+    document: {
+      readyState: 'loading',
+      documentElement: { style: { setProperty: () => {} }, setAttribute: () => {}, removeAttribute: () => {} },
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener: () => {},
+    },
+  };
+  appSandbox.window.window = appSandbox.window;
+  appSandbox.window.document = appSandbox.document;
+  appSandbox.window.localStorage = appSandbox.localStorage;
+  appSandbox.globalThis = appSandbox.window;
+  vm.runInNewContext(appCode, appSandbox, { filename: 'Index.html' });
+
+  const { state: uiState, PlayerState, Movies: UIMovies } = appSandbox.__m;
+  PlayerState.resetForOpen({ title: 'Spider-Man 3', mediaType: 'movie', tmdbId: '559', metaItem: { media_type: 'movie', tmdb_id: '559' } });
+  assert.equal(uiState.player.popupBlockEnabled, false, 'Movie playback defaults Popup Block to OFF so iframe omits sandbox');
+  const stageHtml = UIMovies.renderEmbedStageHtml(uiState.player, { server_label: 'Server 3', provider_server_name: 'VidGold', embed_url: 'https://player.vidgold.net/embed/movie/559' }, uiState, 'https://player.vidgold.net/embed/movie/559');
+  assert.equal(/sandbox="/.test(stageHtml), false);
+  assert.ok(stageHtml.includes('referrerpolicy="origin"'));
+
+  PlayerState.resetForOpen({ title: 'Naruto', mediaType: 'anime', slug: 'naruto-1' });
+  assert.equal(uiState.player.popupBlockEnabled, true, 'Anime playback keeps Popup Block ON by default');
+
+  // 3. pwa/index.html: top-level unsandboxed theater postMessage validation & cleanup
+  const pwaScript = pwaHtml.match(/<script>([\s\S]*?)<\/script>/i)[1];
+  new vm.Script(pwaScript, { filename: 'pwa/index.html' });
+  const pwaMsgListeners = [];
+  const postedToGas = [];
+  const topFrameMock = { src: '' };
+  const topOverlayClasses = new Set(['hidden']);
+  const gasFrameWin = { postMessage: (msg, origin) => postedToGas.push({ msg, origin }) };
+  const gasFrameMock = { contentWindow: gasFrameWin, classList: { add() {}, remove() {} }, removeAttribute() {}, addEventListener: () => {} };
+  const dummyEl = () => ({ classList: { add() {}, remove() {} }, addEventListener: () => {}, textContent: '', value: '', href: '' });
+  const pwaEls = {
+    'top-player-overlay': { classList: { add: (c) => topOverlayClasses.add(c), remove: (c) => topOverlayClasses.delete(c), contains: (c) => topOverlayClasses.has(c) } },
+    'top-player-frame': topFrameMock,
+    'top-player-title': dummyEl(),
+    'top-player-meta': dummyEl(),
+    'top-player-back-btn': dummyEl(),
+    'top-player-mark-btn': dummyEl(),
+    'top-player-source-link': dummyEl(),
+    'gas-frame': gasFrameMock,
+    'app-frame-shell': dummyEl(),
+    'fallback-pill': dummyEl(),
+    'direct-exec-link': dummyEl(),
+    'setup-screen': dummyEl(),
+    'exec-url-input': dummyEl(),
+    'setup-error': dummyEl(),
+    'change-url-btn': dummyEl(),
+    'setup-form': dummyEl(),
+  };
+  const pwaSandbox = {
+    URL,
+    URLSearchParams,
+    setTimeout,
+    clearTimeout,
+    navigator: {},
+    localStorage: { getItem: () => null, setItem: () => {} },
+    document: { documentElement: { style: { setProperty: () => {} } }, getElementById: (id) => pwaEls[id] || dummyEl() },
+    window: { location: { search: '' }, addEventListener: (t, fn) => { if (t === 'message') pwaMsgListeners.push(fn); } },
+  };
+  pwaSandbox.window.window = pwaSandbox.window;
+  vm.runInNewContext(pwaScript, pwaSandbox, { filename: 'pwa/index.html' });
+
+  const emitGasMsg = (origin, data, source = gasFrameWin) => {
+    pwaMsgListeners.forEach((fn) => fn({ origin, data, source }));
+  };
+  // Reject untrusted origin & unsafe URLs
+  emitGasMsg('https://evil.example', { type: 'OMNIVERSE_OPEN_TOP_PLAYER', url: 'https://player.vidgold.net/embed/movie/559' });
+  assert.equal(topFrameMock.src, '');
+  emitGasMsg('https://script.google.com', { type: 'OMNIVERSE_OPEN_TOP_PLAYER', url: 'javascript:alert(1)' });
+  assert.equal(topFrameMock.src, '');
+  emitGasMsg('https://script.google.com', { type: 'OMNIVERSE_OPEN_TOP_PLAYER', url: 'https://phishing.example/player' });
+  assert.equal(topFrameMock.src, '');
+
+  // Accept valid Apps Script origin + allowlisted streaming URL, then reset cleanly on close
+  emitGasMsg('https://n-abc-script.googleusercontent.com', { type: 'OMNIVERSE_PWA_PING' });
+  assert.equal(postedToGas[0].msg.type, 'OMNIVERSE_PWA_HELLO');
+  emitGasMsg('https://n-abc-script.googleusercontent.com', {
+    type: 'OMNIVERSE_OPEN_TOP_PLAYER',
+    url: 'https://player.moonflix.website/movie/559',
+    title: 'Spider-Man 3',
+    serverLabel: 'Moonflix • Hindi',
+  });
+  assert.equal(topFrameMock.src, 'https://player.moonflix.website/movie/559');
+  assert.equal(topOverlayClasses.has('hidden'), false);
+  pwaSandbox.window.__omniversePwaBridge.closeTopPlayerOverlay(true);
+  assert.equal(topFrameMock.src, 'about:blank');
+  assert.equal(topOverlayClasses.has('hidden'), true);
+  assert.equal(postedToGas[postedToGas.length - 1].msg.type, 'OMNIVERSE_TOP_PLAYER_CLOSED');
 });
 
 

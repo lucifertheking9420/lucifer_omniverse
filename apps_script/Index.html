@@ -2358,8 +2358,8 @@
         background: #000 !important;
       }
 
-      .player-iframe-exit-fs {
-        display: none;
+      .player-stage .player-iframe-exit-fs {
+        display: none !important;
         position: absolute;
         top: 10px;
         right: 10px;
@@ -2368,7 +2368,7 @@
 
       .player-stage.is-fullscreen .player-iframe-exit-fs,
       .player-stage.is-css-fullscreen .player-iframe-exit-fs {
-        display: inline-flex;
+        display: inline-flex !important;
       }
 
       .player-stage.controls-hidden.is-playing {
@@ -9751,6 +9751,89 @@
               };
             }
           },
+          PWA_ALLOWED_STREAM_HOST_RE: /^([a-z0-9-]+\.)?(netmirror\.live|vidgold\.net|moonflix\.(website|info)|vidbolt\.(xyz|st)|vidrift\.net|vidly\.pro|vumeto\.xyz|playapi1\.pages\.dev|playapi\.cyou|vidfast\.pro|vidcore\.org|vidnest\.fun|vidvault\.tech|filmu\.in|peachify\.net)$/i,
+          isAllowedTopPlayerUrl: function (rawUrl) {
+            try {
+              var u = new URL(String(rawUrl || "").trim());
+              return u.protocol === "https:" && this.PWA_ALLOWED_STREAM_HOST_RE.test(u.hostname);
+            } catch (_e) {
+              return false;
+            }
+          },
+          initPwaBridge: function (stateObj, actions) {
+            if (!win || !win.parent || win.parent === win || win.__omniversePwaBridgeBound) return;
+            win.__omniversePwaBridgeBound = true;
+            win.addEventListener("message", function (e) {
+              if (!e || e.source !== win.parent || !e.data || typeof e.data !== "object") return;
+              var t = e.data.type;
+              if (t === "OMNIVERSE_PWA_HELLO") {
+                stateObj.pwaBridge = { active: true, origin: e.origin || "*" };
+              } else if (t === "OMNIVERSE_MARK_WATCHED") {
+                if (actions && typeof actions.onMarkWatched === "function") actions.onMarkWatched();
+              } else if (t === "OMNIVERSE_TOP_PLAYER_CLOSED") {
+                if (stateObj.player) stateObj.player.topTheaterOpen = false;
+                if (actions && typeof actions.onRefresh === "function") actions.onRefresh();
+              }
+            });
+            try {
+              win.parent.postMessage({ type: "OMNIVERSE_PWA_PING" }, "*");
+            } catch (_e) {}
+          },
+          openTopPlayer: function (stateObj, opts) {
+            if (!stateObj || !stateObj.pwaBridge || !stateObj.pwaBridge.active) return false;
+            if (!win || !win.parent || win.parent === win) return false;
+            var url = String((opts && opts.url) || "").trim();
+            if (!this.isAllowedTopPlayerUrl(url)) return false;
+            try {
+              win.parent.postMessage({
+                type: "OMNIVERSE_OPEN_TOP_PLAYER",
+                url: url,
+                title: String((opts && opts.title) || "Watch").slice(0, 200),
+                subtitle: String((opts && opts.subtitle) || "").slice(0, 120),
+                serverLabel: String((opts && opts.serverLabel) || "").slice(0, 80),
+                sourceUrl: this.isAllowedTopPlayerUrl(opts && opts.sourceUrl) ? opts.sourceUrl : url,
+              }, stateObj.pwaBridge.origin || "*");
+              if (stateObj.player) stateObj.player.topTheaterOpen = true;
+              return true;
+            } catch (_e) {
+              return false;
+            }
+          },
+          closeTopPlayer: function (stateObj) {
+            if (!stateObj || !stateObj.player || !stateObj.player.topTheaterOpen) return;
+            stateObj.player.topTheaterOpen = false;
+            if (!win || !win.parent || win.parent === win) return;
+            try {
+              win.parent.postMessage({ type: "OMNIVERSE_CLOSE_TOP_PLAYER" }, (stateObj.pwaBridge && stateObj.pwaBridge.origin) || "*");
+            } catch (_e) {}
+          },
+          renderEmbedStageHtml: function (p, activeSrv, stateObj, openExternalUrl) {
+            if (!activeSrv || !activeSrv.embed_url) {
+              return '<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>';
+            }
+            var isMov = p.mediaType === "movie" || p.mediaType === "tv" || Boolean(p.tmdbId);
+            var isPwa = Boolean(stateObj && stateObj.pwaBridge && stateObj.pwaBridge.active);
+            if (isMov && isPwa && this.isAllowedTopPlayerUrl(activeSrv.embed_url)) {
+              return (
+                '<div class="player-loading-overlay" style="max-width:440px;margin:0 auto;">' +
+                '<div style="font-size:15px;font-weight:800;color:#f1f5f9;">Unsandboxed PWA Theater Ready</div>' +
+                '<p class="muted-note" style="margin:0;">Opened above Google Apps Script sandbox on <strong>' + esc(activeSrv.provider_server_name || activeSrv.server_label) + "</strong>.</p>" +
+                '<div class="btn-group" style="justify-content:center;margin-top:6px;">' +
+                '<button id="watch-reopen-top-btn" type="button" class="btn-primary">▶ Launch Theater</button>' +
+                (openExternalUrl ? '<a class="btn-ghost" href="' + esc(openExternalUrl) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Source ↗</a>' : "") +
+                "</div></div>"
+              );
+            }
+            var sbAttr = p.popupBlockEnabled ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' : "";
+            return (
+              '<div id="iframe-loading-cue" class="player-loading-overlay">' +
+              '<span class="sync-spinner"></span>' +
+              "<span>Loading " + esc(activeSrv.server_label) + " (" + esc(activeSrv.provider_server_name) + ")...</span></div>" +
+              '<iframe id="watch-iframe" src="' + esc(activeSrv.embed_url) + '" ' + sbAttr +
+              ' allow="autoplay; fullscreen; encrypted-media; picture-in-picture" allowfullscreen referrerpolicy="origin"></iframe>' +
+              '<button id="player-iframe-exit-fs" type="button" class="ctrl-btn player-iframe-exit-fs" aria-label="Exit Fullscreen">✕ Exit Fullscreen</button>'
+            );
+          },
         };
 
         var RenderCards = {
@@ -9924,6 +10007,28 @@
               scannerHtml
             );
           },
+          renderContinueWatching: function (boot, stateObj) {
+            var ongoing = ClientCache.sortOngoingWithLastWatched(
+              ((boot && boot.records) || []).filter(function (r) { return r.status === "Ongoing"; }),
+              (stateObj && stateObj.userWatchState) || (boot && boot.userWatchState)
+            );
+            var isMov = MoviesModule.isMovies(stateObj);
+            var self = this;
+            return (
+              '<section><div class="section-header"><div>' +
+              '<h3 class="section-title cyan">Continue Watching (' + ongoing.length + ")</h3>" +
+              '<p class="hero-sub" style="margin-top:3px;">All ongoing ' + (isMov ? "titles" : "shows") + " • Tap any card for details</p></div>" +
+              '<button id="continue-see-watchlist-btn" class="link-btn" type="button">All Watchlist →</button></div>' +
+              (isMov ? "" : ReleaseTracker.renderContinueToolbarHtml(boot.records, stateObj.releases, stateObj.releasesChecking)) +
+              (ongoing.length === 0
+                ? '<div class="empty-box">No ongoing ' + (isMov ? "movies or TV shows" : "anime") + " right now." +
+                  '<div class="search-quick-chips">' +
+                  '<button id="continue-open-search-btn" type="button" class="btn-watch">' + (isMov ? "🔍 Search Movies &amp; TV" : "🔍 Search New Anime") + "</button>" +
+                  '<button id="continue-open-add-btn" type="button" class="btn-ghost">' + (isMov ? "+ Add Movie / TV" : "+ Add Anime") + "</button></div></div>"
+                : '<div class="cards-grid">' + ongoing.map(function (r) { return self.renderAnimeCard(r, stateObj); }).join("") + "</div>") +
+              "</section>"
+            );
+          },
         };
 
         win.OmniverseModules = {
@@ -10087,6 +10192,7 @@
           proxyConfig: { configured: false, proxyUrl: "", proxyToken: "", hasToken: false },
           proxyConfigLoaded: false,
           movieProviderConfig: { configured: false, hasKey: false, provider: "netmirror" },
+          pwaBridge: { active: false, origin: "*" },
           navStack: [],
           formOpen: false,
           proxyModalOpen: false,
@@ -10974,36 +11080,7 @@
         };
 
         const ContinueWatchingView = {
-          render(boot) {
-            const ongoing = ClientCache.sortOngoingWithLastWatched(
-              (boot.records || []).filter((r) => r.status === "Ongoing"),
-              state.userWatchState || (boot && boot.userWatchState)
-            );
-            const isMov = MoviesModule.isMovies(state);
-            return `
-              <section>
-                <div class="section-header">
-                  <div>
-                    <h3 class="section-title cyan">Continue Watching (${ongoing.length})</h3>
-                    <p class="hero-sub" style="margin-top:3px;">All ongoing ${isMov ? "titles" : "shows"} • Tap any card for details</p>
-                  </div>
-                  <button id="continue-see-watchlist-btn" class="link-btn" type="button">All Watchlist →</button>
-                </div>
-                ${isMov ? "" : ReleaseTracker.renderContinueToolbarHtml(boot.records, state.releases, state.releasesChecking)}
-                ${
-                  ongoing.length === 0
-                    ? `<div class="empty-box">
-                         No ongoing ${isMov ? "movies or TV shows" : "anime"} right now.
-                         <div class="search-quick-chips">
-                           <button id="continue-open-search-btn" type="button" class="btn-watch">${isMov ? "🔍 Search Movies &amp; TV" : "🔍 Search New Anime"}</button>
-                           <button id="continue-open-add-btn" type="button" class="btn-ghost">${isMov ? "+ Add Movie / TV" : "+ Add Anime"}</button>
-                         </div>
-                       </div>`
-                    : `<div class="cards-grid">${ongoing.map(renderAnimeCard).join("")}</div>`
-                }
-              </section>
-            `;
-          },
+          render: (boot) => RenderCards.renderContinueWatching(boot, state),
         };
 
         const SearchOverlay = {
@@ -12914,6 +12991,12 @@
           } catch (err) {
             console.error("Keyboard init error:", err);
           }
+          try {
+            MoviesModule.initPwaBridge(state, {
+              onMarkWatched: () => void PlayerEngine.syncEpisodeToSheet(),
+              onRefresh: () => { if (state.player.open) PlayerEngine.render(); },
+            });
+          } catch {}
           const cachedBoot = ClientCache.readBootstrap(MoviesModule.getCacheKey(state.domain));
           if (cachedBoot) {
             state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });
@@ -13028,6 +13111,8 @@
               muted: false,
               forceEmbedFallback: false,
               popupBlockEnabled: true,
+              topTheaterOpen: false,
+              _topAutoOpenedKey: "",
               savingToSheet: false,
               matchPickerOpen: false,
               matchPickerLoading: false,
@@ -13090,7 +13175,9 @@
               duration: 0,
               bufferedPct: 0,
               forceEmbedFallback: false,
-              popupBlockEnabled: true,
+              popupBlockEnabled: !isMovOpen,
+              topTheaterOpen: false,
+              _topAutoOpenedKey: "",
               matchPickerOpen: false,
               matchPickerLoading: false,
               matchPickerError: null,
@@ -14557,6 +14644,7 @@
           close(fromPopState = false) {
             this._loadSeq += 1;
             const wasOpen = Boolean(state.player.open);
+            MoviesModule.closeTopPlayer(state);
             if (wasOpen && (state.player.title || state.player.slug)) {
               persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: true }), { immediate: true });
               state.heroIdx = 0;
@@ -14605,6 +14693,8 @@
               AutoResume.onLoadEpisode(state.player, pushToast);
             }
             state.player.forceEmbedFallback = false;
+            state.player.topTheaterOpen = false;
+            state.player._topAutoOpenedKey = "";
             state.player.settingsOpen = false;
             state.player.trackPromptDismissedEp = null;
             state.player.track85TriggeredEp = null;
@@ -14719,6 +14809,8 @@
             );
             state.player.pendingSeekTime = savedTime;
             state.player.forceEmbedFallback = false;
+            state.player.topTheaterOpen = false;
+            state.player._topAutoOpenedKey = "";
             state.player.fallbackPrompt = autoFailedReason
               ? `${autoFailedReason} Switched to ${servers[idx].server_label} (${servers[idx].provider_server_name}).`
               : null;
@@ -15224,6 +15316,11 @@
                     </div>`
                   : ""
               }
+              ${
+                !p.loading && !p.error && isMovOpen && !useModeA && activeSrv?.embed_url && !state.pwaBridge?.active
+                  ? `<div class="fallback-banner"><span>Using browser embed. If blocked by Google&apos;s sandbox, pick <strong>Server 1 (Direct HLS)</strong>, open in the installed <strong>PWA</strong>, or tap <strong>Source ↗</strong>.</span></div>`
+                  : ""
+              }
             `;
 
             const stageClassName = `player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.isFullscreen ? "is-fullscreen" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}`;
@@ -15366,20 +15463,7 @@
                         </div>
                       </div>
                     `
-                    : activeSrv?.embed_url
-                    ? `<div id="iframe-loading-cue" class="player-loading-overlay">
-                        <span class="sync-spinner"></span>
-                        <span>Loading ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})...</span>
-                      </div>
-                      <iframe
-                        id="watch-iframe"
-                        src="${esc(activeSrv.embed_url)}"
-                        ${p.popupBlockEnabled ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' : ""}
-                        allow="fullscreen; autoplay; encrypted-media; picture-in-picture"
-                        allowfullscreen
-                      ></iframe>
-                      <button id="player-iframe-exit-fs" type="button" class="ctrl-btn player-iframe-exit-fs" aria-label="Exit Fullscreen">✕ Exit Fullscreen</button>`
-                    : `<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>`
+                    : MoviesModule.renderEmbedStageHtml(p, activeSrv, state, openExternalUrl)
                 }
             `;
 
@@ -15520,6 +15604,12 @@
               });
             });
             document.getElementById("watch-fs-fallback")?.addEventListener("click", () => PlayerFullscreen.toggle());
+            document.getElementById("watch-reopen-top-btn")?.addEventListener("click", () => {
+              const s = PlayerState.getActiveServer();
+              if (s && s.embed_url) {
+                MoviesModule.openTopPlayer(state, { url: s.embed_url, title: state.player.title, subtitle: `${state.player.mediaType === "tv" ? `S${state.player.season} E${state.player.episode}` : "Movie"}`, serverLabel: s.provider_server_name || s.server_label, sourceUrl: s.embed_url });
+              }
+            });
             document.getElementById("player-iframe-exit-fs")?.addEventListener("click", () => PlayerFullscreen.exit());
 
             document.querySelectorAll("[data-server-idx]").forEach((btn) => {
@@ -15603,6 +15693,15 @@
 
             if (!PlayerState.shouldUseModeA(activeSrv)) {
               if (!activeSrv.embed_url) return;
+              const p = state.player;
+              const isMov = p.mediaType === "movie" || p.mediaType === "tv" || Boolean(p.tmdbId);
+              const autoKey = `${p.serverIdx}:${activeSrv.embed_url}`;
+              if (isMov && state.pwaBridge?.active && MoviesModule.isAllowedTopPlayerUrl(activeSrv.embed_url) && p._topAutoOpenedKey !== autoKey) {
+                p._topAutoOpenedKey = autoKey;
+                if (MoviesModule.openTopPlayer(state, { url: activeSrv.embed_url, title: p.title, subtitle: p.mediaType === "tv" ? `S${p.season} E${p.episode}` : "Movie", serverLabel: activeSrv.provider_server_name || activeSrv.server_label, sourceUrl: activeSrv.embed_url })) {
+                  return;
+                }
+              }
               const iframe = document.getElementById("watch-iframe");
               const cue = document.getElementById("iframe-loading-cue");
               if (iframe) {

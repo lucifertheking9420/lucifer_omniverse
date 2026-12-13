@@ -6532,6 +6532,8 @@ function mapTmdbItemToCatalog_(item) {
     backdrop_url: backdrop,
     synopsis: String(item.overview || '').trim(),
     rating: rating,
+    popularity: Number(item.popularity) || 0,
+    vote_count: Math.max(0, Math.floor(Number(item.vote_count) || 0)),
     release_year: yr,
     genres: genres.slice(0, 4),
     episode_count: epCount,
@@ -6539,6 +6541,29 @@ function mapTmdbItemToCatalog_(item) {
     source_url: buildNetMirrorWatchUrl_(id, mediaType, 1, 1),
     provider: 'TMDB',
   };
+}
+
+function scoreMovieSearchCandidate_(item, query) {
+  var qNorm = String(query || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  var tNorm = String((item && item.title) || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  var score = 0;
+  if (qNorm && tNorm === qNorm) score += 10000;
+  else if (qNorm && tNorm.indexOf(qNorm) === 0) score += 2500;
+  else if (qNorm && tNorm.indexOf(qNorm) !== -1) score += 800;
+
+  var featuretteRe = /\b(on location|making of|behind the scenes|featurette|special feature|bloopers?|gag reel|documentary)\b/i;
+  var votes = Number(item && item.vote_count) || 0;
+  var pop = Number(item && item.popularity) || 0;
+  if (featuretteRe.test(String((item && item.title) || '')) && !featuretteRe.test(String(query || '')) && votes < 50) {
+    score -= 50000;
+  }
+  score += Math.min(4000, Math.log10(votes + 1) * 900);
+  score += Math.min(2000, pop * 8);
+  if (item && item.poster_url) score += 250;
+  if (item && item.release_year && String(query || '').indexOf(String(item.release_year)) !== -1) {
+    score += 1500;
+  }
+  return score;
 }
 
 function searchNetMirrorHtml_(query, limit) {
@@ -6550,7 +6575,7 @@ function searchNetMirrorHtml_(query, limit) {
   var seen = {};
   var m;
   var maxItems = Math.max(1, Math.min(20, Number(limit) || 12));
-  while ((m = re.exec(res.text)) !== null && out.length < maxItems) {
+  while ((m = re.exec(res.text)) !== null && out.length < 40) {
     var attrs = parseHtmlAttrs_(m[1] || '');
     var rawId = String(attrs['data-id'] || '');
     var href = String(attrs.href || '');
@@ -6593,6 +6618,17 @@ function searchNetMirrorHtml_(query, limit) {
       source_url: buildNetMirrorWatchUrl_(tmdbId, parsedType, 1, 1),
       provider: 'NetMirror',
     });
+  }
+  if (out.length > 1) {
+    out = out
+      .map(function (it, idx) { return { it: it, idx: idx, score: scoreMovieSearchCandidate_(it, query) }; })
+      .sort(function (a, b) {
+        if ((b.score < 0) !== (a.score < 0)) return b.score - a.score;
+        if (Math.abs(b.score - a.score) >= 1000) return b.score - a.score;
+        return a.idx - b.idx;
+      })
+      .map(function (wrap) { return wrap.it; })
+      .slice(0, maxItems);
   }
   return out;
 }
@@ -6674,12 +6710,16 @@ function movieSearchCatalog(query, limit) {
       try {
         var tmdbData = tmdbFetchJson_('/search/multi?include_adult=false&language=en-US&query=' + encodeURIComponent(q), tmdbKey);
         var items = Array.isArray(tmdbData && tmdbData.results) ? tmdbData.results : [];
+        var rawMapped = [];
         items.forEach(function (it) {
-          if (results.length >= maxItems) return;
           if (it.media_type !== 'movie' && it.media_type !== 'tv') return;
           var mapped = mapTmdbItemToCatalog_(it);
-          if (mapped) results.push(mapped);
+          if (mapped) rawMapped.push(mapped);
         });
+        rawMapped.sort(function (a, b) {
+          return scoreMovieSearchCandidate_(b, q) - scoreMovieSearchCandidate_(a, q);
+        });
+        results = rawMapped.slice(0, maxItems);
       } catch (_tmdbErr) {
         results = [];
       }
@@ -6886,6 +6926,81 @@ function movieGetDetails(tmdbId, mediaType, seasonNumber) {
   }
 }
 
+function hydrateNetMirrorEmbedTemplate_(rawTpl, tmdbId, type, se, ep) {
+  var tpl = String(rawTpl || '').trim();
+  if (!tpl) return '';
+  var hydrated = tpl
+    .replace(/\{tmdb\}/gi, String(tmdbId || ''))
+    .replace(/\{se\}/gi, String(Math.max(1, Number(se) || 1)))
+    .replace(/\{ep\}/gi, String(Math.max(1, Number(ep) || 1)));
+  return sanitizeHttps_(hydrated);
+}
+
+function identifyMovieEmbedProvider_(url, tag) {
+  var lower = String(url || '').toLowerCase();
+  var name = 'Mirror';
+  if (lower.indexOf('vidrift') !== -1) name = 'VidRift';
+  else if (lower.indexOf('vidgold') !== -1) name = 'VidGold';
+  else if (lower.indexOf('moonflix') !== -1) name = 'Moonflix';
+  else if (lower.indexOf('vidbolt') !== -1) name = 'VidBolt';
+  else if (lower.indexOf('vidly') !== -1) name = 'VidLy';
+  else if (lower.indexOf('vumeto') !== -1) name = 'Vumeto';
+  else if (lower.indexOf('playapi') !== -1) name = 'PlayApi1';
+  else if (lower.indexOf('netmirror') !== -1) name = 'NetMirror';
+  var cleanTag = String(tag || '').replace(/[^\w\s·•-]/g, '').trim();
+  return { name: name, tag: cleanTag };
+}
+
+function extractVidRiftHls_(vidriftUrl) {
+  var empty = { hlsUrl: '', fallbackHlsUrl: '', subtitles: [] };
+  if (!vidriftUrl) return empty;
+  try {
+    var baseRef = APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live';
+    var res = fetchMovieTextSafe_(vidriftUrl, { Referer: baseRef + '/' });
+    if (res.code < 200 || res.code >= 400 || !res.text) return empty;
+    var html = String(res.text);
+    var hlsUrl = '';
+    var fallbackHlsUrl = '';
+    var subtitles = [];
+    var metaMatch = html.match(/var\s+embedMeta\s*=\s*(\{[\s\S]*?\})\s*;/i);
+    if (metaMatch && metaMatch[1]) {
+      try {
+        var metaObj = JSON.parse(metaMatch[1]);
+        hlsUrl = sanitizeWatchStateUrl_(metaObj.bigbangUrl || '');
+        fallbackHlsUrl = sanitizeWatchStateUrl_(metaObj.bigbangFallback || '');
+        if (Array.isArray(metaObj.bigbangSubtitles)) {
+          metaObj.bigbangSubtitles.forEach(function (sub) {
+            if (!sub || !sub.url) return;
+            var resolvedSub = sub.url.charAt(0) === '/' ? 'https://embed.vidrift.net' + sub.url : sub.url;
+            var cleanSub = sanitizeWatchStateUrl_(resolvedSub);
+            if (!cleanSub) return;
+            subtitles.push({
+              url: cleanSub,
+              lang: String(sub.lang || sub.code || 'en').trim(),
+              label: String(sub.label || sub.lang || 'English').trim(),
+            });
+          });
+        }
+      } catch (_jsonErr) {}
+    }
+    if (!hlsUrl) {
+      var bbMatch = html.match(/"bigbangUrl"\s*:\s*"(https:\/\/[^"]+\.m3u8[^"]*)"/i);
+      if (bbMatch && bbMatch[1]) hlsUrl = sanitizeWatchStateUrl_(bbMatch[1].replace(/\\\//g, '/'));
+    }
+    if (!fallbackHlsUrl) {
+      var fbMatch = html.match(/"bigbangFallback"\s*:\s*"(https:\/\/[^"]+\.m3u8[^"]*)"/i);
+      if (fbMatch && fbMatch[1]) fallbackHlsUrl = sanitizeWatchStateUrl_(fbMatch[1].replace(/\\\//g, '/'));
+    }
+    if (!hlsUrl) {
+      var anyM3u8 = html.match(/https:\/\/[^"'\s<>\\]+\.m3u8(?:\?[^"'\s<>\\]*)?/i);
+      if (anyM3u8 && anyM3u8[0]) hlsUrl = sanitizeWatchStateUrl_(anyM3u8[0]);
+    }
+    return { hlsUrl: hlsUrl, fallbackHlsUrl: fallbackHlsUrl, subtitles: subtitles };
+  } catch (_err) {
+    return empty;
+  }
+}
+
 function movieResolveWatch(tmdbId, mediaType, season, episode) {
   try {
     var cleanId = String(tmdbId || '').replace(/[^0-9]/g, '');
@@ -6893,7 +7008,7 @@ function movieResolveWatch(tmdbId, mediaType, season, episode) {
     var type = normalizeMovieMediaType_(mediaType);
     var se = type === 'tv' ? Math.max(1, Math.floor(Number(season) || 1)) : 0;
     var ep = Math.max(1, Math.floor(Number(episode) || 1));
-    var cacheKey = 'movie:watch:v1:' + type + ':' + cleanId + ':s' + se + ':e' + ep;
+    var cacheKey = 'movie:watch:v2:' + type + ':' + cleanId + ':s' + se + ':e' + ep;
     var cached = watchCacheGet_(cacheKey);
     if (cached && cached.ok && Array.isArray(cached.servers) && cached.servers.length) {
       return Object.assign({}, cached, { cached: true });
@@ -6902,38 +7017,114 @@ function movieResolveWatch(tmdbId, mediaType, season, episode) {
     var watchUrl = buildNetMirrorWatchUrl_(cleanId, type, se, ep);
     var title = '';
     var cfg = null;
-    var m3u8Url = '';
+    var pageM3u8Url = '';
     try {
       var res = fetchMovieTextSafe_(watchUrl);
       if (res.code >= 200 && res.code < 400 && res.text) {
         cfg = parseNetMirrorPlayerConfig_(res.text);
         if (cfg && cfg.title) title = cfg.title;
         var m3u8Match = res.text.match(/https:\/\/[^"'\s<>]+\.m3u8(?:\?[^"'\s<>]*)?/i);
-        if (m3u8Match && m3u8Match[0]) m3u8Url = sanitizeWatchStateUrl_(m3u8Match[0]);
+        if (m3u8Match && m3u8Match[0]) pageM3u8Url = sanitizeWatchStateUrl_(m3u8Match[0]);
       }
     } catch (_fetchErr) {}
 
+    var mirrorServers = [];
+    var seenEmbedUrls = {};
+    var vidriftUrl = '';
+    if (cfg && Array.isArray(cfg.embeds)) {
+      cfg.embeds.forEach(function (em, idx) {
+        var tpl = typeof em === 'string'
+          ? em
+          : (em && (type === 'tv' ? (em.t || em.url || em.src || em.embed_url || em.link) : (em.m || em.url || em.src || em.embed_url || em.link))
+              ? (type === 'tv' ? (em.t || em.url || em.src || em.embed_url || em.link) : (em.m || em.url || em.src || em.embed_url || em.link))
+              : '');
+        var cleanEmbedUrl = hydrateNetMirrorEmbedTemplate_(tpl, cleanId, type, se, ep);
+        if (!cleanEmbedUrl || cleanEmbedUrl === watchUrl || seenEmbedUrls[cleanEmbedUrl]) return;
+        seenEmbedUrls[cleanEmbedUrl] = true;
+        var idInfo = identifyMovieEmbedProvider_(cleanEmbedUrl, em && (em.tag || em.name || em.label));
+        if (!vidriftUrl && idInfo.name === 'VidRift') vidriftUrl = cleanEmbedUrl;
+        mirrorServers.push({
+          providerName: idInfo.name,
+          tag: idInfo.tag || ('Mirror ' + (idx + 1)),
+          embedUrl: cleanEmbedUrl,
+          hindi: /hindi/i.test(idInfo.tag || ''),
+        });
+      });
+    }
+    if (!vidriftUrl) {
+      vidriftUrl = 'https://embed.vidrift.net/embed/' + (type === 'tv' ? 'tv/' + cleanId + '/' + se + '/' + ep : 'movie/' + cleanId) + '?brandColor=e50914';
+    }
+
+    var vidriftHls = extractVidRiftHls_(vidriftUrl);
+    var primaryHls = vidriftHls.hlsUrl || pageM3u8Url;
+    var backupHls = vidriftHls.fallbackHlsUrl && vidriftHls.fallbackHlsUrl !== primaryHls ? vidriftHls.fallbackHlsUrl : '';
+
     var servers = [];
-    if (m3u8Url) {
+    if (primaryHls) {
       servers.push({
-        server_rank: 1,
-        server_label: 'Server 1 (Direct HLS)',
-        provider_server_name: 'NetMirror HLS',
+        server_rank: servers.length + 1,
+        server_label: 'Server ' + (servers.length + 1) + ' • Direct HLS (No pop-ups)',
+        provider_server_name: vidriftHls.hlsUrl ? 'VidRift HLS' : 'NetMirror HLS',
         audio_type: 'sub',
         playback_mode: 'hls',
-        stream_url: m3u8Url,
-        embed_url: watchUrl,
+        stream_url: primaryHls,
+        embed_url: vidriftUrl,
+        referer: 'https://embed.vidrift.net/',
+        origin: 'https://embed.vidrift.net',
+        requires_proxy: false,
+        healthy: true,
+        health_note: null,
+        subtitles: vidriftHls.subtitles || [],
+      });
+    }
+    if (backupHls) {
+      servers.push({
+        server_rank: servers.length + 1,
+        server_label: 'Server ' + (servers.length + 1) + ' • Direct HLS Backup',
+        provider_server_name: 'VidRift HLS Backup',
+        audio_type: 'sub',
+        playback_mode: 'hls',
+        stream_url: backupHls,
+        embed_url: vidriftUrl,
+        referer: 'https://embed.vidrift.net/',
+        origin: 'https://embed.vidrift.net',
+        requires_proxy: false,
+        healthy: true,
+        health_note: null,
+        subtitles: vidriftHls.subtitles || [],
+      });
+    }
+
+    // Prioritize Hindi / Multi-audio and No pop-ups embeds cleanly after Direct HLS
+    mirrorServers.sort(function (a, b) {
+      if (a.hindi !== b.hindi) return a.hindi ? -1 : 1;
+      var aNoPop = /no pop/i.test(a.tag) ? 0 : 1;
+      var bNoPop = /no pop/i.test(b.tag) ? 0 : 1;
+      return aNoPop - bNoPop;
+    });
+
+    mirrorServers.forEach(function (ms) {
+      var rank = servers.length + 1;
+      servers.push({
+        server_rank: rank,
+        server_label: 'Server ' + rank + ' (' + ms.providerName + (ms.tag ? ' · ' + ms.tag : '') + ')',
+        provider_server_name: ms.providerName + (ms.tag ? ' • ' + ms.tag : ''),
+        audio_type: ms.hindi ? 'dub' : 'sub',
+        playback_mode: 'embed',
+        stream_url: null,
+        embed_url: ms.embedUrl,
         referer: watchUrl,
         origin: APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live',
-        requires_proxy: true,
+        requires_proxy: false,
         healthy: true,
         health_note: null,
         subtitles: [],
       });
-    }
+    });
+
     servers.push({
       server_rank: servers.length + 1,
-      server_label: 'Server ' + (servers.length + 1) + ' (NetMirror Player)',
+      server_label: 'Server ' + (servers.length + 1) + ' (NetMirror Direct)',
       provider_server_name: 'NetMirror',
       audio_type: 'sub',
       playback_mode: 'embed',
@@ -6946,31 +7137,6 @@ function movieResolveWatch(tmdbId, mediaType, season, episode) {
       health_note: null,
       subtitles: [],
     });
-
-    if (cfg && Array.isArray(cfg.embeds)) {
-      cfg.embeds.slice(0, 3).forEach(function (em, idx) {
-        var rawEmbedUrl = typeof em === 'string'
-          ? em
-          : (em && (em.url || em.src || em.embed_url || em.link) ? (em.url || em.src || em.embed_url || em.link) : '');
-        var cleanEmbedUrl = sanitizeHttps_(rawEmbedUrl);
-        if (!cleanEmbedUrl || cleanEmbedUrl === watchUrl) return;
-        servers.push({
-          server_rank: servers.length + 1,
-          server_label: 'Server ' + (servers.length + 1) + ' (' + ((em && (em.name || em.label)) || ('Mirror ' + (idx + 1))) + ')',
-          provider_server_name: (em && (em.name || em.label)) || ('Mirror ' + (idx + 1)),
-          audio_type: 'sub',
-          playback_mode: 'embed',
-          stream_url: null,
-          embed_url: cleanEmbedUrl,
-          referer: watchUrl,
-          origin: APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live',
-          requires_proxy: false,
-          healthy: true,
-          health_note: null,
-          subtitles: [],
-        });
-      });
-    }
 
     var seasons = [];
     var episodes = [];
@@ -7005,7 +7171,7 @@ function movieResolveWatch(tmdbId, mediaType, season, episode) {
       total_episodes: episodes.length || (type === 'movie' ? 1 : ep),
       seasons: seasons,
       episodes: episodes,
-      servers: servers.slice(0, 4),
+      servers: servers.slice(0, 9),
       source_page_url: watchUrl,
       audio_type: 'sub',
       available_audio_types: ['sub'],
