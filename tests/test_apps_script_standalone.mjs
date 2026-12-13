@@ -6033,6 +6033,463 @@ test('HERO SPOTLIGHT SWIPE: GPU hero track transitions with zero full-page re-re
   assert.ok(clearedIntervals >= 1);
 });
 
+test('MOVIES MODE: isolated Movies Watchlist CRUD, TMDB + zero-key NetMirror providers, watch URL builder, mode switch, and zero-flicker swipe', async () => {
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+
+  // 1. UI HTML sanity: Soon pill removed from Movies tab & main script within 287KB ceiling
+  const moviesBtnMatch = html.match(/<button[^>]*data-domain-btn="movies"[^>]*>([\s\S]*?)<\/button>/i);
+  assert.ok(moviesBtnMatch, 'Movies switcher button must exist');
+  assert.equal(/soon-pill|Soon/i.test(moviesBtnMatch[1]), false, 'Soon pill must be removed from Movies button');
+  assert.ok(html.includes('id="form-movies-fields"'));
+  assert.ok(html.includes('id="tmdb-key-input"'));
+
+  // 2. Backend Movies Watchlist CRUD, Cache, UserWatchState isolation, TMDB & Zero-Key NetMirror Fallback
+  const userProps = new Map();
+  const scriptProps = new Map();
+  const scriptCache = new Map();
+  const sheets = new Map();
+  let animeWrites = 0;
+
+  const makeMockSheet = (name) => {
+    const grid = []; // 0-indexed rows of cells
+    const formulas = [];
+    const ensureRow = (rIdx) => {
+      while (grid.length <= rIdx) grid.push(Array(17).fill(''));
+      while (formulas.length <= rIdx) formulas.push(Array(17).fill(''));
+    };
+    const isAnime = name === 'Anime Watchlist';
+    const sheet = {
+      _grid: grid,
+      _formulas: formulas,
+      setFrozenRows: () => {},
+      getLastRow: () => {
+        for (let i = grid.length - 1; i >= 0; i--) {
+          if (grid[i].some((v) => v !== '' && v !== null && v !== undefined)) return i + 1;
+        }
+        return 1;
+      },
+      getRange: (rOrA1, c = 1, nr = 1, nc = 1) => {
+        if (typeof rOrA1 === 'string') {
+          return { getFormula: () => '', getDisplayValue: () => '0', getDisplayValues: () => [['0']] };
+        }
+        const rStart = rOrA1 - 1;
+        const cStart = c - 1;
+        return {
+          setFontWeight: () => {},
+          setNumberFormat: () => {},
+          getDisplayValues: () => {
+            const out = [];
+            for (let r = 0; r < nr; r++) {
+              ensureRow(rStart + r);
+              out.push(grid[rStart + r].slice(cStart, cStart + nc).map((v) => (v === null || v === undefined ? '' : String(v))));
+            }
+            return out;
+          },
+          getFormulas: () => {
+            const out = [];
+            for (let r = 0; r < nr; r++) {
+              ensureRow(rStart + r);
+              out.push(formulas[rStart + r].slice(cStart, cStart + nc));
+            }
+            return out;
+          },
+          setValues: (vals) => {
+            if (isAnime) animeWrites++;
+            for (let r = 0; r < vals.length; r++) {
+              ensureRow(rStart + r);
+              for (let col = 0; col < vals[r].length; col++) {
+                grid[rStart + r][cStart + col] = vals[r][col];
+              }
+            }
+          },
+          setFormula: (f) => {
+            if (isAnime) animeWrites++;
+            ensureRow(rStart);
+            formulas[rStart][cStart] = f;
+          },
+          clearContent: () => {
+            if (isAnime) animeWrites++;
+            for (let r = 0; r < nr; r++) {
+              ensureRow(rStart + r);
+              for (let col = 0; col < nc; col++) {
+                grid[rStart + r][cStart + col] = '';
+              }
+            }
+          },
+        };
+      },
+    };
+    return sheet;
+  };
+
+  const animeSheet = makeMockSheet('Anime Watchlist');
+  animeSheet._grid[8] = ['Solo Leveling', '', 'Ongoing', '3', '12', '25.0%', '', 'Action', 'Anikoto', '9', '', '', 'https://img.test/solo.jpg', 'Arise', '2024', 'https://anikoto.cz/watch/solo-1'];
+  sheets.set('Anime Watchlist', animeSheet);
+
+  const fakeSs = {
+    getSheetByName: (n) => sheets.get(n) || null,
+    insertSheet: (n) => {
+      const sh = makeMockSheet(n);
+      sheets.set(n, sh);
+      return sh;
+    },
+  };
+
+  const fetchedUrls = [];
+  const gsSandbox = {
+    SpreadsheetApp: { getActiveSpreadsheet: () => fakeSs, flush: () => {} },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    PropertiesService: {
+      getUserProperties: () => ({
+        getProperty: (k) => (userProps.has(k) ? userProps.get(k) : null),
+        setProperty: (k, v) => userProps.set(k, String(v)),
+      }),
+      getScriptProperties: () => ({
+        getProperty: (k) => (scriptProps.has(k) ? scriptProps.get(k) : null),
+        setProperty: (k, v) => scriptProps.set(k, String(v)),
+        setProperties: (obj) => Object.keys(obj).forEach((k) => scriptProps.set(k, String(obj[k]))),
+        deleteProperty: (k) => scriptProps.delete(k),
+      }),
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (scriptCache.has(k) ? scriptCache.get(k) : null),
+        put: (k, v) => scriptCache.set(k, String(v)),
+        remove: (k) => scriptCache.delete(k),
+      }),
+    },
+    UrlFetchApp: {
+      fetch: (url) => {
+        fetchedUrls.push(url);
+        if (url.includes('netmirror.live/search')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () =>
+              '<a class="c-img js-card" href="/play/tm-movie-27205" data-id="tm-movie-27205" data-title="Inception" data-year="2010" data-type="movie" data-rating="8.4" data-genres="Sci-Fi,Action" data-poster="https://image.tmdb.org/t/p/w500/inception.jpg"></a>' +
+              '<a class="c-img js-card" href="/play/tm-tv-1396" data-id="tm-tv-1396" data-title="Breaking Bad" data-year="2008" data-type="tv" data-rating="8.9" data-genres="Drama,Crime" data-poster="https://image.tmdb.org/t/p/w500/bb.jpg"></a>',
+          };
+        }
+        if (url.includes('netmirror.live/watch-tmdb/1396')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () =>
+              '<div id="player-config" data-tmdbid="1396" data-type="tv" data-title="Breaking Bad" data-year="2008" data-poster="https://image.tmdb.org/t/p/w500/bb.jpg" data-seasons="[{&quot;se&quot;:1,&quot;ep&quot;:7},{&quot;se&quot;:2,&quot;ep&quot;:13}]" data-embeds="[]"></div>',
+          };
+        }
+        if (url.includes('netmirror.live/watch-tmdb/27205')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () =>
+              '<div id="player-config" data-tmdbid="27205" data-type="movie" data-title="Inception" data-year="2010" data-poster="https://image.tmdb.org/t/p/w500/inception.jpg" data-embeds="[]"></div>',
+          };
+        }
+        if (url.includes('api.themoviedb.org/3/search/multi')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              results: [{
+                id: 157336,
+                media_type: 'movie',
+                title: 'Interstellar',
+                poster_path: '/interstellar.jpg',
+                backdrop_path: '/interstellar_bg.jpg',
+                overview: 'Space time travel.',
+                vote_average: 8.6,
+                release_date: '2014-11-05',
+                genre_ids: [12, 18, 878],
+              }],
+            }),
+          };
+        }
+        return { getResponseCode: () => 404, getContentText: () => '' };
+      },
+    },
+    Utilities: {
+      computeDigest: (_alg, val) => Array.from(String(val)).map((c) => c.charCodeAt(0) & 255),
+      DigestAlgorithm: { MD5: 'MD5', SHA_256: 'SHA_256' },
+      base64EncodeWebSafe: (x) => String(x),
+    },
+    HtmlService: {
+      createHtmlOutputFromFile: () => ({ setTitle() { return this; }, setXFrameOptionsMode() { return this; }, addMetaTag() { return this; } }),
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+    },
+    ContentService: {
+      createTextOutput: (t) => ({ setMimeType: () => t }),
+      MimeType: { JSON: 'JSON' },
+    },
+    Date,
+    JSON,
+    Math,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+  };
+  vm.runInNewContext(codeGs, gsSandbox, { filename: 'Code.gs' });
+
+  // Zero-key NetMirror fallback works out of the box when TMDB_API_KEY is unset
+  const cfg0 = gsSandbox.getMovieProviderConfig();
+  assert.equal(cfg0.ok, true);
+  assert.equal(cfg0.configured, false);
+  assert.equal(cfg0.provider, 'netmirror');
+
+  const nmSearch = gsSandbox.movieSearchCatalog('Inception', 10);
+  assert.equal(nmSearch.ok, true);
+  assert.equal(nmSearch.provider, 'netmirror');
+  assert.equal(nmSearch.results.length, 2);
+  assert.equal(nmSearch.results[0].tmdb_id, '27205');
+  assert.equal(nmSearch.results[0].media_type, 'movie');
+  assert.equal(nmSearch.results[0].source_url, 'https://netmirror.live/watch-tmdb/27205?type=movie');
+  assert.equal(nmSearch.results[1].tmdb_id, '1396');
+  assert.equal(nmSearch.results[1].media_type, 'tv');
+  assert.equal(nmSearch.results[1].source_url, 'https://netmirror.live/watch-tmdb/1396?type=tv&se=1&ep=1');
+
+  // Direct NetMirror URL lookup works cleanly
+  const directUrlSearch = gsSandbox.movieSearchCatalog('https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=4', 5);
+  assert.equal(directUrlSearch.ok, true);
+  assert.equal(directUrlSearch.results[0].tmdb_id, '1396');
+  assert.equal(directUrlSearch.results[0].title, 'Breaking Bad');
+
+  // Details & NetMirror Watch Resolver for Movie vs TV
+  const tvDet = gsSandbox.movieGetDetails('1396', 'tv', 2);
+  assert.equal(tvDet.ok, true);
+  assert.equal(tvDet.seasons.length, 2);
+  assert.equal(tvDet.episodes.length, 13);
+
+  const movWatch = gsSandbox.movieResolveWatch('27205', 'movie', 0, 1);
+  assert.equal(movWatch.ok, true);
+  assert.equal(movWatch.source_page_url, 'https://netmirror.live/watch-tmdb/27205?type=movie');
+  assert.equal(movWatch.servers[0].embed_url, 'https://netmirror.live/watch-tmdb/27205?type=movie');
+
+  const tvWatch = gsSandbox.movieResolveWatch('1396', 'tv', 2, 4);
+  assert.equal(tvWatch.ok, true);
+  assert.equal(tvWatch.source_page_url, 'https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=4');
+  assert.equal(tvWatch.servers[0].embed_url, 'https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=4');
+
+  // TMDB key config saves secretly without leaking the key in getMovieProviderConfig
+  const savedCfg = gsSandbox.saveMovieProviderConfig('secret-tmdb-key-12345');
+  assert.equal(savedCfg.ok, true);
+  assert.equal(savedCfg.configured, true);
+  const readCfg = gsSandbox.getMovieProviderConfig();
+  assert.equal(readCfg.configured, true);
+  assert.equal('tmdbApiKey' in readCfg, false);
+  const tmdbSearch = gsSandbox.movieSearchCatalog('Interstellar', 10);
+  assert.equal(tmdbSearch.ok, true);
+  assert.equal(tmdbSearch.provider, 'tmdb');
+  assert.equal(tmdbSearch.results[0].title, 'Interstellar');
+  assert.equal(tmdbSearch.results[0].poster_url, 'https://image.tmdb.org/t/p/w500/interstellar.jpg');
+
+  // Movies Watchlist CRUD + Sheet auto-creation + Isolation from Anime Watchlist
+  assert.equal(sheets.has('Movies Watchlist'), false);
+  const addedTv = gsSandbox.addMovie({
+    name: 'Breaking Bad',
+    media_type: 'tv',
+    status: 'Ongoing',
+    current_season: 2,
+    episode_watching_now: 4,
+    episodes_in_season: 13,
+    genre: 'Drama, Crime',
+    rating: 9.5,
+    tmdb_id: '1396',
+  });
+  assert.equal(addedTv.ok, true);
+  assert.equal(sheets.has('Movies Watchlist'), true);
+  assert.equal(addedTv.record.row_number, 2);
+  assert.equal(addedTv.record.media_type, 'tv');
+  assert.equal(addedTv.record.tmdb_id, '1396');
+  assert.equal(addedTv.record.catalogue_source_url, 'https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=4');
+  assert.ok(sheets.get('Movies Watchlist')._formulas[1][5].includes('MIN(1, D2/E2)'));
+
+  const addedMovie = gsSandbox.addMovie({
+    name: 'Inception',
+    media_type: 'movie',
+    status: 'Completed',
+    tmdb_id: '27205',
+  });
+  assert.equal(addedMovie.ok, true);
+  assert.equal(addedMovie.record.row_number, 3);
+  assert.equal(addedMovie.record.episodes_in_season, 1);
+  assert.equal(addedMovie.record.episode_watching_now, 1);
+
+  const dupErr = gsSandbox.addMovie({ name: 'Inception', media_type: 'movie', tmdb_id: '27205' });
+  assert.equal(dupErr.ok, false);
+  assert.match(dupErr.error, /already exists/i);
+
+  const updTv = gsSandbox.updateMovie({
+    rowNumber: 2,
+    expectedName: 'Breaking Bad',
+    episode_delta: 1,
+  });
+  assert.equal(updTv.ok, true);
+  assert.equal(updTv.record.episode_watching_now, 5);
+  assert.equal(updTv.record.catalogue_source_url, 'https://netmirror.live/watch-tmdb/1396?type=tv&se=2&ep=5');
+
+  gsSandbox.saveMovieUserWatchState({
+    lastWatched: {
+      name: 'Breaking Bad',
+      rowNumber: 2,
+      mediaType: 'tv',
+      tmdbId: '1396',
+      season: 2,
+      episode: 5,
+      totalEpisodes: 13,
+    },
+  });
+  assert.ok(userProps.has('OMNIVERSE_MOVIE_WATCH_STATE_V1'));
+  assert.equal(userProps.has('OMNIVERSE_USER_WATCH_STATE_V1'), false, 'Movie watch state must stay separate from Anime watch state');
+
+  const mBoot1 = gsSandbox.getMoviesBootstrapData();
+  assert.equal(mBoot1.ok, true);
+  assert.equal(mBoot1.cached, false);
+  assert.equal(mBoot1.records.length, 2);
+  assert.equal(mBoot1.userWatchState.lastWatched.tmdbId, '1396');
+  const mBoot2 = gsSandbox.getMoviesBootstrapData();
+  assert.equal(mBoot2.cached, true);
+
+  const delMov = gsSandbox.deleteMovie({ rowNumber: 3, expectedName: 'Inception' });
+  assert.equal(delMov.ok, true);
+  assert.equal(animeWrites, 0, 'Movies Watchlist CRUD must never write to Anime Watchlist');
+
+  // 3. Frontend Movies module: Mode Switch Isolation, Detail Season UI & Zero-Flicker Hero Swipe
+  const coreCode = html.match(/<script id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i)[1];
+  const lsStore = new Map();
+  const trackStyle = { transform: '' };
+  const trackClasses = new Set();
+  const dotList = [0, 1].map((idx) => ({
+    getAttribute: (k) => (k === 'data-hero-dot' ? String(idx) : null),
+    setAttribute: () => {},
+    classList: { toggle: () => {} },
+    onclick: null,
+  }));
+  const cardListeners = {};
+  const cardEl = {
+    addEventListener: (t, fn) => {
+      cardListeners[t] = cardListeners[t] || [];
+      cardListeners[t].push(fn);
+    },
+    querySelector: (sel) => (sel === '[data-hero-track]' ? { style: trackStyle, classList: { remove: (c) => trackClasses.delete(c), add: (c) => trackClasses.add(c) } } : null),
+  };
+  const sentinelEl = { id: 'up-next-movies' };
+  const mainEl = { innerHTML: '' };
+  const uiDoc = {
+    documentElement: { style: { setProperty: () => {} }, setAttribute: () => {}, removeAttribute: () => {} },
+    getElementById: (id) => (id === 'main-content' ? mainEl : id === 'up-next-movies' ? sentinelEl : null),
+    querySelector: (sel) => (sel === '.spotlight-card' ? cardEl : sel === '[data-hero-track]' ? cardEl.querySelector(sel) : null),
+    querySelectorAll: (sel) => (sel === '[data-hero-dot]' ? dotList : []),
+  };
+  const uiSandbox = {
+    window: {
+      location: { href: 'https://script.google.com/macros/s/test/exec' },
+      localStorage: {
+        getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+        setItem: (k, v) => lsStore.set(k, String(v)),
+        removeItem: (k) => lsStore.delete(k),
+      },
+    },
+    document: uiDoc,
+    navigator: {},
+    setTimeout,
+    clearTimeout,
+    setInterval: () => 42,
+    clearInterval: () => {},
+    console,
+    Date,
+    Math,
+    JSON,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+  };
+  uiSandbox.window.window = uiSandbox.window;
+  uiSandbox.globalThis = uiSandbox.window;
+  vm.runInNewContext(coreCode, uiSandbox, { filename: 'core-modules.js' });
+  const { Movies, HomeFeedCore, Utils } = uiSandbox.window.OmniverseModules;
+
+  const animeBoot = { ok: true, domain: 'anime', records: [{ row_number: 9, name: 'Dr. Stone', status: 'Ongoing', episode_watching_now: 5, episodes_in_season: 24, progress_percent: 20.8 }] };
+  const moviesBoot = {
+    ok: true,
+    domain: 'movies',
+    records: [
+      { row_number: 2, domain: 'movies', media_type: 'movie', name: 'Inception', status: 'Ongoing', episode_watching_now: 0, episodes_in_season: 1, progress_percent: 0, tmdb_id: '27205' },
+      { row_number: 3, domain: 'movies', media_type: 'tv', current_season: 2, name: 'Breaking Bad', status: 'Ongoing', episode_watching_now: 5, episodes_in_season: 13, progress_percent: 38.5, tmdb_id: '1396' },
+    ],
+  };
+  uiSandbox.window.OmniverseModules.ClientCache.writeBootstrap(moviesBoot, 'omniverse_movies_bootstrap_cache_v1');
+
+  const feState = {
+    domain: 'anime',
+    activeMode: 'anime',
+    tab: 'dashboard',
+    heroIdx: 0,
+    bootstrap: animeBoot,
+    userWatchState: { lastWatched: null, playerPrefs: { audio: 'sub', captionsEnabled: true } },
+    domainData: {
+      anime: { bootstrap: animeBoot, userWatchState: { lastWatched: null, playerPrefs: { audio: 'sub', captionsEnabled: true } }, loaded: true },
+      movies: { bootstrap: null, userWatchState: { lastWatched: { name: 'Breaking Bad', rowNumber: 3, mediaType: 'tv', tmdbId: '1396', season: 2, episode: 5, totalEpisodes: 13, updatedAt: Date.now() }, playerPrefs: { audio: 'sub', captionsEnabled: true } }, loaded: true },
+    },
+    catalogResults: [],
+    discoverResults: [],
+    search: { open: false, results: [], error: null },
+  };
+
+  let bootRpcCalled = 0;
+  Movies.switchDomain(feState, 'movies', {
+    normalizeBootstrapPayload: Utils.normalizeBootstrapPayload,
+    loadBootstrap: () => { bootRpcCalled++; },
+  });
+  assert.equal(feState.domain, 'movies');
+  assert.equal(feState.activeMode, 'movies');
+  assert.equal(lsStore.get('omniverse_active_mode_v1'), 'movies');
+  assert.equal(feState.bootstrap.records.length, 2);
+  assert.equal(feState.bootstrap.records[1].name, 'Breaking Bad');
+  assert.equal(bootRpcCalled, 0, 'Domain bucket marked loaded uses cached Movies Watchlist data cleanly');
+
+  // Switch back to Anime preserves isolated Anime library untouched
+  Movies.switchDomain(feState, 'anime', {
+    normalizeBootstrapPayload: Utils.normalizeBootstrapPayload,
+    loadBootstrap: () => {},
+  });
+  assert.equal(feState.bootstrap.records[0].name, 'Dr. Stone');
+  assert.equal(feState.bootstrap.records.length, 1);
+
+  // Switch back to Movies and verify Hero Spotlight + GPU swipe preserve DOM without full-page render
+  Movies.switchDomain(feState, 'movies', { normalizeBootstrapPayload: Utils.normalizeBootstrapPayload, loadBootstrap: () => {} });
+  let moviesRenderCount = 0;
+  const doRender = () => {
+    moviesRenderCount++;
+    mainEl.innerHTML = HomeFeedCore.render(feState.bootstrap, { domain: 'movies', heroIdx: feState.heroIdx, userWatchState: feState.userWatchState });
+  };
+  doRender();
+  assert.ok(mainEl.innerHTML.includes('TV • S2'));
+  assert.ok(mainEl.innerHTML.includes('Breaking Bad'));
+  assert.ok(mainEl.innerHTML.includes('▶ Resume S2 Ep 5'));
+  HomeFeedCore.bindHomeInteractive(uiDoc, { state: feState, render: doRender });
+  const beforeEl = uiDoc.getElementById('up-next-movies');
+  (cardListeners.touchstart || []).forEach((fn) => fn({ touches: [{ clientX: 250, clientY: 120 }], target: cardEl }));
+  (cardListeners.touchmove || []).forEach((fn) => fn({ touches: [{ clientX: 185, clientY: 123 }], preventDefault: () => {}, stopPropagation: () => {} }));
+  (cardListeners.touchend || []).forEach((fn) => fn({ changedTouches: [{ clientX: 185, clientY: 123 }], stopPropagation: () => {} }));
+  assert.equal(feState.heroIdx, 1);
+  assert.equal(moviesRenderCount, 1, 'Movies hero swipe must NOT trigger full-page re-render');
+  assert.equal(trackStyle.transform, 'translate3d(-100%, 0, 0)');
+  assert.equal(uiDoc.getElementById('up-next-movies'), beforeEl);
+
+  // Detail season picker renders cleanly for TV shows
+  const detExtras = Movies.renderDetailMovieMetaHtml(
+    { mediaType: 'tv', selectedSeason: 2, episodesData: { seasons: [{ season_number: 1, name: 'Season 1', episode_count: 7 }, { season_number: 2, name: 'Season 2', episode_count: 13 }] } },
+    feState.bootstrap.records[1],
+    5,
+    13,
+    38
+  );
+  assert.ok(detExtras.seasonPickerHtml.includes('id="detail-season-select"'));
+  assert.ok(detExtras.seasonPickerHtml.includes('Season 2 (13 eps)'));
+  assert.equal(detExtras.progressLabel, 'S2 • Ep 5 / 13');
+});
+
 
 
 

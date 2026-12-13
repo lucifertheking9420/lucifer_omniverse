@@ -69,10 +69,17 @@ const APP_CONFIG = {
   },
   CACHE: {
     BOOTSTRAP_KEY: 'omniverse:sheet:bootstrap:v1',
+    MOVIES_BOOTSTRAP_KEY: 'omniverse:movies:bootstrap:v1',
     BOOTSTRAP_TTL_SECONDS: 120,
     MAX_BYTES: 95000,
     WATCH_TTL_SECONDS: 300
   },
+  MOVIES_SHEET_NAME: 'Movies Watchlist',
+  MOVIES_HEADER_ROW: 1,
+  MOVIES_MIN_RECORD_ROW: 2,
+  MOVIE_WATCH_STATE_PROP_KEY: 'OMNIVERSE_MOVIE_WATCH_STATE_V1',
+  TMDB_API_KEY_PROP: 'TMDB_API_KEY',
+  NETMIRROR_BASE_URL: 'https://netmirror.live',
   WATCH_PROXY_PROPS: {
     URL_KEY: 'WATCH_PROXY_URL',
     TOKEN_KEY: 'WATCH_PROXY_TOKEN'
@@ -1910,6 +1917,44 @@ function dispatchAction_(action, payload) {
       return getUserWatchState();
     case 'saveUserWatchState':
       return saveUserWatchState(payload && payload.state ? payload.state : payload);
+    case 'moviesBootstrap':
+    case 'getMoviesBootstrapData':
+      return getMoviesBootstrapData(payload || {});
+    case 'addMovie':
+      return withScriptLock_(function () {
+        return addMovie_(payload || {});
+      });
+    case 'updateMovie':
+      return withScriptLock_(function () {
+        return updateMovie_(payload || {});
+      });
+    case 'deleteMovie':
+      return withScriptLock_(function () {
+        return deleteMovie_(payload || {});
+      });
+    case 'getMovieUserWatchState':
+      return getMovieUserWatchState();
+    case 'saveMovieUserWatchState':
+      return saveMovieUserWatchState(payload && payload.state ? payload.state : payload);
+    case 'getMovieProviderConfig':
+      return getMovieProviderConfig();
+    case 'saveMovieProviderConfig':
+      return saveMovieProviderConfig(payload && payload.tmdbApiKey !== undefined ? payload.tmdbApiKey : payload);
+    case 'movieSearchCatalog':
+      return movieSearchCatalog(payload.q || payload.query || '', payload.limit);
+    case 'movieGetDetails':
+      return movieGetDetails(
+        payload.tmdbId || payload.tmdb_id,
+        payload.mediaType || payload.media_type,
+        payload.season
+      );
+    case 'movieResolveWatch':
+      return movieResolveWatch(
+        payload.tmdbId || payload.tmdb_id,
+        payload.mediaType || payload.media_type,
+        payload.season,
+        payload.episode
+      );
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
@@ -2964,6 +3009,7 @@ function saveWatchProxyConfig(proxyUrl, proxyToken) {
 }
 
 var USER_WATCH_STATE_KEY = APP_CONFIG.USER_WATCH_STATE_PROP_KEY || 'OMNIVERSE_USER_WATCH_STATE_V1';
+var MOVIE_WATCH_STATE_KEY = APP_CONFIG.MOVIE_WATCH_STATE_PROP_KEY || 'OMNIVERSE_MOVIE_WATCH_STATE_V1';
 
 function sanitizeWatchStateUrl_(value) {
   var raw = String(value || '').trim();
@@ -2971,21 +3017,25 @@ function sanitizeWatchStateUrl_(value) {
   return /^https:\/\/[^\s]+$/i.test(raw) ? raw : '';
 }
 
-function normalizeLastWatchedEntry_(raw) {
+function normalizeLastWatchedEntry_(raw, options) {
   if (!raw || typeof raw !== 'object') return null;
+  var isMovie = Boolean(options && options.isMovie);
   var name = String(raw.name || raw.title || '').trim().slice(0, 200);
   var slug = String(raw.slug || '').trim().slice(0, 200);
-  if (!name && !slug) return null;
+  var tmdbIdRaw = String(raw.tmdbId !== undefined ? raw.tmdbId : (raw.tmdb_id || '')).replace(/[^0-9]/g, '').slice(0, 24);
+  if (!name && !slug && !tmdbIdRaw) return null;
+  var minRow = isMovie ? (APP_CONFIG.MOVIES_MIN_RECORD_ROW || 2) : APP_CONFIG.MIN_RECORD_ROW;
+  var maxRow = isMovie ? 10000 : APP_CONFIG.MAX_RECORD_ROW;
   var rowNum = Number(raw.rowNumber !== undefined ? raw.rowNumber : raw.row_number);
   var rowNumber =
-    Number.isFinite(rowNum) && rowNum >= APP_CONFIG.MIN_RECORD_ROW && rowNum <= APP_CONFIG.MAX_RECORD_ROW
+    Number.isFinite(rowNum) && rowNum >= minRow && rowNum <= maxRow
       ? Math.floor(rowNum)
       : null;
   var ep = Math.max(1, Math.floor(Number(raw.episode) || 1));
   var totalEp = Math.max(0, Math.floor(Number(raw.totalEpisodes !== undefined ? raw.totalEpisodes : raw.total_episodes) || 0));
   var ts = Number(raw.updatedAt);
-  return {
-    name: name || slug,
+  var entry = {
+    name: name || slug || ('TMDB #' + tmdbIdRaw),
     rowNumber: rowNumber,
     slug: slug,
     sourceUrl: sanitizeWatchStateUrl_(raw.sourceUrl !== undefined ? raw.sourceUrl : raw.source_url),
@@ -2994,6 +3044,19 @@ function normalizeLastWatchedEntry_(raw) {
     posterUrl: sanitizeWatchStateUrl_(raw.posterUrl !== undefined ? raw.posterUrl : raw.poster_url),
     updatedAt: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : Date.now(),
   };
+  var mediaTypeRaw = String(raw.mediaType !== undefined ? raw.mediaType : (raw.media_type || '')).toLowerCase();
+  if (isMovie || mediaTypeRaw === 'movie' || mediaTypeRaw === 'tv') {
+    entry.mediaType = mediaTypeRaw === 'tv' ? 'tv' : 'movie';
+  }
+  if (isMovie || tmdbIdRaw) {
+    entry.tmdbId = tmdbIdRaw;
+  }
+  var seasonRaw = raw.season !== undefined ? raw.season : raw.current_season;
+  if (isMovie || (seasonRaw !== undefined && seasonRaw !== null && seasonRaw !== '')) {
+    var seNum = Math.max(0, Math.floor(Number(seasonRaw) || 0));
+    entry.season = entry.mediaType === 'tv' ? Math.max(1, seNum || 1) : seNum;
+  }
+  return entry;
 }
 
 function normalizePlayerPrefEntry_(raw, fallback) {
@@ -3013,9 +3076,9 @@ function normalizePlayerPrefEntry_(raw, fallback) {
   };
 }
 
-function normalizeUserWatchState_(raw) {
+function normalizeUserWatchState_(raw, options) {
   var obj = raw && typeof raw === 'object' ? raw : {};
-  var lastWatched = normalizeLastWatchedEntry_(obj.lastWatched);
+  var lastWatched = normalizeLastWatchedEntry_(obj.lastWatched, options);
   var rawPrefs = obj.playerPrefs && typeof obj.playerPrefs === 'object' ? obj.playerPrefs : {};
   var basePrefs = normalizePlayerPrefEntry_(rawPrefs, {
     audio: 'sub',
@@ -3053,45 +3116,43 @@ function normalizeUserWatchState_(raw) {
   };
 }
 
-/**
- * Reads per-user last-watched anime & player preferences from PropertiesService.getUserProperties().
- */
-function getUserWatchState() {
-  var empty = normalizeUserWatchState_(null);
+function readUserWatchState_(propKey, options) {
+  var empty = normalizeUserWatchState_(null, options);
   try {
     if (typeof PropertiesService === 'undefined' || typeof PropertiesService.getUserProperties !== 'function') {
       return Object.assign({ ok: true, success: true }, empty);
     }
-    var raw = PropertiesService.getUserProperties().getProperty(USER_WATCH_STATE_KEY);
+    var raw = PropertiesService.getUserProperties().getProperty(propKey);
     if (!raw) {
       return Object.assign({ ok: true, success: true }, empty);
     }
     var parsed = JSON.parse(raw);
-    return Object.assign({ ok: true, success: true }, normalizeUserWatchState_(parsed));
+    return Object.assign({ ok: true, success: true }, normalizeUserWatchState_(parsed, options));
   } catch (err) {
     return Object.assign({ ok: false, success: false, error: err && err.message ? err.message : String(err) }, empty);
   }
 }
 
-/**
- * Merges and persists per-user last-watched anime & player preferences into PropertiesService.getUserProperties().
- */
-function saveUserWatchState(state) {
+function writeUserWatchState_(propKey, state, options) {
   try {
     var incoming = state && typeof state === 'object' ? state : {};
-    var current = getUserWatchState();
+    var current = readUserWatchState_(propKey, options);
     var nextLastWatched = current.lastWatched;
     if (incoming.lastWatched === null) {
       nextLastWatched = null;
     } else if (incoming.lastWatched && typeof incoming.lastWatched === 'object') {
-      var cand = normalizeLastWatchedEntry_(incoming.lastWatched);
+      var cand = normalizeLastWatchedEntry_(incoming.lastWatched, options);
       if (cand) {
         if (current.lastWatched && (
+          (cand.tmdbId && current.lastWatched.tmdbId && cand.tmdbId === current.lastWatched.tmdbId) ||
           (cand.slug && current.lastWatched.slug && cand.slug === current.lastWatched.slug) ||
           (cand.name && current.lastWatched.name && cand.name.toLowerCase() === current.lastWatched.name.toLowerCase())
         )) {
           if (!cand.rowNumber && current.lastWatched.rowNumber) cand.rowNumber = current.lastWatched.rowNumber;
           if (!cand.slug && current.lastWatched.slug) cand.slug = current.lastWatched.slug;
+          if (!cand.tmdbId && current.lastWatched.tmdbId) cand.tmdbId = current.lastWatched.tmdbId;
+          if (!cand.mediaType && current.lastWatched.mediaType) cand.mediaType = current.lastWatched.mediaType;
+          if (!cand.season && current.lastWatched.season) cand.season = current.lastWatched.season;
           if (!cand.sourceUrl && current.lastWatched.sourceUrl) cand.sourceUrl = current.lastWatched.sourceUrl;
           if (!cand.totalEpisodes && current.lastWatched.totalEpisodes) cand.totalEpisodes = current.lastWatched.totalEpisodes;
           if (!cand.posterUrl && current.lastWatched.posterUrl) cand.posterUrl = current.lastWatched.posterUrl;
@@ -3100,7 +3161,7 @@ function saveUserWatchState(state) {
       }
     }
 
-    var curPrefs = current.playerPrefs || normalizeUserWatchState_(null).playerPrefs;
+    var curPrefs = current.playerPrefs || normalizeUserWatchState_(null, options).playerPrefs;
     var incPrefs = incoming.playerPrefs && typeof incoming.playerPrefs === 'object' ? incoming.playerPrefs : {};
     var mergedPerAnime = Object.assign({}, curPrefs.perAnime || {});
     if (incPrefs.perAnime && typeof incPrefs.perAnime === 'object') {
@@ -3123,10 +3184,10 @@ function saveUserWatchState(state) {
         perAnime: mergedPerAnime,
       },
       updatedAt: Date.now(),
-    });
+    }, options);
 
     if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getUserProperties === 'function') {
-      PropertiesService.getUserProperties().setProperty(USER_WATCH_STATE_KEY, JSON.stringify(normalized));
+      PropertiesService.getUserProperties().setProperty(propKey, JSON.stringify(normalized));
     }
     return Object.assign({ ok: true, success: true }, normalized);
   } catch (err) {
@@ -3136,6 +3197,28 @@ function saveUserWatchState(state) {
       error: 'Failed to save user watch state: ' + (err && err.message ? err.message : String(err)),
     };
   }
+}
+
+/**
+ * Reads per-user last-watched anime & player preferences from PropertiesService.getUserProperties().
+ */
+function getUserWatchState() {
+  return readUserWatchState_(USER_WATCH_STATE_KEY, { isMovie: false });
+}
+
+/**
+ * Merges and persists per-user last-watched anime & player preferences into PropertiesService.getUserProperties().
+ */
+function saveUserWatchState(state) {
+  return writeUserWatchState_(USER_WATCH_STATE_KEY, state, { isMovie: false });
+}
+
+function getMovieUserWatchState() {
+  return readUserWatchState_(MOVIE_WATCH_STATE_KEY, { isMovie: true });
+}
+
+function saveMovieUserWatchState(state) {
+  return writeUserWatchState_(MOVIE_WATCH_STATE_KEY, state, { isMovie: true });
 }
 
 /**
@@ -5653,6 +5736,1287 @@ function watchResolveEpisode(slug, episode, audio, title, opts) {
     return {
       success: false,
       ok: false,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+// ============================================================================
+// 10. MOVIES & TV WATCHLIST BACKEND + TMDB / NETMIRROR PROVIDERS
+// ============================================================================
+
+var TMDB_GENRE_MAP_ = {
+  12: 'Adventure',
+  14: 'Fantasy',
+  16: 'Animation',
+  18: 'Drama',
+  27: 'Horror',
+  28: 'Action',
+  35: 'Comedy',
+  36: 'History',
+  37: 'Western',
+  53: 'Thriller',
+  80: 'Crime',
+  99: 'Documentary',
+  878: 'Sci-Fi',
+  9648: 'Mystery',
+  10402: 'Music',
+  10749: 'Romance',
+  10751: 'Family',
+  10752: 'War',
+  10759: 'Action & Adventure',
+  10762: 'Kids',
+  10763: 'News',
+  10764: 'Reality',
+  10765: 'Sci-Fi & Fantasy',
+  10766: 'Soap',
+  10767: 'Talk',
+  10768: 'War & Politics',
+  10770: 'TV Movie',
+};
+
+var MOVIES_SHEET_HEADERS_ = [
+  'Title',
+  'Media Type',
+  'Status',
+  'Current Episode',
+  'Total Episodes',
+  'Progress %',
+  'Sparkline',
+  'Genre',
+  'Platform',
+  'Rating',
+  'Notes',
+  'Current Season',
+  'Poster URL',
+  'Synopsis',
+  'Release Year',
+  'Source URL',
+  'TMDB ID',
+];
+
+function invalidateMoviesBootstrapCache_() {
+  try {
+    if (typeof CacheService !== 'undefined') {
+      CacheService.getScriptCache().remove(APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY);
+    }
+  } catch (_err) {}
+}
+
+function getMoviesSheetCtx_(createIfMissing) {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+  }
+  var sheet = ensureMoviesSheet_(ss, createIfMissing !== false);
+  if (!sheet) {
+    throw makeError_(
+      "Worksheet '" + APP_CONFIG.MOVIES_SHEET_NAME + "' not found.",
+      'configuration_error',
+      503
+    );
+  }
+  return { ss: ss, sheet: sheet };
+}
+
+function ensureMoviesSheet_(ss, createIfMissing) {
+  if (!ss) return null;
+  var name = APP_CONFIG.MOVIES_SHEET_NAME || 'Movies Watchlist';
+  var sheet = ss.getSheetByName(name);
+  if (!sheet && createIfMissing !== false) {
+    sheet = ss.insertSheet(name);
+    sheet.getRange(1, 1, 1, MOVIES_SHEET_HEADERS_.length).setValues([MOVIES_SHEET_HEADERS_]);
+    if (typeof sheet.setFrozenRows === 'function') sheet.setFrozenRows(1);
+    try {
+      var hdr = sheet.getRange(1, 1, 1, MOVIES_SHEET_HEADERS_.length);
+      if (typeof hdr.setFontWeight === 'function') hdr.setFontWeight('bold');
+    } catch (_hdrErr) {}
+  }
+  return sheet || null;
+}
+
+function ensureMovieFGFormulas_(sheet, rowNum) {
+  if (!sheet || rowNum < (APP_CONFIG.MOVIES_MIN_RECORD_ROW || 2)) return;
+  try {
+    var rRange = sheet.getRange(rowNum, 6, 1, 2);
+    var formulas = typeof rRange.getFormulas === 'function' ? rRange.getFormulas()[0] : ['', ''];
+    if (!String(formulas[0] || '').trim()) {
+      var fRange = sheet.getRange(rowNum, 6);
+      fRange.setFormula('=IF(E' + rowNum + '>0, MIN(1, D' + rowNum + '/E' + rowNum + '), 0)');
+      if (typeof fRange.setNumberFormat === 'function') fRange.setNumberFormat('0.0%');
+    }
+    if (!String(formulas[1] || '').trim()) {
+      sheet.getRange(rowNum, 7).setFormula(
+        '=IF(E' + rowNum + '>0, SPARKLINE(D' + rowNum + ', {"charttype","bar";"max",E' + rowNum + ';"color1","#22d3ee"}), "")'
+      );
+    }
+  } catch (_err) {}
+}
+
+function normalizeMovieMediaType_(raw) {
+  var v = String(raw || '').trim().toLowerCase();
+  return v === 'tv' || v === 'series' || v === 'show' || v === 'web series' ? 'tv' : 'movie';
+}
+
+function buildNetMirrorWatchUrl_(tmdbId, mediaType, season, episode) {
+  var id = String(tmdbId || '').replace(/[^0-9]/g, '');
+  if (!id) return '';
+  var type = normalizeMovieMediaType_(mediaType);
+  var base = (APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live') + '/watch-tmdb/' + id + '?type=' + type;
+  if (type === 'tv') {
+    var se = Math.max(1, Math.floor(Number(season) || 1));
+    var ep = Math.max(1, Math.floor(Number(episode) || 1));
+    return base + '&se=' + se + '&ep=' + ep;
+  }
+  return base;
+}
+
+function parseMovieSearchInput_(rawQuery) {
+  var q = String(rawQuery || '').trim();
+  if (!q) return null;
+  var mUrl = q.match(/netmirror\.[^/]+\/watch-tmdb\/(\d+)(?:\?[^#]*type=(movie|tv))?/i) ||
+    q.match(/\/watch-tmdb\/(\d+)(?:\?[^#]*type=(movie|tv))?/i);
+  if (mUrl && mUrl[1]) {
+    var seM = q.match(/[?&]se=(\d+)/i);
+    var epM = q.match(/[?&]ep=(\d+)/i);
+    return {
+      tmdbId: mUrl[1],
+      mediaType: mUrl[2] ? normalizeMovieMediaType_(mUrl[2]) : null,
+      season: seM ? Math.max(1, parseInt(seM[1], 10)) : 1,
+      episode: epM ? Math.max(1, parseInt(epM[1], 10)) : 1,
+    };
+  }
+  var mPlay = q.match(/\/play\/tm-(movie|tv)-(\d+)/i);
+  if (mPlay && mPlay[2]) {
+    return { tmdbId: mPlay[2], mediaType: normalizeMovieMediaType_(mPlay[1]), season: 1, episode: 1 };
+  }
+  var mTmdb = q.match(/^tmdb:(?:(movie|tv):)?(\d{2,10})$/i);
+  if (mTmdb && mTmdb[2]) {
+    return {
+      tmdbId: mTmdb[2],
+      mediaType: mTmdb[1] ? normalizeMovieMediaType_(mTmdb[1]) : null,
+      season: 1,
+      episode: 1,
+    };
+  }
+  if (/^\d{2,10}$/.test(q)) {
+    return { tmdbId: q, mediaType: null, season: 1, episode: 1 };
+  }
+  return null;
+}
+
+function extractTmdbIdFromRecordPayload_(payload, sourceUrl) {
+  var direct = String((payload && (payload.tmdb_id !== undefined ? payload.tmdb_id : payload.tmdbId)) || '').replace(/[^0-9]/g, '');
+  if (direct) return direct;
+  var parsed = parseMovieSearchInput_(sourceUrl || '');
+  return parsed && parsed.tmdbId ? parsed.tmdbId : '';
+}
+
+function movieRowToRecord_(rowNum, row) {
+  if (!Array.isArray(row)) return null;
+  var name = cleanSheetText_(row[0]);
+  if (!name) return null;
+
+  var mediaType = normalizeMovieMediaType_(cleanSheetText_(row[1]));
+  var status = normalizeStatus_(cleanSheetText_(row[2]));
+  var epNow = parseNonNegInt_(row[3], 0);
+  var epTotal = parseNonNegInt_(row[4], mediaType === 'movie' && status !== 'Plan to Watch' ? 1 : 0);
+  var pct = parseProgress_(cleanSheetText_(row[5]), epNow, epTotal);
+  var ratingRaw = cleanSheetText_(row[9]).replace(/,/g, '');
+  var rating = ratingRaw ? parseFloat(ratingRaw) : null;
+  if (rating !== null && !isFinite(rating)) rating = null;
+  if (rating !== null) rating = Math.max(0, Math.min(10, Math.round(rating * 100) / 100));
+
+  var seasonRaw = parseNonNegInt_(row[11], mediaType === 'tv' ? 1 : 0);
+  var currentSeason = mediaType === 'tv' ? Math.max(1, seasonRaw || 1) : 0;
+  var catPoster = sanitizeHttps_(cleanSheetText_(row[12])) || null;
+  var catYearRaw = cleanSheetText_(row[14]);
+  var catYear = catYearRaw ? parseInt(catYearRaw, 10) : null;
+  if (catYear !== null && (isNaN(catYear) || catYear < 1900 || catYear > 2100)) catYear = null;
+  var tmdbId = cleanSheetText_(row[16]).replace(/[^0-9]/g, '');
+  var catSource = sanitizeHttps_(cleanSheetText_(row[15])) || (tmdbId ? buildNetMirrorWatchUrl_(tmdbId, mediaType, currentSeason, epNow || 1) : null);
+
+  return {
+    row_number: rowNum,
+    domain: 'movies',
+    slot_tier: 'primary',
+    name: name,
+    media_type: mediaType,
+    status: status,
+    episode_watching_now: epNow,
+    episodes_in_season: epTotal,
+    progress_percent: pct,
+    genre: cleanSheetText_(row[7]),
+    platform: cleanSheetText_(row[8]) || 'NetMirror',
+    rating: rating,
+    notes: cleanSheetText_(row[10]),
+    current_season: currentSeason,
+    franchise: mediaType === 'tv' ? 'Season ' + currentSeason : 'Movie',
+    catalogue_poster_url: catPoster,
+    catalogue_synopsis: cleanSheetText_(row[13]),
+    catalogue_release_year: catYear,
+    catalogue_source_url: catSource,
+    resolved_poster_url: catPoster,
+    poster_source: catPoster ? 'tmdb_catalogue' : 'none',
+    tmdb_id: tmdbId,
+  };
+}
+
+function buildMoviesSummary_(records) {
+  var totalEntries = records.length;
+  var completed = 0;
+  var active = 0;
+  var unitsWatched = 0;
+  var hoursWatched = 0;
+  var ratingSum = 0;
+  var ratingCount = 0;
+  records.forEach(function (r) {
+    if (r.status === 'Completed') completed++;
+    if (r.status === 'Ongoing') active++;
+    var ep = Number(r.episode_watching_now) || 0;
+    unitsWatched += ep;
+    hoursWatched += ep * (r.media_type === 'tv' ? 0.75 : 2.0);
+    if (typeof r.rating === 'number' && isFinite(r.rating)) {
+      ratingSum += r.rating;
+      ratingCount++;
+    }
+  });
+  return {
+    total_seasons: totalEntries,
+    completed_anime: completed,
+    episodes_watched: unitsWatched,
+    hours_watched: Math.round(hoursWatched * 100) / 100,
+    active_series: active,
+    average_rating: ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 100) / 100 : 0,
+    raw: {},
+  };
+}
+
+function parseMovieRowNumber_(val) {
+  var minRow = APP_CONFIG.MOVIES_MIN_RECORD_ROW || 2;
+  var num = parseInt(val, 10);
+  if (isNaN(num) || num < minRow || num > 10000) {
+    throw makeError_(
+      'Movie row_number must be between ' + minRow + ' and 10000.',
+      'validation_rule_error',
+      422
+    );
+  }
+  return num;
+}
+
+function getMoviesBootstrapData(options) {
+  try {
+    var bypassCache = Boolean(options && options.bypassCache);
+    if (!bypassCache && typeof CacheService !== 'undefined') {
+      try {
+        var rawCached = CacheService.getScriptCache().get(APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY);
+        if (rawCached) {
+          var cachedBoot = JSON.parse(rawCached);
+          if (cachedBoot && Array.isArray(cachedBoot.records)) {
+            return Object.assign({}, cachedBoot, {
+              cached: true,
+              userWatchState: getMovieUserWatchState(),
+              providerConfig: getMovieProviderConfig(),
+            });
+          }
+        }
+      } catch (_cacheErr) {}
+    }
+
+    var ctx = getMoviesSheetCtx_(true);
+    var sheet = ctx.sheet;
+    var minRow = APP_CONFIG.MOVIES_MIN_RECORD_ROW || 2;
+    var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+    var records = [];
+    if (lastRow >= minRow) {
+      var numRows = lastRow - minRow + 1;
+      var values = sheet.getRange(minRow, 1, numRows, 17).getDisplayValues();
+      for (var i = 0; i < values.length; i++) {
+        var rec = movieRowToRecord_(minRow + i, values[i]);
+        if (rec) records.push(rec);
+      }
+    }
+
+    var usedSlots = records.length;
+    var totalSlots = Math.max(usedSlots + 50, 200);
+    var result = {
+      ok: true,
+      success: true,
+      domain: 'movies',
+      sheet_name: APP_CONFIG.MOVIES_SHEET_NAME,
+      kpis: buildMoviesSummary_(records),
+      records: records,
+      capacity: {
+        total_slots: totalSlots,
+        used_slots: usedSlots,
+        remaining_slots: totalSlots - usedSlots,
+        primary_used: usedSlots,
+        primary_remaining: totalSlots - usedSlots,
+        reserved_used: 0,
+        reserved_remaining: 0,
+      },
+      custom_lists: {},
+      metadata_ids: {},
+      userWatchState: getMovieUserWatchState(),
+      providerConfig: getMovieProviderConfig(),
+      fetched_at: new Date().toISOString(),
+      cached: false,
+    };
+
+    try {
+      if (typeof CacheService !== 'undefined') {
+        var serialized = JSON.stringify(result);
+        if (serialized.length <= APP_CONFIG.CACHE.MAX_BYTES) {
+          CacheService.getScriptCache().put(
+            APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY,
+            serialized,
+            APP_CONFIG.CACHE.BOOTSTRAP_TTL_SECONDS
+          );
+        }
+      }
+    } catch (_putErr) {}
+
+    return result;
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      domain: 'movies',
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+function addMovie_(payload) {
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var ctx = getMoviesSheetCtx_(true);
+  var sheet = ctx.sheet;
+
+  var name = String(p.name || p.title || '').trim();
+  if (!name) {
+    throw makeError_('Movie or TV show title cannot be blank.', 'validation_rule_error', 422);
+  }
+  var mediaType = normalizeMovieMediaType_(p.media_type || p.mediaType);
+  var status = normalizeStatus_(p.status || 'Plan to Watch');
+  var rawEpTotal = p.episodes_in_season !== undefined ? p.episodes_in_season : p.totalEpisodes;
+  var epTotal = parseNonNegInt_(rawEpTotal, mediaType === 'movie' ? (status === 'Plan to Watch' ? 0 : 1) : (status === 'Plan to Watch' ? 0 : 1));
+  if (mediaType === 'movie' && epTotal === 0 && status !== 'Plan to Watch') epTotal = 1;
+
+  var rawEpNow = p.episode_watching_now !== undefined ? p.episode_watching_now : p.currentEpisode;
+  var epNow = parseNonNegInt_(rawEpNow, status === 'Completed' && epTotal > 0 ? epTotal : 0);
+  validateBusinessRules_(status, epNow, epTotal);
+
+  var currentSeason = mediaType === 'tv'
+    ? Math.max(1, parseNonNegInt_(p.current_season !== undefined ? p.current_season : p.season, 1) || 1)
+    : 0;
+  var ratingVal = parseOptionalRating_(p.rating);
+  var yearVal = parseOptionalYear_(p.catalogue_release_year);
+  var rawSrcUrl = sanitizeHttps_(p.catalogue_source_url || p.sourceUrl);
+  var tmdbId = extractTmdbIdFromRecordPayload_(p, rawSrcUrl);
+  var srcUrl = rawSrcUrl || (tmdbId ? buildNetMirrorWatchUrl_(tmdbId, mediaType, currentSeason || 1, epNow || 1) : '');
+
+  var minRow = APP_CONFIG.MOVIES_MIN_RECORD_ROW || 2;
+  var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+  var scanCount = Math.max(0, lastRow - minRow + 1);
+  var targetRow = lastRow >= minRow ? lastRow + 1 : minRow;
+  if (scanCount > 0) {
+    var existingVals = sheet.getRange(minRow, 1, scanCount, 17).getDisplayValues();
+    var firstEmpty = null;
+    for (var i = 0; i < existingVals.length; i++) {
+      var rNum = minRow + i;
+      var exName = cleanSheetText_(existingVals[i][0]);
+      var exType = normalizeMovieMediaType_(cleanSheetText_(existingVals[i][1]));
+      var exTmdb = cleanSheetText_(existingVals[i][16]).replace(/[^0-9]/g, '');
+      if (!exName) {
+        if (firstEmpty === null) firstEmpty = rNum;
+        continue;
+      }
+      if ((tmdbId && exTmdb && tmdbId === exTmdb && exType === mediaType) ||
+          (exName.toLowerCase() === name.toLowerCase() && exType === mediaType)) {
+        throw makeError_(
+          "'" + name + "' already exists in Movies Watchlist at row " + rNum + '.',
+          'duplicate_entry',
+          409,
+          { existing_row: rNum }
+        );
+      }
+    }
+    if (firstEmpty !== null) targetRow = firstEmpty;
+  }
+
+  ensureMovieFGFormulas_(sheet, targetRow);
+  sheet.getRange(targetRow, 1, 1, 5).setValues([[name, mediaType, status, epNow, epTotal]]);
+  sheet.getRange(targetRow, 8, 1, 10).setValues([[
+    String(p.genre || '').trim(),
+    String(p.platform || 'NetMirror').trim() || 'NetMirror',
+    ratingVal,
+    String(p.notes || '').trim(),
+    currentSeason,
+    sanitizeHttps_(p.catalogue_poster_url),
+    String(p.catalogue_synopsis || '').trim(),
+    yearVal,
+    srcUrl,
+    tmdbId,
+  ]]);
+
+  SpreadsheetApp.flush();
+  invalidateMoviesBootstrapCache_();
+  var createdRow = sheet.getRange(targetRow, 1, 1, 17).getDisplayValues()[0];
+  return { ok: true, success: true, record: movieRowToRecord_(targetRow, createdRow) };
+}
+
+function updateMovie_(payload) {
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var rowNum = parseMovieRowNumber_(p.rowNumber || p.row_number || p.id);
+  var expectedName = String(p.expectedName || p.expected_name || '').trim();
+  if (!expectedName) {
+    throw makeError_('expectedName is required for optimistic row verification.', 'validation_rule_error', 422);
+  }
+
+  var ctx = getMoviesSheetCtx_(true);
+  var sheet = ctx.sheet;
+  var currentVals = sheet.getRange(rowNum, 1, 1, 17).getDisplayValues()[0];
+  var current = movieRowToRecord_(rowNum, currentVals);
+  if (!current) {
+    throw makeError_('Movies Watchlist row ' + rowNum + ' is empty.', 'row_not_found', 404);
+  }
+  if (current.name.trim() !== expectedName) {
+    throw makeError_(
+      'Row ' + rowNum + " holds '" + current.name + "', expected '" + expectedName + "'.",
+      'optimistic_lock_conflict',
+      409,
+      { row_number: rowNum, actual_name: current.name, expected_name: expectedName }
+    );
+  }
+
+  var nextName = hasField_(p, 'name') && p.name !== null ? String(p.name).trim() : current.name;
+  if (!nextName) {
+    throw makeError_('Title cannot be blank.', 'validation_rule_error', 422);
+  }
+  var nextType = hasField_(p, 'media_type') || hasField_(p, 'mediaType')
+    ? normalizeMovieMediaType_(p.media_type !== undefined ? p.media_type : p.mediaType)
+    : current.media_type;
+  var nextStatus = hasField_(p, 'status') && p.status !== null ? normalizeStatus_(p.status) : current.status;
+
+  var nextEpTotal = hasField_(p, 'episodes_in_season') && p.episodes_in_season !== null
+    ? parseNonNegIntStrict_(p.episodes_in_season, 'episodes_in_season')
+    : (hasField_(p, 'totalEpisodes') && p.totalEpisodes !== null
+      ? parseNonNegIntStrict_(p.totalEpisodes, 'totalEpisodes')
+      : current.episodes_in_season);
+  if (nextType === 'movie' && nextEpTotal === 0 && nextStatus !== 'Plan to Watch') nextEpTotal = 1;
+
+  var nextEpNow = current.episode_watching_now;
+  if (hasField_(p, 'episode_delta') && p.episode_delta !== null) {
+    var delta = parseInt(p.episode_delta, 10);
+    if (isNaN(delta)) throw makeError_('episode_delta must be a valid integer.', 'validation_rule_error', 422);
+    nextEpNow = current.episode_watching_now + delta;
+  } else if (hasField_(p, 'episode_watching_now') && p.episode_watching_now !== null) {
+    nextEpNow = parseNonNegIntStrict_(p.episode_watching_now, 'episode_watching_now');
+  } else if (hasField_(p, 'currentEpisode') && p.currentEpisode !== null) {
+    nextEpNow = parseNonNegIntStrict_(p.currentEpisode, 'currentEpisode');
+  }
+  validateBusinessRules_(nextStatus, nextEpNow, nextEpTotal);
+
+  var nextSeason = current.current_season;
+  if (hasField_(p, 'current_season') || hasField_(p, 'season')) {
+    var rawS = p.current_season !== undefined ? p.current_season : p.season;
+    nextSeason = nextType === 'tv' ? Math.max(1, parseNonNegInt_(rawS, 1) || 1) : 0;
+  } else if (nextType === 'tv' && nextSeason < 1) {
+    nextSeason = 1;
+  } else if (nextType === 'movie') {
+    nextSeason = 0;
+  }
+
+  var nextTmdbId = hasField_(p, 'tmdb_id') || hasField_(p, 'tmdbId')
+    ? String(p.tmdb_id !== undefined ? p.tmdb_id : (p.tmdbId || '')).replace(/[^0-9]/g, '')
+    : (current.tmdb_id || '');
+  var nextGenreVal = hasField_(p, 'genre') ? String(p.genre || '').trim() : current.genre;
+  var nextPlatformVal = hasField_(p, 'platform') ? (String(p.platform || '').trim() || 'NetMirror') : current.platform;
+  var nextRatingVal = hasField_(p, 'rating') ? parseOptionalRating_(p.rating) : (current.rating === null ? '' : current.rating);
+  var nextNotesVal = hasField_(p, 'notes') ? String(p.notes || '').trim() : current.notes;
+  var nextPosterVal = hasField_(p, 'catalogue_poster_url')
+    ? sanitizeHttps_(p.catalogue_poster_url)
+    : (current.catalogue_poster_url || '');
+  var nextSynVal = hasField_(p, 'catalogue_synopsis')
+    ? String(p.catalogue_synopsis || '').trim()
+    : current.catalogue_synopsis;
+  var nextYearVal = hasField_(p, 'catalogue_release_year')
+    ? parseOptionalYear_(p.catalogue_release_year)
+    : (current.catalogue_release_year === null ? '' : current.catalogue_release_year);
+  var nextSrcVal = hasField_(p, 'catalogue_source_url')
+    ? sanitizeHttps_(p.catalogue_source_url)
+    : (current.catalogue_source_url || '');
+  if (!nextSrcVal && nextTmdbId) {
+    nextSrcVal = buildNetMirrorWatchUrl_(nextTmdbId, nextType, nextSeason || 1, nextEpNow || 1);
+  } else if (nextTmdbId && /netmirror\.[^/]+\/watch-tmdb\//i.test(nextSrcVal) && !hasField_(p, 'catalogue_source_url')) {
+    nextSrcVal = buildNetMirrorWatchUrl_(nextTmdbId, nextType, nextSeason || 1, nextEpNow || 1);
+  }
+  if (!nextTmdbId && nextSrcVal) {
+    nextTmdbId = extractTmdbIdFromRecordPayload_(p, nextSrcVal);
+  }
+
+  var minRow = APP_CONFIG.MOVIES_MIN_RECORD_ROW || 2;
+  var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : rowNum;
+  if (lastRow >= minRow) {
+    var existingVals = sheet.getRange(minRow, 1, lastRow - minRow + 1, 17).getDisplayValues();
+    for (var i = 0; i < existingVals.length; i++) {
+      var otherRow = minRow + i;
+      if (otherRow === rowNum) continue;
+      var oName = cleanSheetText_(existingVals[i][0]);
+      if (!oName) continue;
+      var oType = normalizeMovieMediaType_(cleanSheetText_(existingVals[i][1]));
+      var oTmdb = cleanSheetText_(existingVals[i][16]).replace(/[^0-9]/g, '');
+      if ((nextTmdbId && oTmdb && nextTmdbId === oTmdb && oType === nextType) ||
+          (oName.toLowerCase() === nextName.toLowerCase() && oType === nextType)) {
+        throw makeError_("'" + nextName + "' already exists at row " + otherRow + '.', 'duplicate_entry', 409);
+      }
+    }
+  }
+
+  ensureMovieFGFormulas_(sheet, rowNum);
+  sheet.getRange(rowNum, 1, 1, 5).setValues([[nextName, nextType, nextStatus, nextEpNow, nextEpTotal]]);
+  sheet.getRange(rowNum, 8, 1, 10).setValues([[
+    nextGenreVal,
+    nextPlatformVal,
+    nextRatingVal,
+    nextNotesVal,
+    nextSeason,
+    nextPosterVal,
+    nextSynVal,
+    nextYearVal,
+    nextSrcVal,
+    nextTmdbId,
+  ]]);
+
+  SpreadsheetApp.flush();
+  invalidateMoviesBootstrapCache_();
+  var updatedRow = sheet.getRange(rowNum, 1, 1, 17).getDisplayValues()[0];
+  return { ok: true, success: true, record: movieRowToRecord_(rowNum, updatedRow) };
+}
+
+function deleteMovie_(payload) {
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var rowNum = parseMovieRowNumber_(p.rowNumber || p.row_number || p.id);
+  var expectedName = String(p.expectedName || p.expected_name || '').trim();
+  if (!expectedName) {
+    throw makeError_('expectedName is required for safe deletion.', 'validation_rule_error', 422);
+  }
+  var ctx = getMoviesSheetCtx_(false);
+  var sheet = ctx.sheet;
+  var currentVals = sheet.getRange(rowNum, 1, 1, 17).getDisplayValues()[0];
+  var actualName = cleanSheetText_(currentVals[0]);
+  if (!actualName) {
+    throw makeError_('Movies Watchlist row ' + rowNum + ' is empty.', 'row_not_found', 404);
+  }
+  if (actualName !== expectedName) {
+    throw makeError_(
+      'Row ' + rowNum + " holds '" + actualName + "', expected '" + expectedName + "'.",
+      'optimistic_lock_conflict',
+      409,
+      { row_number: rowNum, actual_name: actualName, expected_name: expectedName }
+    );
+  }
+
+  sheet.getRange(rowNum, 1, 1, 5).clearContent();
+  sheet.getRange(rowNum, 8, 1, 10).clearContent();
+  SpreadsheetApp.flush();
+  invalidateMoviesBootstrapCache_();
+
+  return {
+    ok: true,
+    success: true,
+    row_number: rowNum,
+    cleared_name: actualName,
+    message: 'Cleared Movies Watchlist row ' + rowNum + '.',
+  };
+}
+
+function addMovie(payload) {
+  try {
+    return withScriptLock_(function () {
+      return addMovie_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function updateMovie(payload) {
+  try {
+    return withScriptLock_(function () {
+      return updateMovie_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function deleteMovie(payload) {
+  try {
+    return withScriptLock_(function () {
+      return deleteMovie_(payload || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function readTmdbApiKey_() {
+  try {
+    if (typeof PropertiesService === 'undefined' || typeof PropertiesService.getScriptProperties !== 'function') {
+      return '';
+    }
+    return String(PropertiesService.getScriptProperties().getProperty(APP_CONFIG.TMDB_API_KEY_PROP || 'TMDB_API_KEY') || '').trim();
+  } catch (_err) {
+    return '';
+  }
+}
+
+function getMovieProviderConfig() {
+  try {
+    var key = readTmdbApiKey_();
+    return {
+      ok: true,
+      success: true,
+      configured: Boolean(key),
+      hasKey: Boolean(key),
+      provider: key ? 'tmdb+netmirror' : 'netmirror',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      configured: false,
+      hasKey: false,
+      provider: 'netmirror',
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+function saveMovieProviderConfig(tmdbApiKey) {
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var propKey = APP_CONFIG.TMDB_API_KEY_PROP || 'TMDB_API_KEY';
+    var raw = tmdbApiKey === null || tmdbApiKey === undefined ? '' : String(tmdbApiKey).trim();
+    if (!raw) {
+      props.deleteProperty(propKey);
+      return {
+        ok: true,
+        success: true,
+        configured: false,
+        hasKey: false,
+        provider: 'netmirror',
+        message: 'TMDB API key cleared. Using zero-key NetMirror search fallback.',
+      };
+    }
+    if (raw === '__KEEP_EXISTING__') {
+      var cur = readTmdbApiKey_();
+      if (!cur) {
+        throw new Error('No existing TMDB API key is saved.');
+      }
+      return {
+        ok: true,
+        success: true,
+        configured: true,
+        hasKey: true,
+        provider: 'tmdb+netmirror',
+        message: 'Existing TMDB API key retained.',
+      };
+    }
+    if (raw.length < 8 || raw.length > 256 || /\s/.test(raw)) {
+      throw new Error('Enter a valid non-empty TMDB API key without spaces.');
+    }
+    props.setProperty(propKey, raw);
+    return {
+      ok: true,
+      success: true,
+      configured: true,
+      hasKey: true,
+      provider: 'tmdb+netmirror',
+      message: 'TMDB API key saved in Script Properties.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      error: 'Failed to save movie provider config: ' + (err && err.message ? err.message : String(err)),
+    };
+  }
+}
+
+function fetchMovieTextSafe_(url, extraHeaders) {
+  var hdrs = Object.assign(
+    {
+      'User-Agent': ANIKOTO_CONFIG.USER_AGENT,
+      'Accept-Language': 'en-US,en;q=0.9',
+      Accept: 'application/json, text/html;q=0.9,*/*;q=0.8',
+    },
+    extraHeaders || {}
+  );
+  var resp = UrlFetchApp.fetch(url, {
+    method: 'get',
+    headers: hdrs,
+    muteHttpExceptions: true,
+    followRedirects: true,
+  });
+  return {
+    code: resp.getResponseCode(),
+    text: resp.getContentText() || '',
+  };
+}
+
+function tmdbFetchJson_(pathAndQuery, apiKey) {
+  var sep = pathAndQuery.indexOf('?') === -1 ? '?' : '&';
+  var url = 'https://api.themoviedb.org/3' + pathAndQuery + sep + 'api_key=' + encodeURIComponent(apiKey);
+  var res = fetchMovieTextSafe_(url, { Accept: 'application/json' });
+  if (res.code < 200 || res.code >= 300) {
+    throw new Error('TMDB API returned HTTP ' + res.code);
+  }
+  return JSON.parse(res.text);
+}
+
+function parseNetMirrorPlayerConfig_(html) {
+  var m = String(html || '').match(/<div\b[^>]*id=["']player-config["']([^>]*)>/i);
+  if (!m) return null;
+  var attrs = parseHtmlAttrs_(m[1] || '');
+  var seasons = [];
+  var embeds = [];
+  try {
+    if (attrs['data-seasons']) seasons = JSON.parse(attrs['data-seasons']);
+  } catch (_sErr) {}
+  try {
+    if (attrs['data-embeds']) embeds = JSON.parse(attrs['data-embeds']);
+  } catch (_eErr) {}
+  return {
+    tmdbId: String(attrs['data-tmdbid'] || '').replace(/[^0-9]/g, ''),
+    mediaType: attrs['data-type'] ? normalizeMovieMediaType_(attrs['data-type']) : '',
+    title: cleanHtmlText_(attrs['data-title'] || ''),
+    posterUrl: sanitizeHttps_(attrs['data-poster'] || ''),
+    year: parseInt(attrs['data-year'] || '', 10) || null,
+    seasons: Array.isArray(seasons) ? seasons : [],
+    embeds: Array.isArray(embeds) ? embeds : [],
+  };
+}
+
+function mapTmdbItemToCatalog_(item) {
+  if (!item || typeof item !== 'object') return null;
+  var mediaType = normalizeMovieMediaType_(item.media_type || (item.first_air_date ? 'tv' : 'movie'));
+  var id = String(item.id || '').replace(/[^0-9]/g, '');
+  var title = String(item.title || item.name || item.original_title || item.original_name || '').trim();
+  if (!id || !title) return null;
+  var dateStr = String(item.release_date || item.first_air_date || '').trim();
+  var yr = /^\d{4}/.test(dateStr) ? parseInt(dateStr.slice(0, 4), 10) : null;
+  var poster = item.poster_path ? 'https://image.tmdb.org/t/p/w500' + item.poster_path : null;
+  var backdrop = item.backdrop_path ? 'https://image.tmdb.org/t/p/w780' + item.backdrop_path : null;
+  var genres = [];
+  if (Array.isArray(item.genres)) {
+    genres = item.genres.map(function (g) { return g && g.name; }).filter(Boolean);
+  } else if (Array.isArray(item.genre_ids)) {
+    genres = item.genre_ids.map(function (gid) { return TMDB_GENRE_MAP_[gid] || ''; }).filter(Boolean);
+  }
+  var rating = typeof item.vote_average === 'number' && item.vote_average > 0
+    ? Math.round(item.vote_average * 10) / 10
+    : null;
+  var epCount = mediaType === 'movie'
+    ? 1
+    : (Number(item.number_of_episodes) > 0 ? Math.floor(Number(item.number_of_episodes)) : 0);
+
+  return {
+    tmdb_id: id,
+    id: 'tmdb:' + mediaType + ':' + id,
+    media_type: mediaType,
+    title: title,
+    poster_url: poster,
+    backdrop_url: backdrop,
+    synopsis: String(item.overview || '').trim(),
+    rating: rating,
+    release_year: yr,
+    genres: genres.slice(0, 4),
+    episode_count: epCount,
+    season_count: mediaType === 'tv' ? (Number(item.number_of_seasons) || 1) : 0,
+    source_url: buildNetMirrorWatchUrl_(id, mediaType, 1, 1),
+    provider: 'TMDB',
+  };
+}
+
+function searchNetMirrorHtml_(query, limit) {
+  var base = APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live';
+  var res = fetchMovieTextSafe_(base + '/search?q=' + encodeURIComponent(query));
+  if (res.code < 200 || res.code >= 400) return [];
+  var re = /<a\b([^>]*class="[^"]*js-card[^"]*"[^>]*)>/gi;
+  var out = [];
+  var seen = {};
+  var m;
+  var maxItems = Math.max(1, Math.min(20, Number(limit) || 12));
+  while ((m = re.exec(res.text)) !== null && out.length < maxItems) {
+    var attrs = parseHtmlAttrs_(m[1] || '');
+    var rawId = String(attrs['data-id'] || '');
+    var href = String(attrs.href || '');
+    var parsedType = attrs['data-type'] ? normalizeMovieMediaType_(attrs['data-type']) : 'movie';
+    var tmdbId = '';
+    var mId = rawId.match(/^tm-(movie|tv)-(\d+)$/i) || href.match(/\/play\/tm-(movie|tv)-(\d+)/i);
+    if (mId && mId[2]) {
+      parsedType = normalizeMovieMediaType_(mId[1]);
+      tmdbId = mId[2];
+    } else {
+      var wMatch = href.match(/\/watch-tmdb\/(\d+)/i);
+      if (wMatch && wMatch[1]) tmdbId = wMatch[1];
+    }
+    if (!tmdbId) continue;
+    var dedupKey = parsedType + ':' + tmdbId;
+    if (seen[dedupKey]) continue;
+    seen[dedupKey] = true;
+    var title = cleanHtmlText_(attrs['data-title'] || '');
+    if (!title) continue;
+    var yr = /^\d{4}/.test(String(attrs['data-year'] || '')) ? parseInt(String(attrs['data-year']).slice(0, 4), 10) : null;
+    var rt = parseFloat(String(attrs['data-rating'] || ''));
+    var genres = String(attrs['data-genres'] || '')
+      .split(',')
+      .map(function (g) { return g.trim(); })
+      .filter(Boolean);
+    var poster = sanitizeHttps_(attrs['data-poster'] || '') || null;
+    out.push({
+      tmdb_id: tmdbId,
+      id: 'tmdb:' + parsedType + ':' + tmdbId,
+      media_type: parsedType,
+      title: title,
+      poster_url: poster,
+      backdrop_url: null,
+      synopsis: '',
+      rating: !isNaN(rt) && rt > 0 ? Math.round(rt * 10) / 10 : null,
+      release_year: yr,
+      genres: genres.slice(0, 4),
+      episode_count: parsedType === 'movie' ? 1 : 0,
+      season_count: parsedType === 'tv' ? 1 : 0,
+      source_url: buildNetMirrorWatchUrl_(tmdbId, parsedType, 1, 1),
+      provider: 'NetMirror',
+    });
+  }
+  return out;
+}
+
+function movieSearchCatalog(query, limit) {
+  try {
+    var q = String(query || '').trim();
+    var maxItems = Math.max(1, Math.min(20, Number(limit) || 12));
+    if (!q) {
+      return { ok: true, success: true, query: '', provider: readTmdbApiKey_() ? 'tmdb' : 'netmirror', results: [], cached: false };
+    }
+    var tmdbKey = readTmdbApiKey_();
+    var cacheKey = watchCacheKey_('movie:search:v1:', (tmdbKey ? 't:' : 'n:') + q.toLowerCase() + ':' + maxItems);
+    var cached = watchCacheGet_(cacheKey);
+    if (cached && Array.isArray(cached.results)) {
+      return Object.assign({}, cached, { cached: true });
+    }
+
+    var results = [];
+    var usedProvider = tmdbKey ? 'tmdb' : 'netmirror';
+    var direct = parseMovieSearchInput_(q);
+    if (direct && direct.tmdbId) {
+      var typesToTry = direct.mediaType ? [direct.mediaType] : ['movie', 'tv'];
+      typesToTry.forEach(function (tp) {
+        try {
+          var det = movieGetDetails(direct.tmdbId, tp, direct.season || 1);
+          if (det && det.ok && det.title) {
+            results.push({
+              tmdb_id: direct.tmdbId,
+              id: 'tmdb:' + tp + ':' + direct.tmdbId,
+              media_type: tp,
+              title: det.title,
+              poster_url: det.poster_url || null,
+              backdrop_url: det.backdrop_url || null,
+              synopsis: det.synopsis || '',
+              rating: det.rating || null,
+              release_year: det.release_year || null,
+              genres: det.genres || [],
+              episode_count: det.total_episodes || (tp === 'movie' ? 1 : 0),
+              season_count: Array.isArray(det.seasons) && det.seasons.length ? det.seasons.length : (tp === 'tv' ? 1 : 0),
+              source_url: buildNetMirrorWatchUrl_(direct.tmdbId, tp, direct.season || 1, direct.episode || 1),
+              provider: det.provider || (tmdbKey ? 'TMDB' : 'NetMirror'),
+            });
+          }
+        } catch (_dErr) {}
+      });
+      if (!results.length) {
+        var fallbackTp = direct.mediaType || 'movie';
+        results.push({
+          tmdb_id: direct.tmdbId,
+          id: 'tmdb:' + fallbackTp + ':' + direct.tmdbId,
+          media_type: fallbackTp,
+          title: (fallbackTp === 'tv' ? 'TV Show' : 'Movie') + ' #' + direct.tmdbId,
+          poster_url: null,
+          backdrop_url: null,
+          synopsis: '',
+          rating: null,
+          release_year: null,
+          genres: [],
+          episode_count: fallbackTp === 'movie' ? 1 : 0,
+          season_count: fallbackTp === 'tv' ? 1 : 0,
+          source_url: buildNetMirrorWatchUrl_(direct.tmdbId, fallbackTp, direct.season || 1, direct.episode || 1),
+          provider: 'NetMirror',
+        });
+      }
+      var directPayload = {
+        ok: true,
+        success: true,
+        query: q,
+        provider: usedProvider,
+        results: results.slice(0, maxItems),
+        cached: false,
+      };
+      watchCachePut_(cacheKey, directPayload, APP_CONFIG.CACHE.WATCH_TTL_SECONDS || 300);
+      return directPayload;
+    }
+
+    if (tmdbKey) {
+      try {
+        var tmdbData = tmdbFetchJson_('/search/multi?include_adult=false&language=en-US&query=' + encodeURIComponent(q), tmdbKey);
+        var items = Array.isArray(tmdbData && tmdbData.results) ? tmdbData.results : [];
+        items.forEach(function (it) {
+          if (results.length >= maxItems) return;
+          if (it.media_type !== 'movie' && it.media_type !== 'tv') return;
+          var mapped = mapTmdbItemToCatalog_(it);
+          if (mapped) results.push(mapped);
+        });
+      } catch (_tmdbErr) {
+        results = [];
+      }
+    }
+
+    if (!results.length) {
+      usedProvider = 'netmirror';
+      results = searchNetMirrorHtml_(q, maxItems);
+    }
+
+    var out = {
+      ok: true,
+      success: true,
+      query: q,
+      provider: usedProvider,
+      results: results,
+      cached: false,
+    };
+    watchCachePut_(cacheKey, out, APP_CONFIG.CACHE.WATCH_TTL_SECONDS || 300);
+    return out;
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      query: String(query || ''),
+      results: [],
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+function movieGetDetails(tmdbId, mediaType, seasonNumber) {
+  try {
+    var cleanId = String(tmdbId || '').replace(/[^0-9]/g, '');
+    if (!cleanId) throw new Error('A valid numeric TMDB ID is required.');
+    var type = normalizeMovieMediaType_(mediaType);
+    var seasonNum = type === 'tv' ? Math.max(1, Math.floor(Number(seasonNumber) || 1)) : 0;
+    var cacheKey = 'movie:details:v1:' + type + ':' + cleanId + ':s' + seasonNum;
+    var cached = watchCacheGet_(cacheKey);
+    if (cached && cached.ok) {
+      return Object.assign({}, cached, { cached: true });
+    }
+
+    var tmdbKey = readTmdbApiKey_();
+    var out = null;
+    if (tmdbKey) {
+      try {
+        var baseData = tmdbFetchJson_('/' + type + '/' + cleanId + '?language=en-US', tmdbKey);
+        baseData.media_type = type;
+        var mapped = mapTmdbItemToCatalog_(baseData);
+        var seasons = [];
+        var episodes = [];
+        var totalEp = 1;
+        if (type === 'tv') {
+          var rawSeasons = Array.isArray(baseData.seasons) ? baseData.seasons : [];
+          seasons = rawSeasons
+            .filter(function (s) { return Number(s && s.season_number) > 0; })
+            .map(function (s) {
+              return {
+                season_number: Number(s.season_number),
+                name: String(s.name || ('Season ' + s.season_number)),
+                episode_count: Number(s.episode_count) || 0,
+                air_date: String(s.air_date || ''),
+              };
+            });
+          if (!seasons.length && rawSeasons.length) {
+            seasons = rawSeasons.map(function (s) {
+              return {
+                season_number: Number(s.season_number) || 1,
+                name: String(s.name || 'Season 1'),
+                episode_count: Number(s.episode_count) || 0,
+                air_date: String(s.air_date || ''),
+              };
+            });
+          }
+          var targetSe = seasons.some(function (s) { return s.season_number === seasonNum; })
+            ? seasonNum
+            : (seasons[0] ? seasons[0].season_number : seasonNum);
+          var seData = tmdbFetchJson_('/tv/' + cleanId + '/season/' + targetSe + '?language=en-US', tmdbKey);
+          var rawEps = Array.isArray(seData && seData.episodes) ? seData.episodes : [];
+          episodes = rawEps.map(function (ep, idx) {
+            var epNo = Number(ep.episode_number) || (idx + 1);
+            return {
+              number: epNo,
+              episode_number: epNo,
+              season_number: targetSe,
+              title: String(ep.name || ('Episode ' + epNo)).trim(),
+              overview: String(ep.overview || '').trim(),
+              still_url: ep.still_path ? 'https://image.tmdb.org/t/p/w300' + ep.still_path : null,
+              watch_url: buildNetMirrorWatchUrl_(cleanId, 'tv', targetSe, epNo),
+            };
+          });
+          totalEp = episodes.length || (Number(baseData.number_of_episodes) || 0);
+          seasonNum = targetSe;
+        } else {
+          episodes = [{
+            number: 1,
+            episode_number: 1,
+            season_number: 0,
+            title: mapped ? mapped.title : 'Full Movie',
+            overview: mapped ? mapped.synopsis : '',
+            still_url: mapped ? mapped.backdrop_url : null,
+            watch_url: buildNetMirrorWatchUrl_(cleanId, 'movie', 0, 1),
+          }];
+        }
+
+        out = {
+          ok: true,
+          success: true,
+          tmdb_id: cleanId,
+          media_type: type,
+          title: (mapped && mapped.title) || ('TMDB #' + cleanId),
+          poster_url: (mapped && mapped.poster_url) || null,
+          backdrop_url: (mapped && mapped.backdrop_url) || null,
+          synopsis: (mapped && mapped.synopsis) || '',
+          rating: mapped ? mapped.rating : null,
+          release_year: mapped ? mapped.release_year : null,
+          runtime: Number(baseData.runtime) || null,
+          genres: mapped ? mapped.genres : [],
+          season_number: seasonNum,
+          seasons: seasons,
+          episodes: episodes,
+          total_episodes: totalEp,
+          source_url: buildNetMirrorWatchUrl_(cleanId, type, seasonNum, 1),
+          provider: 'TMDB',
+          cached: false,
+        };
+      } catch (_tmdbDetErr) {
+        out = null;
+      }
+    }
+
+    if (!out) {
+      var nmUrl = buildNetMirrorWatchUrl_(cleanId, type, seasonNum || 1, 1);
+      var nmRes = fetchMovieTextSafe_(nmUrl);
+      var cfg = nmRes.code >= 200 && nmRes.code < 400 ? parseNetMirrorPlayerConfig_(nmRes.text) : null;
+      var seList = [];
+      var epList = [];
+      if (type === 'tv') {
+        var rawSe = (cfg && Array.isArray(cfg.seasons) && cfg.seasons.length)
+          ? cfg.seasons
+          : [{ se: seasonNum || 1, ep: 12 }];
+        seList = rawSe.map(function (s) {
+          var sn = Math.max(1, Number(s && (s.se !== undefined ? s.se : s.season_number)) || 1);
+          var ec = Math.max(1, Number(s && (s.ep !== undefined ? s.ep : s.episode_count)) || 1);
+          return { season_number: sn, name: 'Season ' + sn, episode_count: ec, air_date: '' };
+        });
+        var matchedSe = seList.filter(function (s) { return s.season_number === seasonNum; })[0] || seList[0];
+        seasonNum = matchedSe ? matchedSe.season_number : seasonNum;
+        var count = matchedSe ? matchedSe.episode_count : 1;
+        for (var e = 1; e <= count; e++) {
+          epList.push({
+            number: e,
+            episode_number: e,
+            season_number: seasonNum,
+            title: 'Episode ' + e,
+            overview: '',
+            still_url: null,
+            watch_url: buildNetMirrorWatchUrl_(cleanId, 'tv', seasonNum, e),
+          });
+        }
+      } else {
+        epList.push({
+          number: 1,
+          episode_number: 1,
+          season_number: 0,
+          title: (cfg && cfg.title) || ('Movie #' + cleanId),
+          overview: '',
+          still_url: null,
+          watch_url: buildNetMirrorWatchUrl_(cleanId, 'movie', 0, 1),
+        });
+      }
+      out = {
+        ok: true,
+        success: true,
+        tmdb_id: cleanId,
+        media_type: type,
+        title: (cfg && cfg.title) || ((type === 'tv' ? 'TV Show' : 'Movie') + ' #' + cleanId),
+        poster_url: (cfg && cfg.posterUrl) || null,
+        backdrop_url: null,
+        synopsis: '',
+        rating: null,
+        release_year: (cfg && cfg.year) || null,
+        runtime: null,
+        genres: [],
+        season_number: seasonNum,
+        seasons: seList,
+        episodes: epList,
+        total_episodes: epList.length,
+        source_url: nmUrl,
+        provider: 'NetMirror',
+        cached: false,
+      };
+    }
+
+    watchCachePut_(cacheKey, out, APP_CONFIG.CACHE.WATCH_TTL_SECONDS || 300);
+    return out;
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      error: err && err.message ? err.message : String(err),
+    };
+  }
+}
+
+function movieResolveWatch(tmdbId, mediaType, season, episode) {
+  try {
+    var cleanId = String(tmdbId || '').replace(/[^0-9]/g, '');
+    if (!cleanId) throw new Error('A valid numeric TMDB ID is required for playback.');
+    var type = normalizeMovieMediaType_(mediaType);
+    var se = type === 'tv' ? Math.max(1, Math.floor(Number(season) || 1)) : 0;
+    var ep = Math.max(1, Math.floor(Number(episode) || 1));
+    var cacheKey = 'movie:watch:v1:' + type + ':' + cleanId + ':s' + se + ':e' + ep;
+    var cached = watchCacheGet_(cacheKey);
+    if (cached && cached.ok && Array.isArray(cached.servers) && cached.servers.length) {
+      return Object.assign({}, cached, { cached: true });
+    }
+
+    var watchUrl = buildNetMirrorWatchUrl_(cleanId, type, se, ep);
+    var title = '';
+    var cfg = null;
+    var m3u8Url = '';
+    try {
+      var res = fetchMovieTextSafe_(watchUrl);
+      if (res.code >= 200 && res.code < 400 && res.text) {
+        cfg = parseNetMirrorPlayerConfig_(res.text);
+        if (cfg && cfg.title) title = cfg.title;
+        var m3u8Match = res.text.match(/https:\/\/[^"'\s<>]+\.m3u8(?:\?[^"'\s<>]*)?/i);
+        if (m3u8Match && m3u8Match[0]) m3u8Url = sanitizeWatchStateUrl_(m3u8Match[0]);
+      }
+    } catch (_fetchErr) {}
+
+    var servers = [];
+    if (m3u8Url) {
+      servers.push({
+        server_rank: 1,
+        server_label: 'Server 1 (Direct HLS)',
+        provider_server_name: 'NetMirror HLS',
+        audio_type: 'sub',
+        playback_mode: 'hls',
+        stream_url: m3u8Url,
+        embed_url: watchUrl,
+        referer: watchUrl,
+        origin: APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live',
+        requires_proxy: true,
+        healthy: true,
+        health_note: null,
+        subtitles: [],
+      });
+    }
+    servers.push({
+      server_rank: servers.length + 1,
+      server_label: 'Server ' + (servers.length + 1) + ' (NetMirror Player)',
+      provider_server_name: 'NetMirror',
+      audio_type: 'sub',
+      playback_mode: 'embed',
+      stream_url: null,
+      embed_url: watchUrl,
+      referer: watchUrl,
+      origin: APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live',
+      requires_proxy: false,
+      healthy: true,
+      health_note: null,
+      subtitles: [],
+    });
+
+    if (cfg && Array.isArray(cfg.embeds)) {
+      cfg.embeds.slice(0, 3).forEach(function (em, idx) {
+        var rawEmbedUrl = typeof em === 'string'
+          ? em
+          : (em && (em.url || em.src || em.embed_url || em.link) ? (em.url || em.src || em.embed_url || em.link) : '');
+        var cleanEmbedUrl = sanitizeHttps_(rawEmbedUrl);
+        if (!cleanEmbedUrl || cleanEmbedUrl === watchUrl) return;
+        servers.push({
+          server_rank: servers.length + 1,
+          server_label: 'Server ' + (servers.length + 1) + ' (' + ((em && (em.name || em.label)) || ('Mirror ' + (idx + 1))) + ')',
+          provider_server_name: (em && (em.name || em.label)) || ('Mirror ' + (idx + 1)),
+          audio_type: 'sub',
+          playback_mode: 'embed',
+          stream_url: null,
+          embed_url: cleanEmbedUrl,
+          referer: watchUrl,
+          origin: APP_CONFIG.NETMIRROR_BASE_URL || 'https://netmirror.live',
+          requires_proxy: false,
+          healthy: true,
+          health_note: null,
+          subtitles: [],
+        });
+      });
+    }
+
+    var seasons = [];
+    var episodes = [];
+    if (cfg && type === 'tv' && Array.isArray(cfg.seasons) && cfg.seasons.length) {
+      seasons = cfg.seasons.map(function (s) {
+        var sn = Math.max(1, Number(s && (s.se !== undefined ? s.se : s.season_number)) || 1);
+        var ec = Math.max(1, Number(s && (s.ep !== undefined ? s.ep : s.episode_count)) || 1);
+        return { season_number: sn, name: 'Season ' + sn, episode_count: ec };
+      });
+      var curSe = seasons.filter(function (s) { return s.season_number === se; })[0] || seasons[0];
+      var epCount = curSe ? curSe.episode_count : ep;
+      for (var k = 1; k <= epCount; k++) {
+        episodes.push({
+          number: k,
+          episode_number: k,
+          season_number: se,
+          title: 'Episode ' + k,
+          watch_url: buildNetMirrorWatchUrl_(cleanId, 'tv', se, k),
+        });
+      }
+    }
+
+    var resolved = {
+      ok: true,
+      success: true,
+      tmdb_id: cleanId,
+      media_type: type,
+      season: se,
+      episode: ep,
+      title: title || ((type === 'tv' ? 'TV Show' : 'Movie') + ' #' + cleanId),
+      poster_url: (cfg && cfg.posterUrl) || null,
+      total_episodes: episodes.length || (type === 'movie' ? 1 : ep),
+      seasons: seasons,
+      episodes: episodes,
+      servers: servers.slice(0, 4),
+      source_page_url: watchUrl,
+      audio_type: 'sub',
+      available_audio_types: ['sub'],
+      cached: false,
+    };
+    watchCachePut_(cacheKey, resolved, APP_CONFIG.CACHE.WATCH_TTL_SECONDS || 300);
+    return resolved;
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
       error: err && err.message ? err.message : String(err),
     };
   }

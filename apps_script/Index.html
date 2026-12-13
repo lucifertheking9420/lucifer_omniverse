@@ -4362,7 +4362,6 @@
               </button>
               <button type="button" class="domain-btn" data-domain-btn="movies">
                 <span>Movies</span>
-                <span class="soon-pill">Soon</span>
               </button>
             </div>
 
@@ -4433,9 +4432,27 @@
             <input type="hidden" id="form-expected-name" />
 
             <label class="field">
-              <span>Anime Name *</span>
+              <span id="form-name-label">Anime Name *</span>
               <input id="form-name" type="text" required maxlength="200" />
             </label>
+
+            <div id="form-movies-fields" class="grid-3 hidden">
+              <label class="field">
+                <span>Media Type</span>
+                <select id="form-media-type" class="select-input">
+                  <option value="movie">Movie</option>
+                  <option value="tv">TV Show</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>Season (Col L)</span>
+                <input id="form-season" type="number" min="0" value="0" />
+              </label>
+              <label class="field">
+                <span>TMDB ID (Col Q)</span>
+                <input id="form-tmdb-id" type="text" placeholder="e.g. 27205" />
+              </label>
+            </div>
 
             <div class="grid-3">
               <label class="field">
@@ -4539,6 +4556,18 @@
               </div>
             </div>
           </form>
+
+          <div id="tmdb-provider-box" class="form-stack" style="border-top:1px solid var(--border);padding-top:12px;margin-top:12px;">
+            <label class="field">
+              <span>Movies TMDB API Key (Optional • Posters &amp; Info)</span>
+              <input id="tmdb-key-input" type="password" placeholder="Leave blank for zero-key NetMirror fallback" autocomplete="off" />
+            </label>
+            <div id="tmdb-provider-status" class="hero-sub"></div>
+            <div class="btn-group" style="justify-content:flex-end;">
+              <button id="tmdb-clear-btn" type="button" class="btn-ghost">Clear TMDB</button>
+              <button id="tmdb-save-btn" type="button" class="btn-secondary">Save TMDB Key</button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -4588,6 +4617,7 @@
           },
           CACHE: {
             BOOTSTRAP_KEY: "omniverse_bootstrap_cache_v1",
+            MOVIES_BOOTSTRAP_KEY: "omniverse_movies_bootstrap_cache_v1",
             BOOTSTRAP_MAX_AGE_MS: 24 * 60 * 60 * 1000,
             RESUME_KEY: "omniverse_resume_map_v1",
             RESUME_MAX_ENTRIES: 120,
@@ -4607,22 +4637,30 @@
             WATCHLIST_PREFS_KEY: "omniverse_watchlist_prefs_v1",
             MINI_BAR_DISMISSED_KEY: "omniverse_minibar_dismissed_v1",
             USER_WATCH_STATE_KEY: "omniverse_user_watch_state_v1",
+            MOVIE_WATCH_STATE_KEY: "omniverse_movie_watch_state_v1",
+            ACTIVE_MODE_KEY: "omniverse_active_mode_v1",
           },
           RELIABILITY: {
             GAS_TIMEOUT_MS: 28000,
             RETRY_DELAYS_MS: [900, 2200],
             READ_ONLY_FNS: [
               "getOmniverseWebAppBootstrap",
+              "getMoviesBootstrapData",
               "omniverseDiagnostics",
               "omniverseSearchKitsu",
               "watchSearchAnime",
               "watchGetEpisodes",
               "watchResolveEpisode",
+              "movieSearchCatalog",
+              "movieGetDetails",
+              "movieResolveWatch",
+              "getMovieProviderConfig",
               "omniverseGetCustomLists",
               "omniverseCheckReleases",
               "omniverseGetDriveBackupStatus",
               "omniverseGetAnimeTrailer",
               "getUserWatchState",
+              "getMovieUserWatchState",
             ],
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
@@ -4985,12 +5023,12 @@
         }
 
         var ClientCache = {
-          readBootstrap: function () {
+          readBootstrap: function (keyOverride) {
             if (!AppConfig.FEATURES.CLIENT_CACHE) return null;
             try {
               var ls = win && win.localStorage ? win.localStorage : null;
               if (!ls || typeof ls.getItem !== "function") return null;
-              var raw = ls.getItem(AppConfig.CACHE.BOOTSTRAP_KEY);
+              var raw = ls.getItem(keyOverride || AppConfig.CACHE.BOOTSTRAP_KEY);
               if (!raw) return null;
               var parsed = JSON.parse(raw);
               if (!parsed || !parsed.data || !Array.isArray(parsed.data.records)) return null;
@@ -5002,18 +5040,22 @@
               return null;
             }
           },
-          writeBootstrap: function (boot) {
+          writeBootstrap: function (boot, keyOverride) {
             if (!AppConfig.FEATURES.CLIENT_CACHE || !boot || !Array.isArray(boot.records)) return;
             try {
               var ls = win && win.localStorage ? win.localStorage : null;
               if (!ls || typeof ls.setItem !== "function") return;
-              ls.setItem(AppConfig.CACHE.BOOTSTRAP_KEY, JSON.stringify({ savedAt: Date.now(), data: boot }));
+              var k = keyOverride || (boot.domain === "movies" ? AppConfig.CACHE.MOVIES_BOOTSTRAP_KEY : AppConfig.CACHE.BOOTSTRAP_KEY);
+              ls.setItem(k, JSON.stringify({ savedAt: Date.now(), data: boot }));
             } catch (_err) {}
           },
-          clearBootstrap: function () {
+          clearBootstrap: function (keyOverride) {
             try {
               var ls = win && win.localStorage ? win.localStorage : null;
-              if (ls && typeof ls.removeItem === "function") ls.removeItem(AppConfig.CACHE.BOOTSTRAP_KEY);
+              if (ls && typeof ls.removeItem === "function") {
+                ls.removeItem(keyOverride || AppConfig.CACHE.BOOTSTRAP_KEY);
+                if (!keyOverride) ls.removeItem(AppConfig.CACHE.MOVIES_BOOTSTRAP_KEY);
+              }
             } catch (_err) {}
           },
           _readResumeMap: function () {
@@ -5279,12 +5321,17 @@
             if (rawLw) {
               var lwName = String(rawLw.name || rawLw.title || "").trim().slice(0, 200);
               var lwSlug = extractAnikotoSlugFromUrl(rawLw.slug || rawLw.sourceUrl || rawLw.source_url || "") || String(rawLw.slug || "").trim().slice(0, 200);
-              if (lwName || lwSlug) {
+              var lwTmdb = String(rawLw.tmdbId !== undefined ? rawLw.tmdbId : (rawLw.tmdb_id || "")).replace(/[^0-9]/g, "").slice(0, 24);
+              var lwType = String(rawLw.mediaType || rawLw.media_type || "").toLowerCase();
+              if (lwName || lwSlug || lwTmdb) {
                 var rowN = Number(rawLw.rowNumber !== undefined ? rawLw.rowNumber : rawLw.row_number);
+                var isMovieEntry = Boolean(lwTmdb || lwType === "movie" || lwType === "tv");
+                var minRowAllowed = isMovieEntry ? 2 : AppConfig.MIN_RECORD_ROW;
+                var maxRowAllowed = isMovieEntry ? 10000 : AppConfig.MAX_RECORD_ROW;
                 var lwUpdated = Number(rawLw.updatedAt);
                 lastWatched = {
-                  name: lwName || lwSlug,
-                  rowNumber: Number.isFinite(rowN) && rowN >= AppConfig.MIN_RECORD_ROW && rowN <= AppConfig.MAX_RECORD_ROW ? Math.floor(rowN) : null,
+                  name: lwName || lwSlug || ("TMDB #" + lwTmdb),
+                  rowNumber: Number.isFinite(rowN) && rowN >= minRowAllowed && rowN <= maxRowAllowed ? Math.floor(rowN) : null,
                   slug: lwSlug,
                   sourceUrl: this._safeWatchUrl(rawLw.sourceUrl !== undefined ? rawLw.sourceUrl : rawLw.source_url),
                   episode: Math.max(1, Math.floor(Number(rawLw.episode) || 1)),
@@ -5292,6 +5339,12 @@
                   posterUrl: this._safeWatchUrl(rawLw.posterUrl !== undefined ? rawLw.posterUrl : rawLw.poster_url),
                   updatedAt: Number.isFinite(lwUpdated) && lwUpdated > 0 ? Math.floor(lwUpdated) : Date.now(),
                 };
+                if (isMovieEntry) {
+                  lastWatched.mediaType = lwType === "tv" ? "tv" : "movie";
+                  lastWatched.tmdbId = lwTmdb;
+                  var seVal = rawLw.season !== undefined ? rawLw.season : rawLw.current_season;
+                  lastWatched.season = lastWatched.mediaType === "tv" ? Math.max(1, Math.floor(Number(seVal) || 1)) : 0;
+                }
               }
             }
             var rawPrefs = obj.playerPrefs && typeof obj.playerPrefs === "object" ? obj.playerPrefs : {};
@@ -5327,11 +5380,11 @@
               updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : null,
             };
           },
-          readUserWatchState: function () {
+          readUserWatchState: function (storageKey) {
             try {
               var ls = win && win.localStorage ? win.localStorage : null;
               if (ls && typeof ls.getItem === "function") {
-                var raw = ls.getItem(AppConfig.CACHE.USER_WATCH_STATE_KEY);
+                var raw = ls.getItem(storageKey || AppConfig.CACHE.USER_WATCH_STATE_KEY);
                 if (raw) {
                   return this._normalizeUserWatchState(JSON.parse(raw));
                 }
@@ -5339,18 +5392,18 @@
             } catch (_err) {}
             return this._normalizeUserWatchState(null);
           },
-          writeUserWatchState: function (nextState) {
+          writeUserWatchState: function (nextState, storageKey) {
             var normalized = this._normalizeUserWatchState(nextState);
             try {
               var ls = win && win.localStorage ? win.localStorage : null;
               if (ls && typeof ls.setItem === "function") {
-                ls.setItem(AppConfig.CACHE.USER_WATCH_STATE_KEY, JSON.stringify(normalized));
+                ls.setItem(storageKey || AppConfig.CACHE.USER_WATCH_STATE_KEY, JSON.stringify(normalized));
               }
             } catch (_err) {}
             return normalized;
           },
-          mergeRemoteUserWatchState: function (remoteRaw) {
-            var local = this.readUserWatchState();
+          mergeRemoteUserWatchState: function (remoteRaw, storageKey) {
+            var local = this.readUserWatchState(storageKey);
             var remote = this._normalizeUserWatchState(remoteRaw);
             var localLwAt = (local.lastWatched && Number(local.lastWatched.updatedAt)) || 0;
             var remoteLwAt = (remote.lastWatched && Number(remote.lastWatched.updatedAt)) || 0;
@@ -5379,7 +5432,7 @@
                 perAnime: mergedPer,
               },
               updatedAt: Math.max(localAt, remoteAt) || null,
-            });
+            }, storageKey);
           },
           getEffectivePlayerPrefs: function (opts, overrideState) {
             var st = overrideState ? this._normalizeUserWatchState(overrideState) : this.readUserWatchState();
@@ -5399,8 +5452,8 @@
             }
             return base;
           },
-          updateUserWatchState: function (patch, currentState) {
-            var cur = currentState ? this._normalizeUserWatchState(currentState) : this.readUserWatchState();
+          updateUserWatchState: function (patch, currentState, storageKey) {
+            var cur = currentState ? this._normalizeUserWatchState(currentState) : this.readUserWatchState(storageKey);
             var p = patch && typeof patch === "object" ? patch : {};
             var nextLw = cur.lastWatched;
             if (p.lastWatched === null) {
@@ -5442,10 +5495,18 @@
                 perAnime: nextPer,
               },
               updatedAt: Date.now(),
-            });
+            }, storageKey);
           },
           isRecordLastWatched: function (rec, lastWatched) {
             if (!rec || !lastWatched) return false;
+            if (
+              rec.tmdb_id &&
+              lastWatched.tmdbId &&
+              String(rec.tmdb_id) === String(lastWatched.tmdbId) &&
+              (!rec.media_type || !lastWatched.mediaType || rec.media_type === lastWatched.mediaType)
+            ) {
+              return true;
+            }
             if (
               lastWatched.rowNumber &&
               Number(rec.row_number) === Number(lastWatched.rowNumber) &&
@@ -5565,34 +5626,45 @@
         }
 
         function buildQuickAddPayload(item, targetStatus) {
+          var isMovieDomain = Boolean(item && (item.tmdb_id || item.media_type === "movie" || item.media_type === "tv"));
+          var mType = item && String(item.media_type || "").toLowerCase() === "tv" ? "tv" : "movie";
           var knownEps = typeof (item && item.episode_count) === "number" && item.episode_count > 0 ? item.episode_count : null;
+          if (isMovieDomain && mType === "movie" && knownEps === null && targetStatus !== "Plan to Watch") knownEps = 1;
           var epNow = 0;
           var epTotal = 0;
           if (targetStatus === "Ongoing") {
             epTotal = knownEps !== null ? knownEps : 1;
             epNow = 0;
           } else if (targetStatus === "Plan to Watch") {
-            epTotal = knownEps !== null ? knownEps : 0;
+            epTotal = knownEps !== null ? knownEps : (isMovieDomain && mType === "movie" ? 1 : 0);
             epNow = 0;
           } else {
             epTotal = knownEps !== null ? knownEps : 1;
             epNow = epTotal;
           }
-          return {
+          var payload = {
             name: String((item && item.title) || "").trim(),
             status: targetStatus,
             episode_watching_now: epNow,
             episodes_in_season: epTotal,
             genre: ((item && item.genres) || []).slice(0, 3).join(", "),
-            platform: "",
-            rating: null,
+            platform: isMovieDomain ? "NetMirror" : "",
+            rating: isMovieDomain && item && item.rating !== undefined ? item.rating : null,
             notes: "",
             franchise: "",
             catalogue_poster_url: (item && item.poster_url) || null,
             catalogue_synopsis: String((item && item.synopsis) || "").trim(),
             catalogue_release_year: (item && item.release_year) || null,
-            catalogue_source_url: buildAnikotoWatchUrl((item && (item.slug || item.watch_url)) || "") || (item && (item.watch_url || item.source_url)) || null,
+            catalogue_source_url: isMovieDomain
+              ? (item && (item.source_url || item.watch_url)) || (item && item.tmdb_id ? "https://netmirror.live/watch-tmdb/" + item.tmdb_id + "?type=" + mType + (mType === "tv" ? "&se=" + (item.season_number || 1) + "&ep=" + Math.max(1, epNow || 1) : "") : null)
+              : buildAnikotoWatchUrl((item && (item.slug || item.watch_url)) || "") || (item && (item.watch_url || item.source_url)) || null,
           };
+          if (isMovieDomain) {
+            payload.media_type = mType;
+            payload.tmdb_id = String((item && item.tmdb_id) || "").replace(/[^0-9]/g, "");
+            payload.current_season = mType === "tv" ? Math.max(1, Number(item && (item.season_number || item.current_season)) || 1) : 0;
+          }
+          return payload;
         }
 
         var AutoResume = {
@@ -5783,9 +5855,10 @@
             if (!entry || !deps || typeof deps.gasCall !== "function") return Promise.resolve(false);
             if (self._lastUndo === entry) self._lastUndo = null;
             var state = deps.state;
+            var isMoviesDom = Boolean(state && state.domain === "movies");
             if (entry.kind === "delete") {
               return deps
-                .gasCall("omniverseDeleteAnime", [{ rowNumber: entry.rowNumber, expectedName: entry.name }], "Undoing auto-add for " + entry.name + "...")
+                .gasCall(isMoviesDom ? "deleteMovie" : "omniverseDeleteAnime", [{ rowNumber: entry.rowNumber, expectedName: entry.name }], "Undoing auto-add for " + entry.name + "...")
                 .then(function () {
                   if (entry.activityDelta > 0) {
                     ClientCache.recordWatchActivity(-entry.activityDelta, entry.activityDate);
@@ -5811,7 +5884,7 @@
             }
             return deps
               .gasCall(
-                "omniverseUpdateAnime",
+                state && state.domain === "movies" ? "updateMovie" : "omniverseUpdateAnime",
                 [{
                   rowNumber: entry.rowNumber,
                   expectedName: entry.name,
@@ -6504,12 +6577,18 @@
             var self = this;
             var titleKey = this.normalizeKey(item.title);
             var subKey = item.subtitle ? this.normalizeKey(item.subtitle) : "";
+            var itemTmdb = String(item.tmdb_id || item.tmdbId || "").replace(/[^0-9]/g, "");
+            var itemType = item.media_type ? String(item.media_type).toLowerCase() : "";
             return (
               records.find(function (r) {
+                if (itemTmdb && r.tmdb_id && String(r.tmdb_id) === itemTmdb && (!itemType || !r.media_type || String(r.media_type).toLowerCase() === itemType)) {
+                  return true;
+                }
                 if (item.source_url && r.catalogue_source_url === item.source_url) return true;
                 if (item.watch_url && r.catalogue_source_url === item.watch_url) return true;
                 var recKey = self.normalizeKey(r.name);
                 if (!recKey) return false;
+                if (itemType && r.media_type && String(r.media_type).toLowerCase() !== itemType) return false;
                 return recKey === titleKey || (subKey && recKey === subKey);
               }) || null
             );
@@ -7835,7 +7914,7 @@
             var backBtn = doc.getElementById("settings-back-btn");
             if (backBtn && typeof deps.navigateTo === "function") {
               backBtn.onclick = function () {
-                deps.navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" });
+                deps.navigateTo({ domain: (deps.state && deps.state.domain) || "anime", tab: "dashboard", watchlistFilter: "All" });
               };
             }
             var clearLogsBtn = doc.getElementById("settings-clear-logs-btn");
@@ -7955,15 +8034,18 @@
               var lwEp = Math.max(1, Number(lw.episode) || Number(matched && matched.episode_watching_now) || 1);
               var lwTotal = Math.max(0, Number(lw.totalEpisodes) || Number(matched && matched.episodes_in_season) || 0);
               var lwPoster = (matched && (matched.resolved_poster_url || matched.catalogue_poster_url)) || lw.posterUrl || "";
-              var lwSourceUrl = (matched && matched.catalogue_source_url) || lw.sourceUrl || buildAnikotoWatchUrl(lwSlug) || "";
+              var lwSourceUrl = (matched && matched.catalogue_source_url) || lw.sourceUrl || (lw.tmdbId ? "https://netmirror.live/watch-tmdb/" + lw.tmdbId + "?type=" + (lw.mediaType === "tv" ? "tv" : "movie") : buildAnikotoWatchUrl(lwSlug)) || "";
               var lwPct = lwTotal > 0 ? Math.min(100, Math.max(0, (lwEp / lwTotal) * 100)) : (matched ? matched.progress_percent : 0);
               var lwSpotlight = Object.assign({}, matched || {
                 row_number: lw.rowNumber || null,
-                name: lw.name || lwSlug,
+                name: lw.name || lwSlug || ("TMDB #" + (lw.tmdbId || "")),
                 status: "Ongoing",
                 genre: "",
                 rating: null,
                 catalogue_release_year: null,
+                media_type: lw.mediaType || undefined,
+                tmdb_id: lw.tmdbId || undefined,
+                current_season: lw.season !== undefined ? lw.season : undefined,
               }, {
                 episode_watching_now: lwEp,
                 episodes_in_season: lwTotal,
@@ -8006,16 +8088,21 @@
             var epNow = Number(rec.episode_watching_now) || 0;
             var epTotal = Number(rec.episodes_in_season) || 0;
             var pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
+            var isMovieRec = rec.domain === "movies" || rec.media_type === "movie" || rec.media_type === "tv";
+            var isMovieFilm = isMovieRec && rec.media_type !== "tv";
+            var seNum = rec.current_season || (rec._lastWatched && rec._lastWatched.season) || 1;
             var resumeEp = isLw ? Math.max(1, epNow || 1) : resolveResumeEpisode(rec);
-            var savedAudio = String(
-              rec._savedAudio ||
-                ClientCache.getEffectivePlayerPrefs({
-                  title: safeName,
-                  slug: extractAnikotoSlugFromUrl(rec.catalogue_source_url),
-                  sourceUrl: rec.catalogue_source_url,
-                }).audio ||
-                "sub"
-            ).toUpperCase();
+            var savedAudio = isMovieRec
+              ? (isMovieFilm ? "MOVIE" : "TV • S" + seNum)
+              : String(
+                  rec._savedAudio ||
+                    ClientCache.getEffectivePlayerPrefs({
+                      title: safeName,
+                      slug: extractAnikotoSlugFromUrl(rec.catalogue_source_url),
+                      sourceUrl: rec.catalogue_source_url,
+                    }).audio ||
+                    "sub"
+                ).toUpperCase();
             var eyebrow = isLw
               ? "▶ Last Watched"
               : rec.status === "Ongoing" && epNow > 0
@@ -8025,13 +8112,22 @@
               : rec.status === "Plan to Watch"
               ? "★ Up Next"
               : "★ Top Pick";
-            var primaryLabel = isLw
+            var primaryLabel = isMovieFilm
+              ? (rec.status === "Completed" ? "▶ Rewatch Movie" : rec.status === "Ongoing" ? "▶ Resume Movie" : "▶ Play Movie")
+              : isMovieRec
+              ? (isLw || (rec.status === "Ongoing" && epNow > 0) ? "▶ Resume S" + seNum + " Ep " + resumeEp : rec.status === "Completed" ? "▶ Rewatch S1 Ep 1" : "▶ Watch S" + seNum + " Ep " + resumeEp)
+              : isLw
               ? "▶ Resume Ep " + resumeEp
               : rec.status === "Ongoing" && epNow > 0
               ? "▶ Resume Ep " + resumeEp
               : rec.status === "Completed"
               ? "▶ Rewatch Ep 1"
               : "▶ Watch Ep " + resumeEp;
+            var progressLeft = isMovieFilm
+              ? (rec.status === "Completed" ? "Watched Movie" : esc(rec.status || "Movie"))
+              : isMovieRec
+              ? "S" + seNum + " • Ep " + epNow + " / " + (epTotal || "?")
+              : "Ep " + epNow + " / " + (epTotal || "?");
             var hasRow = Boolean(rec.row_number);
             var cardAttr = hasRow ? 'data-detail-row="' + rec.row_number + '"' : 'data-detail-last-watched="1"';
             var watchAttr = (hasRow ? 'data-watch-row="' + rec.row_number + '"' : "") + (isLw ? ' data-watch-last-watched="1"' : "");
@@ -8047,23 +8143,24 @@
               (ratingTxt ? '<span style="color:var(--amber);font-weight:800;">★ ' + ratingTxt + "</span>" : "") +
               (rec.catalogue_release_year ? "<span>" + rec.catalogue_release_year + "</span>" : "") +
               (rec.genre ? "<span>• " + esc(rec.genre) + "</span>" : "") +
-              '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>Ep ' + epNow + " / " + (epTotal || "?") + "</span><span>" + pct + '%</span></div>' +
+              '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>' + progressLeft + "</span><span>" + pct + '%</span></div>' +
               '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
               '<div class="spotlight-actions"><button type="button" class="btn-watch" ' + watchAttr + '>' + primaryLabel + "</button>" +
               '<button type="button" class="btn-ghost" ' + infoAttr + '>ⓘ More Info</button></div></div></div></div>'
             );
           },
-          renderSpotlight: function (recOrList, activeIdx) {
+          renderSpotlight: function (recOrList, activeIdx, domain) {
             var list = Array.isArray(recOrList) ? recOrList : recOrList ? [recOrList] : [];
             if (list.length === 0) {
+              var isMoviesDom = domain === "movies";
               return (
                 '<section class="spotlight-card" style="padding:20px;"><div class="spotlight-scrim"></div>' +
                 '<div class="spotlight-info" style="position:relative;z-index:1;">' +
                 '<span class="spotlight-eyebrow">LUCIFER OMNIVERSE</span>' +
-                '<h2 class="spotlight-title">Your Anime Universe Awaits</h2>' +
-                '<p class="hero-sub">Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.</p>' +
-                '<div class="spotlight-actions"><button id="home-empty-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>' +
-                '<button id="home-empty-add-btn" type="button" class="btn-ghost">+ Add Anime</button></div></div></section>'
+                '<h2 class="spotlight-title">' + (isMoviesDom ? "Your Movies Universe Awaits" : "Your Anime Universe Awaits") + "</h2>" +
+                '<p class="hero-sub">' + (isMoviesDom ? "Search TMDB &amp; NetMirror to stream movies &amp; web series or track your watchlist." : "Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.") + "</p>" +
+                '<div class="spotlight-actions"><button id="home-empty-search-btn" type="button" class="btn-watch">' + (isMoviesDom ? "🔍 Search Movies &amp; TV" : "🔍 Search New Anime") + "</button>" +
+                '<button id="home-empty-add-btn" type="button" class="btn-ghost">' + (isMoviesDom ? "+ Add Movie / TV" : "+ Add Anime") + "</button></div></div></section>"
               );
             }
             var idx = ((Number(activeIdx) || 0) % list.length + list.length) % list.length;
@@ -8119,7 +8216,11 @@
             var epNow = Number(rec.episode_watching_now) || 0;
             var epTotal = Number(rec.episodes_in_season) || 0;
             var pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
-            var epLabel = showProgress || rec.status === "Ongoing" ? "Ep " + epNow + "/" + (epTotal || "?") : epTotal > 0 ? epTotal + " eps" : esc(rec.status);
+            var epLabel = rec.media_type === "movie"
+              ? (rec.status === "Completed" ? "Movie ✓" : "Movie")
+              : rec.media_type === "tv"
+              ? "S" + (rec.current_season || 1) + " E" + epNow + "/" + (epTotal || "?")
+              : showProgress || rec.status === "Ongoing" ? "Ep " + epNow + "/" + (epTotal || "?") : epTotal > 0 ? epTotal + " eps" : esc(rec.status);
             var subLine = rec.genre ? String(rec.genre).split(",")[0].trim() : rec.catalogue_release_year ? String(rec.catalogue_release_year) : rec.status;
             return (
               '<article class="ott-poster-card" data-detail-row="' + rec.row_number + '" role="button" tabindex="0" aria-label="View details for ' + esc(safeName) + '">' +
@@ -8156,7 +8257,7 @@
             this._heroPaused = false;
             if (!doc || !deps || !deps.state) return;
             var s = deps.state;
-            if (s.domain !== "anime" || s.tab !== "dashboard") return;
+            if ((s.domain !== "anime" && s.domain !== "movies") || s.tab !== "dashboard") return;
             var records = (s.bootstrap && Array.isArray(s.bootstrap.records)) ? s.bootstrap.records : [];
             var candidates = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5, s.userWatchState) : [];
             var self = this;
@@ -8202,7 +8303,7 @@
                   self._heroTimer = null;
                 }
                 self._heroTimer = setInterval(function () {
-                  if (self._heroPaused || s.tab !== "dashboard" || s.domain !== "anime" || s.search?.open || s.detail?.open || s.player?.open) return;
+                  if (self._heroPaused || s.tab !== "dashboard" || (s.domain !== "anime" && s.domain !== "movies") || s.search?.open || s.detail?.open || s.player?.open) return;
                   applyHeroSlide((Number(s.heroIdx) || 0) + 1);
                 }, rotateMs);
               };
@@ -8388,25 +8489,27 @@
                     { releases: o.releases }
                   )
                 : "";
+            var dom = o.domain || safeBoot.domain || "anime";
+            var isMovDom = dom === "movies";
             return (
               onboardingHtml +
-              this.renderSpotlight(spotlightInput, o.heroIdx || 0) +
+              this.renderSpotlight(spotlightInput, o.heroIdx || 0, dom) +
               (ongoing.length > 0 ? this.renderCarouselSection("Up Next", ongoing, { actionId: "home-see-continue-btn", actionLabel: "Continue Watching (" + ongoing.length + ") →", showProgress: true, releases: o.releases }) : "") +
               becauseHtml +
-              this.renderCarouselSection("Plan to Watch", watchLater, { actionId: "home-see-plan-btn", actionLabel: "See all →", emptyHtml: '<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new anime.</div>', releases: o.releases }) +
+              this.renderCarouselSection("Plan to Watch", watchLater, { actionId: "home-see-plan-btn", actionLabel: "See all →", emptyHtml: '<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new ' + (isMovDom ? "movies &amp; shows" : "anime") + ".</div>", releases: o.releases }) +
               (favs.length > 0 ? this.renderCarouselSection("♥ Favorites", favs, { actionId: "home-see-favorites-btn", actionLabel: "View Favorites (" + favs.length + ") →", releases: o.releases }) : "") +
               (topRatedCompleted.length > 0 ? this.renderCarouselSection("Top Rated & Completed", topRatedCompleted, { actionId: "home-see-completed-btn", actionLabel: "See all →", releases: o.releases }) : "") +
               (extra.topRated.length > 0 ? this.renderCarouselSection("Top Rated", extra.topRated, { releases: o.releases }) : "") +
               (extra.recentlyAdded.length > 0 ? this.renderCarouselSection("Recently Added", extra.recentlyAdded, { releases: o.releases }) : "") +
               extra.genreRows.map(function (g) { return self.renderCarouselSection(g.genre, g.records, { releases: o.releases }); }).join("") +
               '<section class="home-stats-strip" aria-label="Watchlist Summary">' +
-              '<div class="home-stat-pill"><div class="home-stat-label">Seasons</div><div class="home-stat-val">' + (kpis.total_seasons ?? records.length) + "</div></div>" +
+              '<div class="home-stat-pill"><div class="home-stat-label">' + (isMovDom ? "Titles" : "Seasons") + '</div><div class="home-stat-val">' + (kpis.total_seasons ?? records.length) + "</div></div>" +
               '<div class="home-stat-pill"><div class="home-stat-label">Completed</div><div class="home-stat-val">' + (kpis.completed_anime ?? 0) + "</div></div>" +
-              '<div class="home-stat-pill"><div class="home-stat-label">Episodes</div><div class="home-stat-val">' + (kpis.episodes_watched ?? 0) + "</div></div>" +
+              '<div class="home-stat-pill"><div class="home-stat-label">' + (isMovDom ? "Watched" : "Episodes") + '</div><div class="home-stat-val">' + (kpis.episodes_watched ?? 0) + "</div></div>" +
               '<div class="home-stat-pill"><div class="home-stat-label">Hours</div><div class="home-stat-val">' + (kpis.hours_watched ?? 0) + "</div></div>" +
               '<div class="home-stat-pill"><div class="home-stat-label">Ongoing</div><div class="home-stat-val">' + (kpis.active_series ?? ongoing.length) + "</div></div>" +
               '<div class="home-stat-pill"><div class="home-stat-label">Avg ★</div><div class="home-stat-val">' + (kpis.average_rating ?? 0) + "</div></div></section>" +
-              '<section class="home-meta-bar"><span>Sheet Slots: <strong>' + (cap.used_slots ?? records.length) + "/" + (cap.total_slots ?? 69) + "</strong> (Reserved " + (cap.reserved_remaining ?? 0) + " free)</span>" +
+              '<section class="home-meta-bar"><span>' + (isMovDom ? "Movies Watchlist" : "Sheet Slots") + ": <strong>" + (cap.used_slots ?? records.length) + (isMovDom ? " saved" : "/" + (cap.total_slots ?? 69)) + "</strong>" + (isMovDom ? "" : " (Reserved " + (cap.reserved_remaining ?? 0) + " free)") + "</span>" +
               "<span>" + (o.proxyReady ? "HLS Proxy: Mode A Ready" : "Mode B Iframe") + ' • <button id="dash-open-proxy-btn" type="button" class="link-btn">Configure ⚙</button></span></section>'
             );
           },
@@ -9076,13 +9179,19 @@
           _watchStateSyncTimer: null,
           persistUserWatchState: function (stateObj, patch, opts) {
             var immediate = Boolean(opts && opts.immediate);
-            stateObj.userWatchState = ClientCache.updateUserWatchState(patch || {}, stateObj.userWatchState);
+            var isMov = Boolean(stateObj && stateObj.domain === "movies");
+            var wsKey = isMov ? AppConfig.CACHE.MOVIE_WATCH_STATE_KEY : AppConfig.CACHE.USER_WATCH_STATE_KEY;
+            var rpcName = isMov ? "saveMovieUserWatchState" : "saveUserWatchState";
+            stateObj.userWatchState = ClientCache.updateUserWatchState(patch || {}, stateObj.userWatchState, wsKey);
+            if (stateObj.domainData && stateObj.domainData[stateObj.domain || "anime"]) {
+              stateObj.domainData[stateObj.domain || "anime"].userWatchState = stateObj.userWatchState;
+            }
             var payload = {
               lastWatched: stateObj.userWatchState.lastWatched,
               playerPrefs: stateObj.userWatchState.playerPrefs,
             };
             var sendNow = function () {
-              Reliability.invokeGasWithRetry("saveUserWatchState", [payload], "", {}).catch(function () {});
+              Reliability.invokeGasWithRetry(rpcName, [payload], "", {}).catch(function () {});
             };
             if (this._watchStateSyncTimer !== null) {
               clearTimeout(this._watchStateSyncTimer);
@@ -9134,11 +9243,17 @@
                 (p.metaItem && p.metaItem.poster_url) ||
                 ""
             );
+            var pType = String(p.mediaType || (rec && rec.media_type) || (p.metaItem && p.metaItem.media_type) || "").toLowerCase();
+            var isMovPlayer = pType === "movie" || pType === "tv" || Boolean(p.tmdbId || (rec && rec.tmdb_id) || (p.metaItem && p.metaItem.tmdb_id));
+            var pTmdbId = String(p.tmdbId || (rec && rec.tmdb_id) || (p.metaItem && p.metaItem.tmdb_id) || "").replace(/[^0-9]/g, "");
+            var pSeason = pType === "tv" ? Math.max(1, Number(p.season || (rec && rec.current_season) || (p.metaItem && p.metaItem.season_number)) || 1) : 0;
             var sourceUrl = ClientCache._safeWatchUrl(
               (rec && rec.catalogue_source_url) ||
                 (p.data && p.data.source_page_url) ||
                 (p.metaItem && (p.metaItem.watch_url || p.metaItem.source_url)) ||
-                buildAnikotoWatchUrl(animeOpts.slug)
+                (isMovPlayer && pTmdbId
+                  ? "https://netmirror.live/watch-tmdb/" + pTmdbId + "?type=" + (pType === "tv" ? "tv&se=" + pSeason + "&ep=" + Math.max(1, Number(p.episode) || 1) : "movie")
+                  : buildAnikotoWatchUrl(animeOpts.slug))
             );
             var patch = {
               animeOpts: animeOpts,
@@ -9149,9 +9264,9 @@
                 playbackSpeed: Number(p.playbackRate) || 1,
               },
             };
-            if (includeLastWatched && (animeOpts.title || animeOpts.slug)) {
+            if (includeLastWatched && (animeOpts.title || animeOpts.slug || pTmdbId)) {
               patch.lastWatched = {
-                name: animeOpts.title || animeOpts.slug,
+                name: animeOpts.title || animeOpts.slug || ("TMDB #" + pTmdbId),
                 rowNumber: (rec && rec.row_number) || null,
                 slug: animeOpts.slug || "",
                 sourceUrl: sourceUrl,
@@ -9160,6 +9275,11 @@
                 posterUrl: posterUrl,
                 updatedAt: Date.now(),
               };
+              if (isMovPlayer) {
+                patch.lastWatched.mediaType = pType === "tv" ? "tv" : "movie";
+                patch.lastWatched.tmdbId = pTmdbId;
+                patch.lastWatched.season = pSeason;
+              }
             }
             return patch;
           },
@@ -9310,14 +9430,21 @@
                 e.stopPropagation();
                 var lw = stateObj.userWatchState && stateObj.userWatchState.lastWatched;
                 if (!lw) return;
+                var isMovLw = Boolean(lw.tmdbId || lw.mediaType === "movie" || lw.mediaType === "tv" || stateObj.domain === "movies");
                 void openWatchPlayer({
-                  title: lw.name || lw.slug,
+                  title: lw.name || lw.slug || ("TMDB #" + (lw.tmdbId || "")),
                   episode: Math.max(1, Number(lw.episode) || 1),
                   slug: lw.slug || "",
+                  mediaType: isMovLw ? (lw.mediaType === "tv" ? "tv" : "movie") : "anime",
+                  tmdbId: lw.tmdbId || "",
+                  season: lw.season || 1,
                   autoResume: true,
                   metaItem: {
                     title: lw.name || lw.slug,
-                    source_url: lw.sourceUrl || buildAnikotoWatchUrl(lw.slug) || null,
+                    media_type: isMovLw ? (lw.mediaType === "tv" ? "tv" : "movie") : undefined,
+                    tmdb_id: lw.tmdbId || undefined,
+                    season_number: lw.season || undefined,
+                    source_url: lw.sourceUrl || (isMovLw ? null : buildAnikotoWatchUrl(lw.slug)) || null,
                     episode_count: lw.totalEpisodes || null,
                     poster_url: lw.posterUrl || null,
                     slug: lw.slug || "",
@@ -9333,16 +9460,469 @@
                 if (e && typeof e.stopPropagation === "function") e.stopPropagation();
                 var lw = stateObj.userWatchState && stateObj.userWatchState.lastWatched;
                 if (!lw) return;
+                var isMovLw = Boolean(lw.tmdbId || lw.mediaType === "movie" || lw.mediaType === "tv" || stateObj.domain === "movies");
                 DetailModal.openFromCatalog({
-                  title: lw.name || lw.slug,
+                  title: lw.name || lw.slug || ("TMDB #" + (lw.tmdbId || "")),
                   slug: lw.slug || "",
-                  source_url: lw.sourceUrl || buildAnikotoWatchUrl(lw.slug) || null,
-                  watch_url: lw.sourceUrl || buildAnikotoWatchUrl(lw.slug) || null,
+                  media_type: isMovLw ? (lw.mediaType === "tv" ? "tv" : "movie") : undefined,
+                  tmdb_id: lw.tmdbId || undefined,
+                  season_number: lw.season || undefined,
+                  source_url: lw.sourceUrl || (isMovLw ? null : buildAnikotoWatchUrl(lw.slug)) || null,
+                  watch_url: lw.sourceUrl || (isMovLw ? null : buildAnikotoWatchUrl(lw.slug)) || null,
                   poster_url: lw.posterUrl || null,
                   episode_count: lw.totalEpisodes || null,
                 });
               };
             });
+          },
+        };
+
+        var MoviesModule = {
+          readActiveMode: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              var raw = ls && typeof ls.getItem === "function" ? ls.getItem(AppConfig.CACHE.ACTIVE_MODE_KEY) : "";
+              return raw === "movies" ? "movies" : "anime";
+            } catch (_e) {
+              return "anime";
+            }
+          },
+          writeActiveMode: function (mode) {
+            var clean = mode === "movies" ? "movies" : "anime";
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") ls.setItem(AppConfig.CACHE.ACTIVE_MODE_KEY, clean);
+            } catch (_e) {}
+            return clean;
+          },
+          isMovies: function (domainOrState) {
+            if (!domainOrState) return false;
+            if (typeof domainOrState === "string") return domainOrState === "movies";
+            return domainOrState.domain === "movies" || domainOrState.activeMode === "movies";
+          },
+          getCacheKey: function (domain) {
+            return domain === "movies" ? AppConfig.CACHE.MOVIES_BOOTSTRAP_KEY : AppConfig.CACHE.BOOTSTRAP_KEY;
+          },
+          getWatchStateKey: function (domain) {
+            return domain === "movies" ? AppConfig.CACHE.MOVIE_WATCH_STATE_KEY : AppConfig.CACHE.USER_WATCH_STATE_KEY;
+          },
+          getBootRpc: function (domain) {
+            return domain === "movies" ? "getMoviesBootstrapData" : "getOmniverseWebAppBootstrap";
+          },
+          getAddRpc: function (domain) {
+            return domain === "movies" ? "addMovie" : "omniverseAddAnime";
+          },
+          getUpdateRpc: function (domain) {
+            return domain === "movies" ? "updateMovie" : "omniverseUpdateAnime";
+          },
+          getDeleteRpc: function (domain) {
+            return domain === "movies" ? "deleteMovie" : "omniverseDeleteAnime";
+          },
+          getSearchRpc: function (domain) {
+            return domain === "movies" ? "movieSearchCatalog" : "watchSearchAnime";
+          },
+          buildNetMirrorUrl: function (tmdbId, mediaType, season, episode) {
+            var id = String(tmdbId || "").replace(/[^0-9]/g, "");
+            if (!id) return "";
+            var tp = String(mediaType || "").toLowerCase() === "tv" ? "tv" : "movie";
+            var base = "https://netmirror.live/watch-tmdb/" + id + "?type=" + tp;
+            if (tp === "tv") {
+              base += "&se=" + Math.max(1, Number(season) || 1) + "&ep=" + Math.max(1, Number(episode) || 1);
+            }
+            return base;
+          },
+          normalizeCatalogItems: function (list) {
+            return (Array.isArray(list) ? list : []).map(function (it) {
+              if (!it || typeof it !== "object") return it;
+              var tp = String(it.media_type || "").toLowerCase() === "tv" ? "tv" : "movie";
+              var tmdbId = String(it.tmdb_id || "").replace(/[^0-9]/g, "");
+              return Object.assign({}, it, {
+                external_id: it.external_id || it.id || ("tmdb:" + tp + ":" + (tmdbId || it.title || "")),
+                media_type: tp,
+                tmdb_id: tmdbId,
+              });
+            });
+          },
+          switchDomain: function (stateObj, targetDomain, deps) {
+            var nextDom = targetDomain === "movies" ? "movies" : "anime";
+            var prevDom = stateObj.domain === "movies" ? "movies" : "anime";
+            if (!stateObj.domainData) {
+              stateObj.domainData = {
+                anime: { bootstrap: null, userWatchState: ClientCache.readUserWatchState(AppConfig.CACHE.USER_WATCH_STATE_KEY), loaded: false },
+                movies: { bootstrap: null, userWatchState: ClientCache.readUserWatchState(AppConfig.CACHE.MOVIE_WATCH_STATE_KEY), loaded: false },
+              };
+            }
+            stateObj.domainData[prevDom] = Object.assign({}, stateObj.domainData[prevDom], {
+              bootstrap: stateObj.bootstrap,
+              userWatchState: stateObj.userWatchState,
+            });
+            stateObj.domain = nextDom;
+            stateObj.activeMode = this.writeActiveMode(nextDom);
+            stateObj.heroIdx = 0;
+            stateObj.catalogResults = [];
+            stateObj.catalogError = null;
+            stateObj.discoverResults = [];
+            stateObj.discoverError = null;
+            stateObj.search.results = [];
+            stateObj.search.error = null;
+            stateObj.loadError = null;
+            var bucket = stateObj.domainData[nextDom] || {};
+            var cachedBoot = bucket.bootstrap || ClientCache.readBootstrap(this.getCacheKey(nextDom));
+            stateObj.bootstrap = cachedBoot ? deps.normalizeBootstrapPayload(cachedBoot) : null;
+            stateObj.userWatchState = bucket.userWatchState || ClientCache.readUserWatchState(this.getWatchStateKey(nextDom));
+            stateObj.loading = !stateObj.bootstrap;
+            if (!bucket.loaded) {
+              void deps.loadBootstrap(Boolean(stateObj.bootstrap), nextDom);
+            }
+          },
+          renderSearchEmptyHtml: function (domain, q) {
+            if (q !== undefined && q !== null && String(q).trim().length > 0 && String(q).trim().length < 2) {
+              return '<div class="empty-box">Type at least 2 characters to search ' + (domain === "movies" ? "Movies &amp; TV (or paste TMDB ID / NetMirror URL)." : "Anikoto.") + "</div>";
+            }
+            if (domain === "movies") {
+              return (
+                '<div class="empty-box">' +
+                '<div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:6px;">Search Movies &amp; TV Shows</div>' +
+                '<div>Search by title, TMDB ID, or paste a <code>netmirror.live/watch-tmdb/...</code> link.</div>' +
+                '<div class="search-quick-chips">' +
+                '<button type="button" class="pill-btn" data-search-suggest="Inception">Inception</button>' +
+                '<button type="button" class="pill-btn" data-search-suggest="Breaking Bad">Breaking Bad</button>' +
+                '<button type="button" class="pill-btn" data-search-suggest="Interstellar">Interstellar</button>' +
+                '<button type="button" class="pill-btn" data-search-suggest="Stranger Things">Stranger Things</button>' +
+                "</div></div>"
+              );
+            }
+            return (
+              '<div class="empty-box">' +
+              '<div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:6px;">Search Anikoto</div>' +
+              "<div>Live Anikoto search showing all matching anime in Anikoto&apos;s result order.</div>" +
+              '<div class="search-quick-chips">' +
+              '<button type="button" class="pill-btn" data-search-suggest="Dandadan">Dandadan</button>' +
+              '<button type="button" class="pill-btn" data-search-suggest="Solo Leveling">Solo Leveling</button>' +
+              '<button type="button" class="pill-btn" data-search-suggest="Sakamoto Days">Sakamoto Days</button>' +
+              '<button type="button" class="pill-btn" data-search-suggest="Kaiju No. 8">Kaiju No. 8</button>' +
+              "</div></div>"
+            );
+          },
+          renderDiscoverPageHtml: function (stateObj, cardRenderer) {
+            var isMov = this.isMovies(stateObj);
+            return (
+              '<div class="panel-card">' +
+              "<h3>" + (isMov ? "NetMirror + TMDB Movies &amp; TV Search" : "Anikoto + Kitsu Anime Search") + "</h3>" +
+              '<form id="discover-form" class="kitsu-row">' +
+              '<input id="discover-query-input" type="search" value="' + esc(stateObj.discoverQuery) + '" placeholder="' +
+              (isMov ? "Search movies, web series, TMDB ID, or netmirror.live link..." : "Search anime to stream or track (e.g. Frieren, Dandadan)...") + '" />' +
+              '<button type="submit" class="btn-primary"' + (stateObj.discoverLoading ? " disabled" : "") + ">" +
+              (stateObj.discoverLoading ? "Searching..." : "Search") +
+              "</button></form></div>" +
+              (stateObj.discoverError ? '<div class="alert-error">' + esc(stateObj.discoverError) + "</div>" : "") +
+              '<div class="cards-grid">' + (stateObj.discoverResults || []).map(cardRenderer).join("") + "</div>"
+            );
+          },
+          renderHealthMoviesHtml: function (stateObj, statsHtml, backupHtml, healthCardHtml) {
+            var cfg = stateObj.movieProviderConfig || { configured: false };
+            var count = (stateObj.bootstrap && stateObj.bootstrap.records ? stateObj.bootstrap.records.length : 0);
+            return (
+              statsHtml +
+              backupHtml +
+              '<div class="panel-card"><div class="section-header" style="margin:0;"><div>' +
+              '<h3 style="margin:0;">Movies &amp; TV Diagnostics</h3>' +
+              '<p class="hero-sub">Standalone Apps Script → Movies Watchlist</p></div>' +
+              '<div class="btn-group">' +
+              (AppConfig.FEATURES.USER_SETTINGS ? '<button id="health-open-settings-btn" type="button" class="btn-ghost">⚙ Settings</button>' : "") +
+              '<button id="health-open-provider-btn" type="button" class="btn-ghost">⚙ TMDB / Proxy</button>' +
+              '<button id="refresh-movies-health-btn" type="button" class="btn-ghost">↻ Sync Movies</button>' +
+              "</div></div></div>" +
+              '<div class="panels-grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">' +
+              '<div class="panel-card"><h3>Movies Watchlist Status</h3><dl class="diag-dl">' +
+              '<div class="diag-row"><dt>Sheet Tab</dt><dd>Movies Watchlist</dd></div>' +
+              '<div class="diag-row"><dt>Tracked Titles</dt><dd>' + count + "</dd></div>" +
+              '<div class="diag-row"><dt>Watch Provider</dt><dd>NetMirror (netmirror.live)</dd></div>' +
+              '<div class="diag-row"><dt>Metadata Mode</dt><dd>' + (cfg.configured ? "TMDB v3 + NetMirror" : "Zero-Key NetMirror") + "</dd></div>" +
+              "</dl></div></div>" +
+              healthCardHtml
+            );
+          },
+          renderDetailMovieMetaHtml: function (d, rec, curEp, totalEp, pct) {
+            var isTv = d.mediaType === "tv" || (rec && rec.media_type === "tv");
+            var seasons = (d.episodesData && Array.isArray(d.episodesData.seasons) ? d.episodesData.seasons : []) || [];
+            var curSeason = Number(d.selectedSeason || (rec && rec.current_season) || 1);
+            var seasonPicker = "";
+            if (isTv && seasons.length > 0) {
+              seasonPicker =
+                '<div class="detail-badges-row" style="margin-top:8px;">' +
+                '<label style="display:inline-flex;align-items:center;gap:8px;font-size:12px;font-weight:700;color:var(--text);">Season' +
+                '<select id="detail-season-select" class="select-input" style="padding:4px 8px;font-size:12px;">' +
+                seasons.map(function (s) {
+                  var sn = Number(s.season_number) || 1;
+                  return '<option value="' + sn + '"' + (sn === curSeason ? " selected" : "") + ">" + esc(s.name || ("Season " + sn)) + " (" + (s.episode_count || "?") + " eps)</option>";
+                }).join("") +
+                "</select></label></div>";
+            } else if (isTv) {
+              seasonPicker = '<div class="detail-badges-row" style="margin-top:8px;"><span class="tag">Season ' + curSeason + "</span></div>";
+            }
+            var progLabel = isTv ? "S" + curSeason + " • Ep " + curEp + " / " + (totalEp || "?") : "Status: " + esc((rec && rec.status) || "Movie");
+            var runtimeBadge = !isTv && d.episodesData && d.episodesData.runtime ? '<span class="tag">' + d.episodesData.runtime + " min</span>" : "";
+            return {
+              seasonPickerHtml: seasonPicker,
+              runtimeBadgeHtml: runtimeBadge,
+              progressLabel: progLabel,
+            };
+          },
+          syncAnimeModalForDomain: function (domain, record, prefill) {
+            var isMov = domain === "movies";
+            var box = document.getElementById("form-movies-fields");
+            if (box) box.classList.toggle("hidden", !isMov);
+            var setText = function (id, txt) { var el = document.getElementById(id); if (el) el.textContent = txt; };
+            var setVal = function (id, v) { var el = document.getElementById(id); if (el) el.value = v; };
+            var kitsuInp = document.getElementById("modal-kitsu-query");
+            if (kitsuInp) {
+              kitsuInp.placeholder = isMov
+                ? "Quick pre-fill from TMDB / NetMirror (e.g. Inception)..."
+                : "Quick pre-fill from Kitsu (e.g. Dandadan)...";
+            }
+            setText("form-name-label", isMov ? "Title *" : "Anime Name *");
+            setText("form-ep-total-label", isMov ? "Total Eps" : "Season Eps");
+            setText("form-submit-btn", isMov ? "Save Title" : "Save Anime");
+            if (isMov) {
+              if (record) {
+                setText("anime-modal-title", "Edit Movies Row " + record.row_number);
+                setText("anime-modal-subtitle", "Movies Watchlist • Optimistic row lock");
+                setVal("form-media-type", record.media_type === "tv" ? "tv" : "movie");
+                setVal("form-season", String(record.current_season !== undefined ? record.current_season : (record.media_type === "tv" ? 1 : 0)));
+                setVal("form-tmdb-id", record.tmdb_id || "");
+              } else {
+                var pType = prefill && prefill.media_type === "tv" ? "tv" : "movie";
+                setText("anime-modal-title", "Add Movie / TV Show");
+                setText("anime-modal-subtitle", "Adds to Movies Watchlist tab • NetMirror ready");
+                setVal("form-media-type", pType);
+                setVal("form-season", pType === "tv" ? String((prefill && prefill.season_number) || 1) : "0");
+                setVal("form-tmdb-id", (prefill && prefill.tmdb_id) || "");
+                if (!prefill) {
+                  setVal("form-ep-total", pType === "movie" ? "1" : "10");
+                  setVal("form-platform", "NetMirror");
+                }
+              }
+            } else {
+              setText("form-submit-btn", "Save Anime");
+            }
+          },
+          bindProxyModalTmdb: function (doc, deps) {
+            var saveBtn = doc.getElementById("tmdb-save-btn");
+            var clearBtn = doc.getElementById("tmdb-clear-btn");
+            var inp = doc.getElementById("tmdb-key-input");
+            var statusEl = doc.getElementById("tmdb-provider-status");
+            var updateUi = function (cfg) {
+              deps.state.movieProviderConfig = cfg || { configured: false, hasKey: false };
+              if (statusEl) {
+                statusEl.textContent = cfg && cfg.configured
+                  ? "✓ TMDB API Key active (Posters + Seasons enabled)"
+                  : "Using zero-key NetMirror search fallback";
+              }
+              if (inp) inp.placeholder = cfg && cfg.configured ? "Key saved (enter new key to replace)" : "Leave blank for zero-key NetMirror fallback";
+            };
+            updateUi(deps.state.movieProviderConfig);
+            deps.gasCall("getMovieProviderConfig", [], "").then(updateUi).catch(function () {});
+            if (saveBtn) {
+              saveBtn.onclick = function () {
+                var keyVal = inp ? inp.value.trim() : "";
+                if (!keyVal) {
+                  deps.pushToast("error", "Enter a TMDB API key or click Clear TMDB.");
+                  return;
+                }
+                deps.gasCall("saveMovieProviderConfig", [keyVal], "Saving TMDB API Key...").then(function (res) {
+                  if (inp) inp.value = "";
+                  updateUi(res);
+                  deps.pushToast("success", (res && res.message) || "TMDB API Key saved.");
+                }).catch(function (err) {
+                  deps.pushToast("error", err && err.message ? err.message : "Failed to save TMDB key.");
+                });
+              };
+            }
+            if (clearBtn) {
+              clearBtn.onclick = function () {
+                deps.gasCall("saveMovieProviderConfig", [""], "Clearing TMDB API Key...").then(function (res) {
+                  if (inp) inp.value = "";
+                  updateUi(res);
+                  deps.pushToast("success", (res && res.message) || "TMDB API Key cleared.");
+                }).catch(function (err) {
+                  deps.pushToast("error", err && err.message ? err.message : "Failed to clear TMDB key.");
+                });
+              };
+            }
+          },
+        };
+
+        var RenderCards = {
+          renderAnimeCard: function (rec, stateObj) {
+            var safeName = String((rec && rec.name) || "Untitled");
+            var initials = safeName.split(/\s+/).slice(0, 2).map(function (w) { return w[0] || ""; }).join("").toUpperCase() || "?";
+            var ratingTxt = formatRatingText(rec && rec.rating);
+            var isUpdating = Boolean(stateObj.updatingRows && stateObj.updatingRows[rec.row_number]);
+            var canInc = !isUpdating && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season;
+            var resumeEp = resolveResumeEpisode(rec);
+            var watchLabel = rec.media_type === "movie"
+              ? (rec.status === "Completed" ? "▶ Rewatch Movie" : rec.status === "Ongoing" ? "▶ Resume Movie" : "▶ Play Movie")
+              : rec.status === "Ongoing" && rec.episode_watching_now > 0
+              ? "▶ Resume Ep " + resumeEp
+              : "▶ Watch Now";
+            var customTagBadges = CustomLists.renderTagBadgesHtml(
+              CustomLists.getTagsForName(rec.name, stateObj.bootstrap && stateObj.bootstrap.custom_lists)
+            );
+            var progTxt = rec.media_type === "movie"
+              ? (rec.status === "Completed" ? "Movie • Watched" : "Movie")
+              : rec.media_type === "tv"
+              ? "S" + (rec.current_season || 1) + " Ep " + rec.episode_watching_now + " / " + (rec.episodes_in_season || "?")
+              : "Ep " + rec.episode_watching_now + " / " + (rec.episodes_in_season || "?");
+            return (
+              '<article class="anime-card" data-detail-row="' + rec.row_number + '" role="button" tabindex="0" aria-label="View details for ' + esc(safeName) + '">' +
+              '<div class="poster-box">' +
+              (rec.resolved_poster_url
+                ? '<img src="' + esc(rec.resolved_poster_url) + '" alt="' + esc(safeName) + '" loading="lazy" />'
+                : '<span class="poster-initials">' + esc(initials) + '</span><span class="poster-row">Row ' + rec.row_number + "</span>") +
+              (ratingTxt ? '<span class="rating-pill">★ ' + ratingTxt + "</span>" : "") +
+              '</div><div class="card-body"><div><div class="card-top"><h4 class="card-title">' + esc(safeName) + "</h4>" +
+              '<span class="status-badge ' + statusBadgeClass(rec.status) + '">' + esc(rec.status) + "</span></div>" +
+              ReleaseTracker.renderBadgeHtml(rec, stateObj.releases, false) +
+              '<div class="meta-row">' +
+              (rec.platform ? '<span class="tag">' + esc(rec.platform) + "</span>" : "") +
+              (rec.genre ? "<span>" + esc(rec.genre) + "</span>" : "") +
+              (rec.catalogue_release_year ? "<span>• " + rec.catalogue_release_year + "</span>" : "") +
+              "</div>" + customTagBadges +
+              (rec.notes ? '<p class="notes-line">' + esc(rec.notes) + "</p>" : "") +
+              '</div><div><div class="progress-row"><span>' + progTxt + "</span><span>" + Math.round(rec.progress_percent) + '%</span></div>' +
+              '<div class="progress-track"><div class="progress-fill" style="width:' + Math.min(100, Math.max(0, rec.progress_percent)) + '%"></div></div>' +
+              '<div class="card-actions"><div class="btn-group">' +
+              '<button type="button" class="btn-watch" data-watch-row="' + rec.row_number + '">' + watchLabel + "</button>" +
+              '<button type="button" class="btn-chip btn-chip-cyan" data-inc-row="' + rec.row_number + '"' + (canInc ? "" : " disabled") + ">" +
+              (isUpdating ? "Saving..." : rec.media_type === "movie" ? "✓ Done" : "+1 Ep") +
+              "</button></div></div></div></div></article>"
+            );
+          },
+          renderUniversalCatalogCard: function (item, stateObj) {
+            var busyPrefix = item.external_id + ":";
+            var isBusy = Boolean(stateObj.addingCatalogKey && stateObj.addingCatalogKey.indexOf(busyPrefix) === 0);
+            var matchedRec = SearchMatcherCore.findExactRecord(item, (stateObj.bootstrap && stateObj.bootstrap.records) || []);
+            var sheetPillText = "";
+            if (matchedRec) {
+              if (matchedRec.status === "Plan to Watch") sheetPillText = "Watch Later";
+              else if (matchedRec.status === "Ongoing" && matchedRec.episode_watching_now > 0) {
+                sheetPillText = matchedRec.media_type === "tv"
+                  ? "Ongoing • S" + (matchedRec.current_season || 1) + " E" + matchedRec.episode_watching_now
+                  : "Ongoing • Ep " + matchedRec.episode_watching_now;
+              } else sheetPillText = matchedRec.status;
+            }
+            var isMovItem = Boolean(item.tmdb_id || item.media_type === "movie" || item.media_type === "tv");
+            var badgeHtml = matchedRec
+              ? '<span class="status-badge ' + statusBadgeClass(matchedRec.status) + '">' + esc(sheetPillText) + "</span>"
+              : isMovItem
+              ? '<span class="status-badge ' + (item.media_type === "tv" ? "status-ongoing" : "status-completed") + '">' + (item.media_type === "tv" ? "TV" : "MOVIE") + "</span>"
+              : item.dub_available
+              ? '<span class="status-badge status-ongoing">SUB/DUB</span>'
+              : item.watch_available
+              ? '<span class="status-badge status-plan">SUB</span>'
+              : "";
+            var audioParts = [];
+            if (!isMovItem) {
+              if (item.sub_count !== null && item.sub_count !== undefined) audioParts.push("SUB " + item.sub_count);
+              else if (item.sub_available || item.watch_available) audioParts.push("SUB");
+              if (item.dub_count !== null && item.dub_count !== undefined && item.dub_count > 0) audioParts.push("DUB " + item.dub_count);
+              else if (item.dub_available) audioParts.push("DUB");
+            }
+            var audioTag = isMovItem
+              ? '<span class="tag">' + esc(item.provider || "NetMirror") + "</span>"
+              : audioParts.length
+              ? '<span class="tag">' + esc(audioParts.join(" • ")) + "</span>"
+              : "";
+            var watchHref = item.watch_url || item.source_url || (item.slug ? "https://anikoto.cz/watch/" + item.slug : "");
+            var slugTag = isMovItem
+              ? (item.tmdb_id ? '<span class="tag">TMDB #' + esc(item.tmdb_id) + "</span>" : "")
+              : item.slug
+              ? '<a class="tag" href="' + esc(watchHref) + '" target="_blank" rel="noopener noreferrer" title="Open on Anikoto" style="text-decoration:none;color:#93c5fd;">/' + esc(item.slug) + "</a>"
+              : "";
+            var metaCount = isMovItem
+              ? (item.media_type === "tv" ? (item.season_count || 1) + "S" : "Film")
+              : (item.episode_count !== null && item.episode_count !== undefined ? item.episode_count + " eps" : "? eps");
+            return (
+              '<article class="anime-card" data-detail-ext="' + esc(item.external_id) + '" role="button" tabindex="0" aria-label="View details for ' + esc(item.title) + '">' +
+              '<div class="poster-box">' +
+              (item.poster_url ? '<img src="' + esc(item.poster_url) + '" alt="' + esc(item.title) + '" loading="lazy" />' : '<span class="poster-row">No Art</span>') +
+              (item.rating !== null && item.rating !== undefined ? '<span class="rating-pill">★ ' + Number(item.rating).toFixed(1) + "</span>" : "") +
+              '</div><div class="card-body"><div><div class="card-top"><h4 class="card-title">' + esc(item.title) + "</h4>" + badgeHtml + "</div>" +
+              '<div class="meta-row">' + audioTag + "<span>" + metaCount + "</span>" +
+              (item.release_year ? "<span>• " + item.release_year + "</span>" : "") +
+              slugTag +
+              (item.genres || []).slice(0, 3).map(function (g) { return '<span class="tag">' + esc(g) + "</span>"; }).join("") +
+              "</div>" +
+              (item.synopsis ? '<p class="notes-line">' + esc(item.synopsis) + "</p>" : "") +
+              '</div><div class="card-actions"><div class="btn-group">' +
+              '<button type="button" class="btn-watch" data-watch-ext-id="' + esc(item.external_id) + '">▶ Watch Now</button>' +
+              (matchedRec
+                ? '<button type="button" class="btn-chip btn-chip-indigo" data-detail-open-ext="' + esc(item.external_id) + '">Details</button>'
+                : '<button type="button" class="btn-chip btn-chip-indigo" data-qadd-id="' + esc(item.external_id) + '" data-qadd-status="Plan to Watch"' + (isBusy ? " disabled" : "") + ">" +
+                  (stateObj.addingCatalogKey === item.external_id + ":Plan to Watch" ? "Adding..." : "+ Watch Later") + "</button>") +
+              "</div></div></div></article>"
+            );
+          },
+          renderUniversalDiscoverSection: function (query, stateObj) {
+            var q = String(query || "").trim();
+            if (!q) return "";
+            if (q.length < 2) {
+              return '<section><div class="section-header"><h3 class="section-title indigo">Discover &amp; Watch Anywhere (0)</h3></div>' +
+                '<div class="empty-box">' + (MoviesModule.isMovies(stateObj) ? "Type at least 2 characters to search Movies &amp; TV (or paste TMDB ID / NetMirror URL)." : "Type at least 2 characters to search Anikoto streams &amp; Kitsu metadata.") + "</div></section>";
+            }
+            var filtered = stateObj.catalogResults || [];
+            var catTitle = MoviesModule.isMovies(stateObj) ? "TMDB + NetMirror Results" : "Anikoto Results";
+            var self = this;
+            return (
+              '<section><div class="section-header"><h3 class="section-title indigo">' + catTitle + " (" + filtered.length + ")</h3>" +
+              '<span class="hero-sub">Tap for details &amp; playback</span></div>' +
+              (stateObj.catalogLoading
+                ? '<div class="empty-box">Searching for "' + esc(q) + '"...</div>'
+                : stateObj.catalogError
+                ? '<div class="alert-error">' + esc(stateObj.catalogError) + "</div>"
+                : filtered.length === 0
+                ? '<div class="empty-box">No titles found for "' + esc(q) + '".</div>'
+                : '<div class="cards-grid">' + filtered.map(function (it) { return self.renderUniversalCatalogCard(it, stateObj); }).join("") + "</div>") +
+              "</section>"
+            );
+          },
+          renderHealthPage: function (stateObj) {
+            var statsHtml = AppConfig.FEATURES.WATCH_STATS && stateObj.bootstrap ? WatchStats.renderHealthStatsHtml(stateObj.bootstrap) : "";
+            var backupHtml = BackupExport.renderPanelHtml(stateObj.bootstrap, stateObj);
+            var scannerHtml = SheetHealthScanner.renderCardHtml(stateObj);
+            if (MoviesModule.isMovies(stateObj)) {
+              return MoviesModule.renderHealthMoviesHtml(stateObj, statsHtml, backupHtml, scannerHtml);
+            }
+            var h = stateObj.health;
+            return (
+              statsHtml +
+              backupHtml +
+              '<div class="panel-card"><div class="section-header" style="margin:0;"><div>' +
+              '<h3 style="margin:0;">System Diagnostics</h3>' +
+              '<p class="hero-sub">Standalone Apps Script → ' + esc(AppConfig.SHEET_NAME) + "</p></div>" +
+              '<div class="btn-group">' +
+              (AppConfig.FEATURES.USER_SETTINGS ? '<button id="health-open-settings-btn" type="button" class="btn-ghost">⚙ Settings</button>' : "") +
+              '<button id="run-health-btn" type="button" class="btn-ghost"' + (stateObj.healthLoading ? " disabled" : "") + ">" +
+              (stateObj.healthLoading ? "Checking..." : "Run Check") + "</button></div></div></div>" +
+              (stateObj.healthError ? '<div class="alert-error">' + esc(stateObj.healthError) + "</div>" : "") +
+              (h
+                ? '<div class="panels-grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">' +
+                  '<div class="panel-card"><h3>Connection Status (' + esc(h.status).toUpperCase() + ')</h3><dl class="diag-dl">' +
+                  '<div class="diag-row"><dt>Connected</dt><dd>' + (h.sheet.connected ? "Yes" : "No") + "</dd></div>" +
+                  '<div class="diag-row"><dt>Spreadsheet ID</dt><dd>' + esc(h.sheet.spreadsheet_id) + "</dd></div>" +
+                  '<div class="diag-row"><dt>Tab</dt><dd>' + esc(h.sheet.tab_name) + "</dd></div>" +
+                  '<div class="diag-row"><dt>Latency</dt><dd>' + (h.sheet.latency_ms !== null ? h.sheet.latency_ms + " ms" : "—") + "</dd></div>" +
+                  '<div class="diag-row"><dt>HLS Proxy</dt><dd>' + (h.watch_proxy && h.watch_proxy.configured ? "Configured" : "Not configured") + "</dd></div>" +
+                  "</dl></div>" +
+                  '<div class="panel-card"><h3>Formula &amp; KPI Protection</h3><dl class="diag-dl">' +
+                  '<div class="diag-row"><dt>B9 Poster MAP/REGEX</dt><dd>' + (h.formulas.b9_valid ? "Valid (" + h.formulas.b9_regex_rules_count + " rules)" : "Missing/Invalid") + "</dd></div>" +
+                  '<div class="diag-row"><dt>F/G Progress Formulas</dt><dd>' + (h.formulas.fg_healthy ? "Healthy" : "Check rows: " + (h.formulas.rows_missing_fg.join(", ") || "Row 9")) + "</dd></div>" +
+                  '<div class="diag-row"><dt>KPI Cells (A5:J5)</dt><dd>' + (h.kpis.valid ? "Valid" : "Check: " + h.kpis.missing_or_invalid.join(", ")) + "</dd></div>" +
+                  "</dl></div></div>"
+                : SkeletonUI.renderHealth()) +
+              scannerHtml
+            );
           },
         };
 
@@ -9352,6 +9932,8 @@
           SkeletonUI: SkeletonUI,
           HomeHelpers: { buildHomeOttRows: buildHomeOttRows },
           HomeFeedCore: HomeFeedCore,
+          Movies: MoviesModule,
+          RenderCards: RenderCards,
           EpisodeListView: EpisodeListView,
           AutoResume: AutoResume,
           AutoWatch: AutoWatch,
@@ -9463,9 +10045,16 @@
         const STATUSES = AppConfig.VALID_STATUSES;
         const ANIME_TAB = AppConfig.SHEET_NAME;
 
+        const MoviesModule = window.OmniverseModules.Movies;
+        const _savedActiveMode = MoviesModule.readActiveMode();
         const _savedWPrefs = WatchlistPrefs.read();
         const state = {
-          domain: "anime",
+          domain: _savedActiveMode,
+          activeMode: _savedActiveMode,
+          domainData: {
+            anime: { bootstrap: null, userWatchState: ClientCache.readUserWatchState(AppConfig.CACHE.USER_WATCH_STATE_KEY), loaded: false },
+            movies: { bootstrap: null, userWatchState: ClientCache.readUserWatchState(AppConfig.CACHE.MOVIE_WATCH_STATE_KEY), loaded: false },
+          },
           tab: UserSettings.getDefaultTab(),
           watchlistFilter: _savedWPrefs.watchlistFilter,
           watchlistListTag: _savedWPrefs.watchlistListTag,
@@ -9497,6 +10086,7 @@
           driveBackupBusy: false,
           proxyConfig: { configured: false, proxyUrl: "", proxyToken: "", hasToken: false },
           proxyConfigLoaded: false,
+          movieProviderConfig: { configured: false, hasKey: false, provider: "netmirror" },
           navStack: [],
           formOpen: false,
           proxyModalOpen: false,
@@ -9510,7 +10100,7 @@
           lastSyncAt: SheetHealthScanner.readLastSync(),
           releases: ReleaseTracker.readCache() || { byRow: {}, byKey: {} },
           releasesChecking: false,
-          userWatchState: ClientCache.readUserWatchState(),
+          userWatchState: ClientCache.readUserWatchState(MoviesModule.getWatchStateKey(_savedActiveMode)),
           syncCount: 0,
           search: {
             open: false,
@@ -9689,19 +10279,20 @@
 
         function canGoBack() {
           if (state.proxyModalOpen || state.player.open || state.formOpen || state.detail.open || state.search.open) return true;
-          if (state.domain === "anime" && state.tab === "dashboard" && state.dashboardQuery.trim()) return true;
-          if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistQuery.trim()) return true;
+          if (state.tab === "dashboard" && state.dashboardQuery.trim()) return true;
+          if (state.tab === "watchlist" && state.watchlistQuery.trim()) return true;
           if (state.navStack.length > 0) return true;
-          return state.domain !== "anime" || state.tab !== "dashboard";
+          return state.tab !== "dashboard";
         }
 
         function navigateTo(next) {
+          const nextDom = next.domain || state.domain || "anime";
           const cur = {
             domain: state.domain,
             tab: state.tab,
             watchlistFilter: state.watchlistFilter,
           };
-          if (cur.domain === next.domain && cur.tab === next.tab && cur.watchlistFilter === next.watchlistFilter) {
+          if (cur.domain === nextDom && cur.tab === next.tab && cur.watchlistFilter === next.watchlistFilter) {
             return;
           }
           state.navStack.push(cur);
@@ -9712,10 +10303,12 @@
               window.history.pushState({ omniverseInternal: true }, "");
             }
           } catch {}
-          state.domain = next.domain;
+          if (nextDom !== state.domain) {
+            MoviesModule.switchDomain(state, nextDom, { normalizeBootstrapPayload, loadBootstrap });
+          }
           state.tab = next.tab;
           state.watchlistFilter = next.watchlistFilter;
-          if (next.tab === "health" && !state.health && !state.healthLoading) {
+          if (next.tab === "health" && state.domain === "anime" && !state.health && !state.healthLoading) {
             void loadHealth();
           }
           render();
@@ -9738,7 +10331,6 @@
           state.catalogResults = [];
           state.catalogError = null;
           state.navStack = [];
-          state.domain = "anime";
           state.tab = "dashboard";
           state.watchlistFilter = "All";
           render();
@@ -9776,13 +10368,13 @@
             SearchOverlay.close(fromPopState);
             return;
           }
-          if (state.domain === "anime" && state.tab === "dashboard" && state.dashboardQuery.trim()) {
+          if (state.tab === "dashboard" && state.dashboardQuery.trim()) {
             state.dashboardQuery = "";
             state.catalogResults = [];
             render();
             return;
           }
-          if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistQuery.trim()) {
+          if (state.tab === "watchlist" && state.watchlistQuery.trim()) {
             state.watchlistQuery = "";
             state.catalogResults = [];
             render();
@@ -9790,7 +10382,9 @@
           }
           if (state.navStack.length > 0) {
             const prev = state.navStack.pop();
-            state.domain = prev.domain;
+            if (prev.domain && prev.domain !== state.domain) {
+              MoviesModule.switchDomain(state, prev.domain, { normalizeBootstrapPayload, loadBootstrap });
+            }
             state.tab = prev.tab;
             state.watchlistFilter = prev.watchlistFilter;
             render();
@@ -9802,8 +10396,7 @@
             } catch {}
             return;
           }
-          if (state.domain !== "anime" || state.tab !== "dashboard") {
-            state.domain = "anime";
+          if (state.tab !== "dashboard") {
             state.tab = "dashboard";
             state.watchlistFilter = "All";
             render();
@@ -9921,42 +10514,57 @@
         }
 
         /* ---------------- Data Actions via google.script.run ---------------- */
-        async function loadBootstrap(refresh = false) {
-          const hadBootstrap = Boolean(state.bootstrap);
-          state.loading = !hadBootstrap;
-          state.loadError = null;
-          render();
+        async function loadBootstrap(refresh = false, targetDomain = null) {
+          const dom = targetDomain || state.domain || "anime";
+          const bucket = state.domainData?.[dom];
+          const activeCache = dom === state.domain ? state.bootstrap : bucket?.bootstrap;
+          const hadBootstrap = Boolean(activeCache);
+          if (dom === state.domain) {
+            state.loading = !hadBootstrap;
+            state.loadError = null;
+            render();
+          }
           try {
-            const boot = await gasCall(
-              "getOmniverseWebAppBootstrap",
-              [],
-              refresh ? "Refreshing Anime Watchlist..." : "Loading Anime Watchlist from Google Sheet..."
-            );
+            const rpc = MoviesModule.getBootRpc(dom);
+            const boot = await gasCall(rpc, [], `${refresh ? "Refreshing" : "Loading"} ${dom === "movies" ? "Movies Watchlist" : "Anime Watchlist"}...`);
             if (!boot || typeof boot !== "object") {
               throw new Error("Empty response from Google Apps Script.");
             }
-            state.bootstrap = normalizeBootstrapPayload(boot);
-            if (boot.userWatchState) {
-              state.userWatchState = ClientCache.mergeRemoteUserWatchState(boot.userWatchState);
+            const normalized = normalizeBootstrapPayload({ ...boot, domain: dom });
+            const wsKey = MoviesModule.getWatchStateKey(dom);
+            const mergedWs = boot.userWatchState
+              ? ClientCache.mergeRemoteUserWatchState(boot.userWatchState, wsKey)
+              : ClientCache.readUserWatchState(wsKey);
+            if (bucket) {
+              bucket.bootstrap = normalized;
+              bucket.userWatchState = mergedWs;
+              bucket.loaded = true;
             }
-            state.lastSyncAt = SheetHealthScanner.recordLastSync(boot.fetched_at || new Date().toISOString());
+            ClientCache.writeBootstrap(normalized, MoviesModule.getCacheKey(dom));
             if (boot.proxyConfig) {
               state.proxyConfig = boot.proxyConfig;
               state.proxyConfigLoaded = true;
             }
-            ClientCache.writeBootstrap(state.bootstrap);
-            void ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast, renderDetail: () => DetailModal.render() }, false);
+            if (boot.providerConfig) state.movieProviderConfig = boot.providerConfig;
+            if (dom === state.domain) {
+              state.bootstrap = normalized;
+              state.userWatchState = mergedWs;
+              state.lastSyncAt = SheetHealthScanner.recordLastSync(boot.fetched_at || new Date().toISOString());
+              if (dom === "anime") {
+                void ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast, renderDetail: () => DetailModal.render() }, false);
+              }
+            }
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Failed to load watchlist.";
-            if (hadBootstrap) {
-              pushToast("error", `Sync refresh failed (showing cached data): ${msg}`);
-            } else {
-              state.loadError = msg;
-              pushToast("error", msg);
+            if (dom === state.domain) {
+              if (hadBootstrap) pushToast("error", `Sync refresh failed (showing cached data): ${msg}`);
+              else { state.loadError = msg; pushToast("error", msg); }
             }
           } finally {
-            state.loading = false;
-            render();
+            if (dom === state.domain) {
+              state.loading = false;
+              render();
+            }
           }
         }
 
@@ -9991,11 +10599,12 @@
           renderSearchSectionsOnly();
 
           const seq = ++catalogSeq;
+          const searchDom = state.domain;
           catalogDebounceTimer = setTimeout(async () => {
             try {
-              const res = await gasCall("watchSearchAnime", [q, 0], "Searching Anikoto...");
+              const res = await gasCall(MoviesModule.getSearchRpc(searchDom), [q, 12], `Searching ${searchDom === "movies" ? "Movies & TV" : "Anikoto"}...`);
               if (seq !== catalogSeq) return;
-              state.catalogResults = res.results || [];
+              state.catalogResults = searchDom === "movies" ? MoviesModule.normalizeCatalogItems(res.results) : (res.results || []);
             } catch (err) {
               if (seq !== catalogSeq) return;
               state.catalogResults = [];
@@ -10021,6 +10630,7 @@
           const recs = state.bootstrap.records;
           const completed = recs.filter((r) => r.status === "Completed").length;
           const episodes = recs.reduce((s, r) => s + (Number(r.episode_watching_now) || 0), 0);
+          const hours = recs.reduce((s, r) => s + (Number(r.episode_watching_now) || 0) * (r.media_type === "tv" ? 0.75 : r.media_type === "movie" ? 2.0 : 0.4), 0);
           const active = recs.filter((r) => r.status === "Ongoing").length;
           const rated = recs.filter((r) => r.rating !== null && r.rating !== undefined);
           const avgRating = rated.length ? Number((rated.reduce((s, r) => s + Number(r.rating), 0) / rated.length).toFixed(2)) : 0;
@@ -10028,18 +10638,23 @@
             state.bootstrap.kpis.total_seasons = recs.length;
             state.bootstrap.kpis.completed_anime = completed;
             state.bootstrap.kpis.episodes_watched = episodes;
-            state.bootstrap.kpis.hours_watched = Number(((episodes * 24) / 60).toFixed(1));
+            state.bootstrap.kpis.hours_watched = Number(hours.toFixed(1));
             state.bootstrap.kpis.active_series = active;
             state.bootstrap.kpis.average_rating = avgRating;
           }
           if (state.bootstrap.capacity) {
-            const primaryUsed = recs.filter((r) => r.row_number >= 9 && r.row_number <= 58).length;
-            const reservedUsed = recs.filter((r) => r.row_number >= 59 && r.row_number <= 77).length;
-            state.bootstrap.capacity.used_slots = recs.length;
-            state.bootstrap.capacity.primary_used = primaryUsed;
-            state.bootstrap.capacity.primary_remaining = Math.max(0, 50 - primaryUsed);
-            state.bootstrap.capacity.reserved_used = reservedUsed;
-            state.bootstrap.capacity.reserved_remaining = Math.max(0, 19 - reservedUsed);
+            if (state.domain === "movies") {
+              state.bootstrap.capacity.used_slots = recs.length;
+              state.bootstrap.capacity.primary_used = recs.length;
+            } else {
+              const primaryUsed = recs.filter((r) => r.row_number >= 9 && r.row_number <= 58).length;
+              const reservedUsed = recs.filter((r) => r.row_number >= 59 && r.row_number <= 77).length;
+              state.bootstrap.capacity.used_slots = recs.length;
+              state.bootstrap.capacity.primary_used = primaryUsed;
+              state.bootstrap.capacity.primary_remaining = Math.max(0, 50 - primaryUsed);
+              state.bootstrap.capacity.reserved_used = reservedUsed;
+              state.bootstrap.capacity.reserved_remaining = Math.max(0, 19 - reservedUsed);
+            }
           }
           render();
           if (state.player.open) {
@@ -10047,7 +10662,7 @@
             PlayerEngine.refreshEpisodeTiles();
           }
           if (state.search.open) SearchOverlay.renderResultsOnly();
-          ClientCache.writeBootstrap(state.bootstrap);
+          ClientCache.writeBootstrap(state.bootstrap, MoviesModule.getCacheKey(state.domain));
         }
 
         async function incrementEpisode(rowNumber) {
@@ -10070,7 +10685,7 @@
           render();
           try {
             const res = await gasCall(
-              "omniverseUpdateAnime",
+              MoviesModule.getUpdateRpc(state.domain),
               [patch],
               `Saving +1 Ep for ${rec.name}...`
             );
@@ -10124,7 +10739,7 @@
           renderSearchSectionsOnly();
           try {
             const payload = buildQuickAddPayload(item, status);
-            const res = await gasCall("omniverseAddAnime", [payload], `Adding '${item.title}' (${status})...`);
+            const res = await gasCall(MoviesModule.getAddRpc(state.domain), [payload], `Adding '${item.title}' (${status})...`);
             const created = res.record || res;
             if (created && created.row_number) applyRecordLocally(created);
             pushToast("success", `Added '${created.name}' (${created.status}) to Row ${created.row_number}`);
@@ -10200,6 +10815,7 @@
             if (delBtn) delBtn.classList.add("hidden");
             if (lookupBox) lookupBox.classList.remove("hidden");
           }
+          MoviesModule.syncAnimeModalForDomain(state.domain, record, prefill);
           if (modal) modal.classList.remove("hidden");
           updateHeaderAndNavChrome();
         }
@@ -10226,6 +10842,7 @@
           const proxyModal = document.getElementById("proxy-modal");
           if (proxyModal) proxyModal.classList.remove("hidden");
           updateHeaderAndNavChrome();
+          MoviesModule.bindProxyModalTmdb(document, { state, gasCall, pushToast });
           if (!state.proxyConfigLoaded) {
             try {
               const cfg = await gasCall("getWatchProxyConfig", [], "Loading Proxy Settings...");
@@ -10303,189 +10920,10 @@
         }
 
         /* ---------------- Renderers ---------------- */
-        function renderAnimeCard(rec) {
-          const safeName = String(rec?.name || "Untitled");
-          const initials =
-            safeName
-              .split(/\s+/)
-              .slice(0, 2)
-              .map((w) => w[0] || "")
-              .join("")
-              .toUpperCase() || "?";
-          const ratingTxt = formatRatingText(rec?.rating);
-          const isUpdating = Boolean(state.updatingRows[rec.row_number]);
-          const canInc = !isUpdating && rec.episodes_in_season > 0 && rec.episode_watching_now < rec.episodes_in_season;
-          const resumeEp = resolveResumeEpisode(rec);
-          const watchLabel =
-            rec.status === "Ongoing" && rec.episode_watching_now > 0
-              ? `▶ Resume Ep ${resumeEp}`
-              : "▶ Watch Now";
-          const customTagBadges = CustomLists.renderTagBadgesHtml(
-            CustomLists.getTagsForName(rec.name, state.bootstrap?.custom_lists)
-          );
-
-          return `
-            <article class="anime-card" data-detail-row="${rec.row_number}" role="button" tabindex="0" aria-label="View details for ${esc(safeName)}">
-              <div class="poster-box">
-                ${
-                  rec.resolved_poster_url
-                    ? `<img src="${esc(rec.resolved_poster_url)}" alt="${esc(safeName)}" loading="lazy" />`
-                    : `<span class="poster-initials">${esc(initials)}</span><span class="poster-row">Row ${rec.row_number}</span>`
-                }
-                ${ratingTxt ? `<span class="rating-pill">★ ${ratingTxt}</span>` : ""}
-              </div>
-              <div class="card-body">
-                <div>
-                  <div class="card-top">
-                    <h4 class="card-title">${esc(safeName)}</h4>
-                    <span class="status-badge ${statusBadgeClass(rec.status)}">${esc(rec.status)}</span>
-                  </div>
-                  ${ReleaseTracker.renderBadgeHtml(rec, state.releases, false)}
-                  <div class="meta-row">
-                    ${rec.platform ? `<span class="tag">${esc(rec.platform)}</span>` : ""}
-                    ${rec.genre ? `<span>${esc(rec.genre)}</span>` : ""}
-                    ${rec.catalogue_release_year ? `<span>• ${rec.catalogue_release_year}</span>` : ""}
-                  </div>
-                  ${customTagBadges}
-                  ${rec.notes ? `<p class="notes-line">${esc(rec.notes)}</p>` : ""}
-                </div>
-                <div>
-                  <div class="progress-row">
-                    <span>Ep ${rec.episode_watching_now} / ${rec.episodes_in_season || "?"}</span>
-                    <span>${Math.round(rec.progress_percent)}%</span>
-                  </div>
-                  <div class="progress-track">
-                    <div class="progress-fill" style="width:${Math.min(100, Math.max(0, rec.progress_percent))}%"></div>
-                  </div>
-                  <div class="card-actions">
-                    <div class="btn-group">
-                      <button type="button" class="btn-watch" data-watch-row="${rec.row_number}">${watchLabel}</button>
-                      <button type="button" class="btn-chip btn-chip-cyan" data-inc-row="${rec.row_number}" ${canInc ? "" : "disabled"}>
-                        ${isUpdating ? "Saving..." : "+1 Ep"}
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </article>
-          `;
-        }
-
-        function renderUniversalDiscoverSection(query) {
-          const q = query.trim();
-          if (!q) return "";
-          if (q.length < 2) {
-            return `
-              <section>
-                <div class="section-header">
-                  <h3 class="section-title indigo">Discover &amp; Watch Anywhere (0)</h3>
-                </div>
-                <div class="empty-box">Type at least 2 characters to search Anikoto streams &amp; Kitsu metadata.</div>
-              </section>
-            `;
-          }
-          const filtered = state.catalogResults || [];
-          return `
-            <section>
-              <div class="section-header">
-                <h3 class="section-title indigo">Anikoto Results (${filtered.length})</h3>
-                <span class="hero-sub">All Anikoto matches</span>
-              </div>
-              ${
-                state.catalogLoading
-                  ? `<div class="empty-box">Searching Anikoto for "${esc(q)}"...</div>`
-                  : state.catalogError
-                  ? `<div class="alert-error">${esc(state.catalogError)}</div>`
-                  : filtered.length === 0
-                  ? `<div class="empty-box">No Anikoto titles found for "${esc(q)}".</div>`
-                  : `<div class="cards-grid">${filtered.map(renderUniversalCatalogCard).join("")}</div>`
-              }
-            </section>
-          `;
-        }
-
-        function renderUniversalCatalogCard(item) {
-          const busyPrefix = `${item.external_id}:`;
-          const isBusy = Boolean(state.addingCatalogKey && state.addingCatalogKey.startsWith(busyPrefix));
-          const matchedRec = SearchMatcher.findExactRecord(item, state.bootstrap?.records || []);
-          let sheetPillText = "";
-          if (matchedRec) {
-            if (matchedRec.status === "Plan to Watch") {
-              sheetPillText = "Watch Later";
-            } else if (matchedRec.status === "Ongoing" && matchedRec.episode_watching_now > 0) {
-              sheetPillText = `Ongoing • Ep ${matchedRec.episode_watching_now}`;
-            } else {
-              sheetPillText = matchedRec.status;
-            }
-          }
-          const badgeHtml = matchedRec
-            ? `<span class="status-badge ${statusBadgeClass(matchedRec.status)}">${esc(sheetPillText)}</span>`
-            : item.dub_available
-            ? `<span class="status-badge status-ongoing">SUB/DUB</span>`
-            : item.watch_available
-            ? `<span class="status-badge status-plan">SUB</span>`
-            : "";
-
-          const audioParts = [];
-          if (item.sub_count !== null && item.sub_count !== undefined) {
-            audioParts.push(`SUB ${item.sub_count}`);
-          } else if (item.sub_available || item.watch_available) {
-            audioParts.push("SUB");
-          }
-          if (item.dub_count !== null && item.dub_count !== undefined && item.dub_count > 0) {
-            audioParts.push(`DUB ${item.dub_count}`);
-          } else if (item.dub_available) {
-            audioParts.push("DUB");
-          }
-          const audioTag = audioParts.length
-            ? `<span class="tag">${esc(audioParts.join(" • "))}</span>`
-            : "";
-          const watchHref = item.watch_url || (item.slug ? `https://anikoto.cz/watch/${item.slug}` : "");
-          const slugTag = item.slug
-            ? `<a class="tag" href="${esc(watchHref)}" target="_blank" rel="noopener noreferrer" title="Open on Anikoto" style="text-decoration:none;color:#93c5fd;">/${esc(item.slug)}</a>`
-            : "";
-
-          return `
-            <article class="anime-card" data-detail-ext="${esc(item.external_id)}" role="button" tabindex="0" aria-label="View details for ${esc(item.title)}">
-              <div class="poster-box">
-                ${
-                  item.poster_url
-                    ? `<img src="${esc(item.poster_url)}" alt="${esc(item.title)}" loading="lazy" />`
-                    : `<span class="poster-row">No Art</span>`
-                }
-                ${item.rating !== null && item.rating !== undefined ? `<span class="rating-pill">★ ${Number(item.rating).toFixed(1)}</span>` : ""}
-              </div>
-              <div class="card-body">
-                <div>
-                  <div class="card-top">
-                    <h4 class="card-title">${esc(item.title)}</h4>
-                    ${badgeHtml}
-                  </div>
-                  <div class="meta-row">
-                    ${audioTag}
-                    <span>${item.episode_count !== null && item.episode_count !== undefined ? `${item.episode_count} eps` : "? eps"}</span>
-                    ${item.release_year ? `<span>• ${item.release_year}</span>` : ""}
-                    ${slugTag}
-                    ${(item.genres || []).slice(0, 3).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}
-                  </div>
-                  ${item.synopsis ? `<p class="notes-line">${esc(item.synopsis)}</p>` : ""}
-                </div>
-                <div class="card-actions">
-                  <div class="btn-group">
-                    <button type="button" class="btn-watch" data-watch-ext-id="${esc(item.external_id)}">▶ Watch Now</button>
-                    ${
-                      matchedRec
-                        ? `<button type="button" class="btn-chip btn-chip-indigo" data-detail-open-ext="${esc(item.external_id)}">Details</button>`
-                        : `<button type="button" class="btn-chip btn-chip-indigo" data-qadd-id="${esc(item.external_id)}" data-qadd-status="Plan to Watch" ${isBusy ? "disabled" : ""}>
-                             ${state.addingCatalogKey === `${item.external_id}:Plan to Watch` ? "Adding..." : "+ Watch Later"}
-                           </button>`
-                    }
-                  </div>
-                </div>
-              </div>
-            </article>
-          `;
-        }
+        const RenderCards = window.OmniverseModules.RenderCards;
+        const renderAnimeCard = (rec) => RenderCards.renderAnimeCard(rec, state);
+        const renderUniversalDiscoverSection = (query) => RenderCards.renderUniversalDiscoverSection(query, state);
+        const renderUniversalCatalogCard = (item) => RenderCards.renderUniversalCatalogCard(item, state);
 
         function filterRecords(records, q, statusFilter = "All") {
           return SmartSearch.filterAndSortRecords(records, {
@@ -10527,6 +10965,7 @@
           renderCarouselSection: (title, recs, opts = {}) => HomeFeedCore.renderCarouselSection(title, recs, { ...opts, releases: opts.releases || state.releases }),
           render: (boot) =>
             HomeFeedCore.render(boot, {
+              domain: state.domain,
               releases: state.releases,
               proxyReady: isProxyConfigured(),
               heroIdx: state.heroIdx,
@@ -10540,23 +10979,24 @@
               (boot.records || []).filter((r) => r.status === "Ongoing"),
               state.userWatchState || (boot && boot.userWatchState)
             );
+            const isMov = MoviesModule.isMovies(state);
             return `
               <section>
                 <div class="section-header">
                   <div>
                     <h3 class="section-title cyan">Continue Watching (${ongoing.length})</h3>
-                    <p class="hero-sub" style="margin-top:3px;">All ongoing shows • Tap any card for episodes &amp; details</p>
+                    <p class="hero-sub" style="margin-top:3px;">All ongoing ${isMov ? "titles" : "shows"} • Tap any card for details</p>
                   </div>
                   <button id="continue-see-watchlist-btn" class="link-btn" type="button">All Watchlist →</button>
                 </div>
-                ${ReleaseTracker.renderContinueToolbarHtml(boot.records, state.releases, state.releasesChecking)}
+                ${isMov ? "" : ReleaseTracker.renderContinueToolbarHtml(boot.records, state.releases, state.releasesChecking)}
                 ${
                   ongoing.length === 0
                     ? `<div class="empty-box">
-                         No ongoing anime right now.
+                         No ongoing ${isMov ? "movies or TV shows" : "anime"} right now.
                          <div class="search-quick-chips">
-                           <button id="continue-open-search-btn" type="button" class="btn-watch">🔍 Search New Anime</button>
-                           <button id="continue-open-add-btn" type="button" class="btn-ghost">+ Add Anime</button>
+                           <button id="continue-open-search-btn" type="button" class="btn-watch">${isMov ? "🔍 Search Movies &amp; TV" : "🔍 Search New Anime"}</button>
+                           <button id="continue-open-add-btn" type="button" class="btn-ghost">${isMov ? "+ Add Movie / TV" : "+ Add Anime"}</button>
                          </div>
                        </div>`
                     : `<div class="cards-grid">${ongoing.map(renderAnimeCard).join("")}</div>`
@@ -10659,11 +11099,12 @@
             this.renderResultsOnly();
 
             const seq = ++overlaySearchSeq;
+            const searchDom = state.domain;
             overlaySearchDebounceTimer = setTimeout(async () => {
               try {
-                const res = await gasCall("watchSearchAnime", [q, 0], "Searching Anikoto...");
+                const res = await gasCall(MoviesModule.getSearchRpc(searchDom), [q, 12], `Searching ${searchDom === "movies" ? "Movies & TV" : "Anikoto"}...`);
                 if (seq !== overlaySearchSeq) return;
-                state.search.results = res.results || [];
+                state.search.results = searchDom === "movies" ? MoviesModule.normalizeCatalogItems(res.results) : (res.results || []);
               } catch (err) {
                 if (seq !== overlaySearchSeq) return;
                 state.search.results = [];
@@ -10747,31 +11188,12 @@
               `;
             }
 
-            if (!q) {
-              return `
-                <div class="empty-box">
-                  <div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:6px;">
-                    Search Anikoto
-                  </div>
-                  <div>
-                    Live Anikoto search showing all matching anime in Anikoto&apos;s result order.
-                  </div>
-                  <div class="search-quick-chips">
-                    <button type="button" class="pill-btn" data-search-suggest="Dandadan">Dandadan</button>
-                    <button type="button" class="pill-btn" data-search-suggest="Solo Leveling">Solo Leveling</button>
-                    <button type="button" class="pill-btn" data-search-suggest="Sakamoto Days">Sakamoto Days</button>
-                    <button type="button" class="pill-btn" data-search-suggest="Kaiju No. 8">Kaiju No. 8</button>
-                  </div>
-                </div>
-              `;
-            }
-
-            if (q.length < 2) {
-              return `<div class="empty-box">Type at least 2 characters to search Anikoto.</div>`;
-            }
+            const isMovDom = MoviesModule.isMovies(state);
+            if (!q) return MoviesModule.renderSearchEmptyHtml(state.domain);
+            if (q.length < 2) return MoviesModule.renderSearchEmptyHtml(state.domain, q);
 
             const catalogBody = state.search.loading
-              ? `<div class="empty-box">Searching Anikoto for "${esc(q)}"...</div>`
+              ? `<div class="empty-box">Searching for "${esc(q)}"...</div>`
               : state.search.error
               ? `<div class="alert-error">${esc(state.search.error)}</div>`
               : visibleCatalog.length === 0
@@ -10782,18 +11204,18 @@
                     year: state.search.year,
                     minRating: state.search.minRating,
                     description: state.search.results.length > 0
-                      ? "Anikoto returned results, but none matched your active Genre / Year / Rating filters."
-                      : `No anime found on Anikoto matching "${q}". Try another spelling or browse Your Library.`,
+                      ? "Results returned, but none matched your active Genre / Year / Rating filters."
+                      : `No titles found matching "${q}". Try another spelling or browse Your Library.`,
                     resetBtnId: "overlay-reset-filters-btn",
                   })
-                : `<div class="empty-box">No anime found on Anikoto for "${esc(q)}".</div>`
+                : `<div class="empty-box">No titles found for "${esc(q)}".</div>`
               : `<div class="cards-grid">${visibleCatalog.map(renderUniversalCatalogCard).join("")}</div>`;
 
             return `
               <section>
                 <div class="section-header">
-                  <h3 class="section-title indigo">Anikoto Results (${visibleCatalog.length})</h3>
-                  <span class="hero-sub">Tap any card for episodes &amp; actions</span>
+                  <h3 class="section-title indigo">${isMovDom ? "TMDB + NetMirror Results" : "Anikoto Results"} (${visibleCatalog.length})</h3>
+                  <span class="hero-sub">Tap any card for details &amp; playback</span>
                 </div>
                 ${catalogBody}
               </section>
@@ -10824,7 +11246,7 @@
                         autocorrect="off"
                         spellcheck="false"
                         value="${esc(q)}"
-                        placeholder="Search Anikoto anime to watch or add..."
+                        placeholder="${MoviesModule.isMovies(state) ? "Search Movies &amp; TV, TMDB ID, or NetMirror URL..." : "Search Anikoto anime to watch or add..."}"
                       />
                       <button id="overlay-search-clear" type="button" class="search-overlay-clear ${q ? "" : "hidden"}" aria-label="Clear search">×</button>
                     </div>
@@ -11005,90 +11427,11 @@
         }
 
         function renderDiscover() {
-          return `
-            <div class="panel-card">
-              <h3>Anikoto + Kitsu Anime Search</h3>
-              <form id="discover-form" class="kitsu-row">
-                <input id="discover-query-input" type="search" value="${esc(state.discoverQuery)}" placeholder="Search anime to stream or track (e.g. Frieren, Dandadan)..." />
-                <button type="submit" class="btn-primary" ${state.discoverLoading ? "disabled" : ""}>${
-                  state.discoverLoading ? "Searching..." : "Search"
-                }</button>
-              </form>
-            </div>
-            ${state.discoverError ? `<div class="alert-error">${esc(state.discoverError)}</div>` : ""}
-            <div class="cards-grid">
-              ${(state.discoverResults || []).map(renderUniversalCatalogCard).join("")}
-            </div>
-          `;
+          return MoviesModule.renderDiscoverPageHtml(state, renderUniversalCatalogCard);
         }
 
         function renderHealth() {
-          const h = state.health;
-          const statsHtml =
-            AppConfig.FEATURES.WATCH_STATS && state.bootstrap
-              ? WatchStats.renderHealthStatsHtml(state.bootstrap)
-              : "";
-          return `
-            ${statsHtml}
-            ${BackupExport.renderPanelHtml(state.bootstrap, state)}
-            <div class="panel-card">
-              <div class="section-header" style="margin:0;">
-                <div>
-                  <h3 style="margin:0;">System Diagnostics</h3>
-                  <p class="hero-sub">Standalone Apps Script → ${esc(ANIME_TAB)}</p>
-                </div>
-                <div class="btn-group">
-                  ${AppConfig.FEATURES.USER_SETTINGS ? `<button id="health-open-settings-btn" type="button" class="btn-ghost">⚙ Settings</button>` : ""}
-                  <button id="run-health-btn" type="button" class="btn-ghost" ${state.healthLoading ? "disabled" : ""}>${
-                    state.healthLoading ? "Checking..." : "Run Check"
-                  }</button>
-                </div>
-              </div>
-            </div>
-            ${state.healthError ? `<div class="alert-error">${esc(state.healthError)}</div>` : ""}
-            ${
-              h
-                ? `
-              <div class="panels-grid" style="grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));">
-                <div class="panel-card">
-                  <h3>Connection Status (${esc(h.status).toUpperCase()})</h3>
-                  <dl class="diag-dl">
-                    <div class="diag-row"><dt>Connected</dt><dd>${h.sheet.connected ? "Yes" : "No"}</dd></div>
-                    <div class="diag-row"><dt>Spreadsheet ID</dt><dd>${esc(h.sheet.spreadsheet_id)}</dd></div>
-                    <div class="diag-row"><dt>Tab</dt><dd>${esc(h.sheet.tab_name)}</dd></div>
-                    <div class="diag-row"><dt>Latency</dt><dd>${h.sheet.latency_ms !== null ? `${h.sheet.latency_ms} ms` : "—"}</dd></div>
-                    <div class="diag-row"><dt>HLS Proxy</dt><dd>${h.watch_proxy?.configured ? "Configured" : "Not configured"}</dd></div>
-                  </dl>
-                </div>
-                <div class="panel-card">
-                  <h3>Formula &amp; KPI Protection</h3>
-                  <dl class="diag-dl">
-                    <div class="diag-row"><dt>B9 Poster MAP/REGEX</dt><dd>${
-                      h.formulas.b9_valid ? `Valid (${h.formulas.b9_regex_rules_count} rules)` : "Missing/Invalid"
-                    }</dd></div>
-                    <div class="diag-row"><dt>F/G Progress Formulas</dt><dd>${
-                      h.formulas.fg_healthy ? "Healthy" : `Check rows: ${h.formulas.rows_missing_fg.join(", ") || "Row 9"}`
-                    }</dd></div>
-                    <div class="diag-row"><dt>KPI Cells (A5:J5)</dt><dd>${
-                      h.kpis.valid ? "Valid" : `Check: ${h.kpis.missing_or_invalid.join(", ")}`
-                    }</dd></div>
-                  </dl>
-                </div>
-              </div>`
-                : SkeletonUI.renderHealth()
-            }
-            ${SheetHealthScanner.renderCardHtml(state)}
-          `;
-        }
-
-        function renderMoviesSoon() {
-          return `
-            <div class="error-box" style="border-color: rgba(129, 140, 248, 0.4);">
-              <h2>Movies Tracker — Coming Soon</h2>
-              <p class="muted-note">Modular Omniverse domain ready for TMDB + Movies Watchlist tab.</p>
-              <button id="back-to-anime-btn" type="button" class="btn-primary">Return to Anime Tracker</button>
-            </div>
-          `;
+          return RenderCards.renderHealthPage(state);
         }
 
         function renderSearchSectionsOnly() {
@@ -11096,7 +11439,6 @@
             SearchOverlay.renderResultsOnly();
             return;
           }
-          if (state.domain !== "anime") return;
           if (state.tab === "watchlist" && state.bootstrap) {
             const container = document.getElementById("watchlist-search-container");
             if (!container) return;
@@ -11121,34 +11463,33 @@
             });
             const quickWrap = document.getElementById("header-quick-pills");
             const subSep = document.getElementById("header-subbar-sep");
-            if (quickWrap) quickWrap.classList.toggle("hidden", state.domain !== "anime");
-            if (subSep) subSep.classList.toggle("hidden", state.domain !== "anime");
+            if (quickWrap) quickWrap.classList.toggle("hidden", false);
+            if (subSep) subSep.classList.toggle("hidden", false);
 
             const ongoingCount = (state.bootstrap?.records || []).filter((r) => r.status === "Ongoing").length;
             const continuePill = document.getElementById("pill-continue-watching");
             if (continuePill) {
               continuePill.textContent = `Continue Watching (${ongoingCount})`;
-              continuePill.classList.toggle("active", state.domain === "anime" && state.tab === "continue");
+              continuePill.classList.toggle("active", state.tab === "continue");
             }
             const settingsPill = document.getElementById("pill-settings");
             if (settingsPill) {
               settingsPill.classList.toggle("hidden", !AppConfig.FEATURES.USER_SETTINGS);
-              settingsPill.classList.toggle("active", state.domain === "anime" && state.tab === "settings");
+              settingsPill.classList.toggle("active", state.tab === "settings");
             }
 
             document.querySelectorAll("[data-quick-filter]").forEach((btn) => {
               if (btn.getAttribute("data-quick-nav") === "continue") return;
               const targetStatus = btn.getAttribute("data-quick-filter");
-              const isActive =
-                state.domain === "anime" &&
-                state.tab === "watchlist" &&
-                state.watchlistFilter === targetStatus;
+              const isActive = state.tab === "watchlist" && state.watchlistFilter === targetStatus;
               btn.classList.toggle("active", isActive);
             });
+            const fabBtn = document.getElementById("fab-add-btn");
+            if (fabBtn) fabBtn.setAttribute("aria-label", state.domain === "movies" ? "Add Movie or TV Show" : "Add Anime");
             const backBtn = document.getElementById("mobile-back-btn");
             if (backBtn) backBtn.classList.toggle("hidden", !canGoBack());
             const proxyBtn = document.getElementById("proxy-settings-btn");
-            if (proxyBtn) proxyBtn.classList.toggle("proxy-active", isProxyConfigured());
+            if (proxyBtn) proxyBtn.classList.toggle("proxy-active", isProxyConfigured() || Boolean(state.movieProviderConfig?.configured));
             MiniResumeBar.updateDom(document, state, { openWatchPlayer });
           },
           focusSearch() {
@@ -11158,14 +11499,13 @@
             document.querySelectorAll("[data-domain-btn]").forEach((btn) => {
               btn.onclick = () => {
                 const targetDomain = btn.getAttribute("data-domain-btn") || "anime";
-                const nextTab =
-                  targetDomain === "anime" && (state.domain !== "anime" || state.tab === "continue")
-                    ? "dashboard"
-                    : state.tab;
+                if (state.detail.open) DetailModal.close(false);
+                if (state.search.open) SearchOverlay.close(false);
+                const nextTab = state.tab === "continue" ? "dashboard" : state.tab;
                 navigateTo({
                   domain: targetDomain,
                   tab: nextTab,
-                  watchlistFilter: targetDomain === "anime" && nextTab === "dashboard" ? "All" : state.watchlistFilter,
+                  watchlistFilter: nextTab === "dashboard" ? "All" : state.watchlistFilter,
                 });
               };
             });
@@ -11174,10 +11514,10 @@
               continueBtn.onclick = () => {
                 if (state.detail.open) DetailModal.close(false);
                 if (state.search.open) SearchOverlay.close(false);
-                if (state.domain === "anime" && state.tab === "continue") {
-                  navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" });
+                if (state.tab === "continue") {
+                  navigateTo({ domain: state.domain, tab: "dashboard", watchlistFilter: "All" });
                 } else {
-                  navigateTo({ domain: "anime", tab: "continue", watchlistFilter: "Ongoing" });
+                  navigateTo({ domain: state.domain, tab: "continue", watchlistFilter: "Ongoing" });
                 }
               };
             }
@@ -11186,7 +11526,7 @@
               settingsPillBtn.onclick = () => {
                 if (state.detail.open) DetailModal.close(false);
                 if (state.search.open) SearchOverlay.close(false);
-                navigateTo({ domain: "anime", tab: state.tab === "settings" ? "dashboard" : "settings", watchlistFilter: state.watchlistFilter });
+                navigateTo({ domain: state.domain, tab: state.tab === "settings" ? "dashboard" : "settings", watchlistFilter: state.watchlistFilter });
               };
             }
             document.querySelectorAll("[data-quick-filter]").forEach((btn) => {
@@ -11195,10 +11535,10 @@
                 const targetFilter = btn.getAttribute("data-quick-filter") || "All";
                 if (state.detail.open) DetailModal.close(false);
                 if (state.search.open) SearchOverlay.close(false);
-                if (state.domain === "anime" && state.tab === "watchlist" && state.watchlistFilter === targetFilter) {
-                  navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: "All" });
+                if (state.tab === "watchlist" && state.watchlistFilter === targetFilter) {
+                  navigateTo({ domain: state.domain, tab: "watchlist", watchlistFilter: "All" });
                 } else {
-                  navigateTo({ domain: "anime", tab: "watchlist", watchlistFilter: targetFilter });
+                  navigateTo({ domain: state.domain, tab: "watchlist", watchlistFilter: targetFilter });
                 }
               };
             });
@@ -11249,6 +11589,9 @@
                 : (cat?.genres || []),
               rating: rec?.rating ?? cat?.rating ?? null,
               slug: d.slug || cat?.slug || "",
+              media_type: rec?.media_type || cat?.media_type || d.mediaType || "anime",
+              tmdb_id: rec?.tmdb_id || cat?.tmdb_id || d.tmdbId || "",
+              season_number: d.selectedSeason || rec?.current_season || cat?.season_number || 1,
             };
           },
           openFromRecord(rowNumber, catalogItem = null) {
@@ -11256,6 +11599,8 @@
             if (!rec) return;
             const resumeEp = resolveResumeEpisode(rec);
             const savedSlug = catalogItem?.slug || extractAnikotoSlugFromUrl(rec.catalogue_source_url);
+            const isMovRec = Boolean(rec.tmdb_id || rec.media_type === "movie" || rec.media_type === "tv" || state.domain === "movies");
+            const recType = isMovRec ? (rec.media_type === "tv" ? "tv" : "movie") : "anime";
             const savedPrefs = ClientCache.getEffectivePlayerPrefs(
               { title: rec.name, slug: savedSlug, sourceUrl: rec.catalogue_source_url },
               state.userWatchState
@@ -11272,7 +11617,9 @@
               catalogItem: catalogItem || null,
               slug: savedSlug,
               title: rec.name,
-              mediaType: "anime",
+              mediaType: recType,
+              tmdbId: rec.tmdb_id || catalogItem?.tmdb_id || "",
+              selectedSeason: rec.current_season || catalogItem?.season_number || 1,
               episodesLoading: false,
               episodesError: null,
               episodesData: null,
@@ -11289,6 +11636,7 @@
             this.render();
             void this.fetchEpisodes(false);
             if (
+              !isMovRec &&
               (!rec.catalogue_synopsis || rec.catalogue_release_year === null || !rec.catalogue_poster_url) &&
               !state.detail.enrichAttemptedRows[rec.row_number]
             ) {
@@ -11309,6 +11657,8 @@
                 window.history.pushState({ omniverseInternal: true, detailModal: true }, "");
               }
             } catch {}
+            const isMovCat = Boolean(item.tmdb_id || item.media_type === "movie" || item.media_type === "tv" || state.domain === "movies");
+            const catType = isMovCat ? (item.media_type === "tv" ? "tv" : "movie") : "anime";
             const savedPrefs = ClientCache.getEffectivePlayerPrefs(
               { title: item.title || "", slug: item.slug || "", sourceUrl: item.watch_url || item.source_url || "" },
               state.userWatchState
@@ -11319,7 +11669,9 @@
               catalogItem: item,
               slug: item.slug || "",
               title: item.title || "",
-              mediaType: "anime",
+              mediaType: catType,
+              tmdbId: item.tmdb_id || "",
+              selectedSeason: item.season_number || 1,
               episodesLoading: false,
               episodesError: null,
               episodesData: null,
@@ -11370,6 +11722,41 @@
             const d = state.detail;
             if (!d.open || !d.title) return;
             const rec = this.findActiveRecord();
+            const isMovDet = d.mediaType === "movie" || d.mediaType === "tv" || Boolean(d.tmdbId || rec?.tmdb_id);
+            if (isMovDet) {
+              const tmdbId = String(d.tmdbId || rec?.tmdb_id || d.catalogItem?.tmdb_id || "").replace(/[^0-9]/g, "");
+              if (!tmdbId) return;
+              const mType = d.mediaType === "tv" || rec?.media_type === "tv" ? "tv" : "movie";
+              const seNum = mType === "tv" ? Math.max(1, Number(d.selectedSeason || rec?.current_season || 1)) : 0;
+              const mKey = `tmdb:${mType}:${tmdbId}:s${seNum}`;
+              if (!force && detailEpisodeCache.has(mKey)) {
+                d.episodesData = detailEpisodeCache.get(mKey);
+                d.episodesLoading = false;
+                d.episodesError = null;
+                this.render();
+                return;
+              }
+              const seqM = ++this._epFetchSeq;
+              d.episodesLoading = true;
+              d.episodesError = null;
+              this.render();
+              try {
+                const res = await gasCall("movieGetDetails", [tmdbId, mType, seNum], `Loading details for ${d.title}...`);
+                if (!state.detail.open || seqM !== this._epFetchSeq) return;
+                d.episodesData = res;
+                if (res.season_number) d.selectedSeason = res.season_number;
+                detailEpisodeCache.set(mKey, res);
+              } catch (err) {
+                if (!state.detail.open || seqM !== this._epFetchSeq) return;
+                d.episodesError = err instanceof Error ? err.message : "Could not load details.";
+              } finally {
+                if (state.detail.open && seqM === this._epFetchSeq) {
+                  d.episodesLoading = false;
+                  this.render();
+                }
+              }
+              return;
+            }
             const savedSlug = d.slug || d.catalogItem?.slug || extractAnikotoSlugFromUrl(rec?.catalogue_source_url);
             if (savedSlug && !d.slug) d.slug = savedSlug;
             const cacheKey = savedSlug ? `slug:${savedSlug}` : `title:${normalizeTitle(d.title)}`;
@@ -11448,7 +11835,7 @@
                     ? rec.episodes_in_season
                     : d.episodesData?.total_episodes || Math.max(1, rec.episode_watching_now);
                 const res = await gasCall(
-                  "omniverseUpdateAnime",
+                  MoviesModule.getUpdateRpc(state.domain),
                   [{
                     rowNumber: rec.row_number,
                     expectedName: rec.name,
@@ -11467,7 +11854,7 @@
                   episode_count: d.catalogItem.episode_count || d.episodesData?.total_episodes || null,
                 };
                 const payload = buildQuickAddPayload(itemWithCount, "Completed");
-                const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' as Completed...`);
+                const res = await gasCall(MoviesModule.getAddRpc(state.domain), [payload], `Adding '${payload.name}' as Completed...`);
                 const created = res.record || res;
                 d.rowNumber = created.row_number;
                 if (created && created.row_number) applyRecordLocally(created);
@@ -11490,7 +11877,7 @@
             try {
               if (rec) {
                 const res = await gasCall(
-                  "omniverseUpdateAnime",
+                  MoviesModule.getUpdateRpc(state.domain),
                   [{
                     rowNumber: rec.row_number,
                     expectedName: rec.name,
@@ -11503,7 +11890,7 @@
                 pushToast("success", `Moved '${updated.name}' to Plan to Watch`);
               } else if (d.catalogItem) {
                 const payload = buildQuickAddPayload(d.catalogItem, "Plan to Watch");
-                const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' to Watch Later...`);
+                const res = await gasCall(MoviesModule.getAddRpc(state.domain), [payload], `Adding '${payload.name}' to Watch Later...`);
                 const created = res.record || res;
                 d.rowNumber = created.row_number;
                 if (created && created.row_number) applyRecordLocally(created);
@@ -11537,9 +11924,9 @@
                 ...buildQuickAddPayload({ ...meta, episode_count: epTotal }, targetStatus),
                 episode_watching_now: 1,
                 episodes_in_season: epTotal,
-                platform: "Anikoto",
+                platform: d.mediaType === "movie" || d.mediaType === "tv" ? "NetMirror" : "Anikoto",
               };
-              const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' (Ep 1)...`);
+              const res = await gasCall(MoviesModule.getAddRpc(state.domain), [payload], `Adding '${payload.name}' (Ep 1)...`);
               const created = res.record || res;
               if (created && created.row_number) {
                 d.rowNumber = created.row_number;
@@ -11584,11 +11971,17 @@
             const metaItem = this.buildMetaItem(rec);
             const targetEp = resolveResumeEpisode(rec, epNumber);
             const resolvedSlug = d.slug || d.catalogItem?.slug || extractAnikotoSlugFromUrl(rec?.catalogue_source_url);
+            const mType = d.mediaType === "movie" || d.mediaType === "tv" ? d.mediaType : (rec?.media_type || "anime");
+            const tmdbId = d.tmdbId || rec?.tmdb_id || d.catalogItem?.tmdb_id || "";
+            const season = mType === "tv" ? Math.max(1, Number(d.selectedSeason || rec?.current_season || 1)) : 0;
             void openWatchPlayer({
               title: rec?.name || d.title,
               episode: targetEp,
               slug: resolvedSlug,
               audioType: d.audioType || "sub",
+              mediaType: mType,
+              tmdbId,
+              season,
               metaItem,
               autoResume,
             });
@@ -11622,17 +12015,24 @@
             const pct = rec
               ? Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)))
               : 0;
+            const isMovDet = d.mediaType === "movie" || d.mediaType === "tv" || Boolean(d.tmdbId || rec?.tmdb_id);
+            const isMovFilm = d.mediaType === "movie" || (isMovDet && rec?.media_type === "movie" && d.mediaType !== "tv");
+            const curSeason = d.selectedSeason || rec?.current_season || 1;
+            const movMeta = isMovDet ? MoviesModule.renderDetailMovieMetaHtml(d, rec, curEp, totalEp, pct) : null;
             const nextEp = resolveResumeEpisode(rec);
-            const watchBtnLabel =
-              rec && rec.status === "Ongoing" && curEp > 0
-                ? `▶ Resume Ep ${nextEp}`
-                : curEp > 0 && totalEp > 0 && curEp >= totalEp
-                ? `▶ Rewatch Ep 1`
-                : `▶ Watch Now`;
+            const watchBtnLabel = isMovFilm
+              ? (rec?.status === "Completed" ? "▶ Rewatch Movie" : rec?.status === "Ongoing" ? "▶ Resume Movie" : "▶ Play Movie")
+              : isMovDet
+              ? (rec && rec.status === "Ongoing" && curEp > 0 ? `▶ Resume S${curSeason} Ep ${nextEp}` : curEp > 0 && totalEp > 0 && curEp >= totalEp ? "▶ Rewatch Ep 1" : `▶ Watch S${curSeason} Ep ${nextEp}`)
+              : rec && rec.status === "Ongoing" && curEp > 0
+              ? `▶ Resume Ep ${nextEp}`
+              : curEp > 0 && totalEp > 0 && curEp >= totalEp
+              ? `▶ Rewatch Ep 1`
+              : `▶ Watch Now`;
             const isSavingAny = Boolean(d.savingAction || (rec && state.updatingRows[rec.row_number]));
             const canInc = Boolean(!isSavingAny && (!rec || !totalEp || curEp < totalEp));
             const needsEnrich = Boolean(
-              rec && (!rec.catalogue_poster_url || !rec.catalogue_synopsis || rec.catalogue_release_year === null)
+              !isMovDet && rec && (!rec.catalogue_poster_url || !rec.catalogue_synopsis || rec.catalogue_release_year === null)
             );
             const initials =
               String(title || "?")
@@ -11642,16 +12042,18 @@
                 .join("")
                 .toUpperCase() || "?";
 
-            const epSectionHtml = EpisodeListView.renderSectionHtml({
-              episodes: epData?.episodes || [],
-              currentWatchedEp: curEp,
-              totalEpisodes: totalEp || epData?.total_episodes || 0,
-              audioType: d.audioType,
-              rangeStart: d.epRangeStart,
-              filterQuery: d.epFilterQuery,
-              loading: d.episodesLoading,
-              error: d.episodesError,
-            });
+            const epSectionHtml = isMovFilm
+              ? ""
+              : EpisodeListView.renderSectionHtml({
+                  episodes: epData?.episodes || [],
+                  currentWatchedEp: curEp,
+                  totalEpisodes: totalEp || epData?.total_episodes || 0,
+                  audioType: d.audioType,
+                  rangeStart: d.epRangeStart,
+                  filterQuery: d.epFilterQuery,
+                  loading: d.episodesLoading,
+                  error: d.episodesError,
+                });
 
             modal.innerHTML = `
               <div class="detail-sheet" role="document">
@@ -11687,25 +12089,27 @@
                             }
                             ${rating !== null && rating !== undefined ? `<span class="detail-rating-chip">★ ${Number(rating).toFixed(1)}</span>` : ""}
                             ${year ? `<span>${year}</span>` : ""}
+                            ${movMeta ? movMeta.runtimeBadgeHtml : ""}
                             ${platform ? `<span class="tag">${esc(platform)}</span>` : ""}
                             ${rec ? `<span class="tag">Row ${rec.row_number}</span>` : ""}
-                            ${MetadataIds.renderDetailBadgesHtml(title, state.bootstrap?.metadata_ids, state.syncingMetadataIds)}
+                            ${isMovDet ? "" : MetadataIds.renderDetailBadgesHtml(title, state.bootstrap?.metadata_ids, state.syncingMetadataIds)}
                           </div>
                           ${
                             genres.length
                               ? `<div class="detail-genres">${genres.slice(0, 6).map((g) => `<span class="tag">${esc(g)}</span>`).join("")}</div>`
                               : ""
                           }
+                          ${movMeta ? movMeta.seasonPickerHtml : ""}
                           <div class="detail-progress-box">
                             <div class="progress-row" style="margin-top:0;">
-                              <span>Progress: Ep ${curEp} / ${totalEp || "?"}</span>
+                              <span>${movMeta ? movMeta.progressLabel : `Progress: Ep ${curEp} / ${totalEp || "?"}`}</span>
                               <span>${pct}%</span>
                             </div>
                             <div class="progress-track">
                               <div class="progress-fill" style="width:${pct}%"></div>
                             </div>
                           </div>
-                          ${DetailEnhancements.renderSeasonsHtml(state.bootstrap?.records || [], rec, title)}
+                          ${isMovDet ? "" : DetailEnhancements.renderSeasonsHtml(state.bootstrap?.records || [], rec, title)}
                         </div>
                       </div>
 
@@ -11806,6 +12210,10 @@
                 if (meta) openAnimeModal(null, meta);
               }
             });
+            modal.querySelector("#detail-season-select")?.addEventListener("change", (e) => {
+              state.detail.selectedSeason = Math.max(1, Number(e.target.value) || 1);
+              void this.fetchEpisodes(false);
+            });
             CustomLists.bindDetailEvents(modal, rec, { state, gasCall, render, pushToast, renderDetail: () => this.render() });
             modal.querySelector("#detail-sync-ids-btn")?.addEventListener("click", () => {
               void MetadataIds.syncForAnime({ state, gasCall, render, pushToast, renderDetail: () => this.render() }, state.detail.title, rec?.row_number || null);
@@ -11898,9 +12306,7 @@
               : null;
 
           try {
-            if (state.domain === "movies") {
-              main.innerHTML = renderMoviesSoon();
-            } else if (state.tab === "settings" && AppConfig.FEATURES.USER_SETTINGS) {
+            if (state.tab === "settings" && AppConfig.FEATURES.USER_SETTINGS) {
               main.innerHTML = UserSettings.renderPageHtml(state);
             } else if (state.tab === "health") {
               main.innerHTML = renderHealth();
@@ -11909,7 +12315,7 @@
             } else if (state.loading && !state.bootstrap) {
               main.innerHTML = AppConfig.FEATURES.LOADING_SKELETONS
                 ? SkeletonUI.renderDashboard()
-                : `<div class="empty-box">Loading ${esc(ANIME_TAB)} via Google Apps Script...</div>`;
+                : `<div class="empty-box">Loading ${esc(state.domain === "movies" ? "Movies Watchlist" : ANIME_TAB)} via Google Apps Script...</div>`;
             } else if (state.loadError && !state.bootstrap) {
               main.innerHTML = `
                 <div class="error-box">
@@ -12031,13 +12437,20 @@
               const lw = state.userWatchState?.lastWatched;
               const resumeEp = isLwBtn && lw && Number(lw.episode) >= 1 ? Math.max(1, Number(lw.episode)) : resolveResumeEpisode(rec);
               const savedSlug = (isLwBtn && lw?.slug) || extractAnikotoSlugFromUrl(rec.catalogue_source_url);
+              const isMovBtn = Boolean(rec.tmdb_id || rec.media_type === "movie" || rec.media_type === "tv" || state.domain === "movies");
               void openWatchPlayer({
                 title: rec.name,
                 episode: resumeEp,
                 slug: savedSlug,
+                mediaType: isMovBtn ? (rec.media_type === "tv" ? "tv" : "movie") : "anime",
+                tmdbId: rec.tmdb_id || "",
+                season: rec.current_season || 1,
                 autoResume: rec.status !== "Completed" || isLwBtn,
                 metaItem: {
                   title: rec.name,
+                  media_type: isMovBtn ? (rec.media_type === "tv" ? "tv" : "movie") : undefined,
+                  tmdb_id: rec.tmdb_id || undefined,
+                  season_number: rec.current_season || undefined,
                   source_url: rec.catalogue_source_url || lw?.sourceUrl || null,
                   episode_count: rec.episodes_in_season || lw?.totalEpisodes || null,
                   poster_url: rec.resolved_poster_url || rec.catalogue_poster_url || lw?.posterUrl || null,
@@ -12059,10 +12472,14 @@
               if (!item) return;
               const matchedRec = SearchMatcher.findExactRecord(item, state.bootstrap?.records || []);
               const resumeEp = resolveResumeEpisode(matchedRec);
+              const isMovCat = Boolean(item.tmdb_id || item.media_type === "movie" || item.media_type === "tv" || state.domain === "movies");
               void openWatchPlayer({
                 title: matchedRec?.name || item.title,
                 episode: resumeEp,
                 slug: item.slug || extractAnikotoSlugFromUrl(matchedRec?.catalogue_source_url),
+                mediaType: isMovCat ? (matchedRec?.media_type || item.media_type || "movie") : "anime",
+                tmdbId: matchedRec?.tmdb_id || item.tmdb_id || "",
+                season: matchedRec?.current_season || item.season_number || 1,
                 metaItem: item,
                 autoResume: !matchedRec || matchedRec.status !== "Completed",
               });
@@ -12203,16 +12620,15 @@
           );
           document.getElementById("run-health-btn")?.addEventListener("click", () => void loadHealth());
           document.getElementById("health-open-settings-btn")?.addEventListener("click", () =>
-            navigateTo({ domain: "anime", tab: "settings", watchlistFilter: state.watchlistFilter })
+            navigateTo({ domain: state.domain, tab: "settings", watchlistFilter: state.watchlistFilter })
           );
+          document.getElementById("health-open-provider-btn")?.addEventListener("click", () => void openProxyModal());
+          document.getElementById("refresh-movies-health-btn")?.addEventListener("click", () => void loadBootstrap(true, "movies"));
           BackupExport.bindPanel(document, { state, gasCall, loadBootstrap, pushToast, render });
           SheetHealthScanner.bindCard(document, { state, gasCall, render, loadBootstrap, pushToast });
           UserSettings.bindPage(document, { state, render, loadBootstrap, pushToast, detailEpisodeCache, navigateTo, openProxyModal });
           HomeFeedCore.bindHomeInteractive(document, { state, render });
           OnboardingHints.bindBanner(document, { state, render, openSearchOverlay: () => SearchOverlay.open() });
-          document.getElementById("back-to-anime-btn")?.addEventListener("click", () =>
-            navigateTo({ domain: "anime", tab: "dashboard", watchlistFilter: "All" })
-          );
 
           const discoverForm = document.getElementById("discover-form");
           if (discoverForm) {
@@ -12226,8 +12642,9 @@
               state.discoverError = null;
               render();
               try {
-                const res = await gasCall("watchSearchAnime", [q, 0], "Searching Anikoto...");
-                state.discoverResults = res.results || [];
+                const discDom = state.domain;
+                const res = await gasCall(MoviesModule.getSearchRpc(discDom), [q, 12], `Searching ${discDom === "movies" ? "Movies & TV" : "Anikoto"}...`);
+                state.discoverResults = discDom === "movies" ? MoviesModule.normalizeCatalogItems(res.results) : (res.results || []);
               } catch (err) {
                 state.discoverError = err instanceof Error ? err.message : "Catalog search failed.";
                 state.discoverResults = [];
@@ -12256,7 +12673,7 @@
             btn.onclick = () => {
               const nextTab = btn.getAttribute("data-tab-btn") || "dashboard";
               navigateTo({
-                domain: "anime",
+                domain: state.domain,
                 tab: nextTab,
                 watchlistFilter: nextTab === "watchlist" && !AppConfig.FEATURES.WATCHLIST_PREFS ? "All" : state.watchlistFilter,
               });
@@ -12342,9 +12759,10 @@
             ).trim();
             if (!q) return;
             const box = document.getElementById("modal-kitsu-results");
-            box.innerHTML = `<span class="hero-sub">Searching Kitsu...</span>`;
+            const isMovModal = MoviesModule.isMovies(state);
+            box.innerHTML = `<span class="hero-sub">Searching ${isMovModal ? "TMDB / NetMirror" : "Kitsu"}...</span>`;
             try {
-              const res = await gasCall("omniverseSearchKitsu", [q, 4], "Searching Kitsu...");
+              const res = await gasCall(isMovModal ? "movieSearchCatalog" : "omniverseSearchKitsu", [q, 5], `Searching ${isMovModal ? "TMDB / NetMirror" : "Kitsu"}...`);
               const items = res.results || [];
               box.innerHTML = items
                 .map(
@@ -12353,7 +12771,7 @@
                     ${item.poster_url ? `<img src="${esc(item.poster_url)}" alt="${esc(item.title)}" />` : ""}
                     <div>
                       <div style="font-size:12px;font-weight:700;">${esc(item.title)}</div>
-                      <div style="font-size:10px;color:#94a3b8;">${item.release_year || "N/A"} • ${item.episode_count ?? "?"} eps</div>
+                      <div style="font-size:10px;color:#94a3b8;">${item.media_type ? `${item.media_type.toUpperCase()} • ` : ""}${item.release_year || "N/A"} • ${item.episode_count ?? "?"} eps</div>
                     </div>
                   </button>`
                 )
@@ -12363,18 +12781,27 @@
                   const item = items[Number(el.getAttribute("data-mini-idx"))];
                   if (!item) return;
                   document.getElementById("form-name").value = item.title;
-                  if (item.episode_count !== null) document.getElementById("form-ep-total").value = String(item.episode_count);
+                  if (item.episode_count !== null && item.episode_count !== undefined) document.getElementById("form-ep-total").value = String(item.episode_count);
                   if (item.genres?.length) document.getElementById("form-genre").value = item.genres.slice(0, 3).join(", ");
                   if (item.poster_url) document.getElementById("form-cat-poster").value = item.poster_url;
                   if (item.synopsis) document.getElementById("form-cat-synopsis").value = item.synopsis;
                   if (item.release_year) document.getElementById("form-cat-year").value = String(item.release_year);
                   if (item.source_url) document.getElementById("form-cat-source").value = item.source_url;
+                  if (isMovModal) {
+                    const mt = item.media_type === "tv" ? "tv" : "movie";
+                    const mtEl = document.getElementById("form-media-type");
+                    const seEl = document.getElementById("form-season");
+                    const tmEl = document.getElementById("form-tmdb-id");
+                    if (mtEl) mtEl.value = mt;
+                    if (seEl) seEl.value = mt === "tv" ? String(item.season_number || 1) : "0";
+                    if (tmEl) tmEl.value = item.tmdb_id || "";
+                  }
                   box.innerHTML = "";
                 };
               });
             } catch (err) {
-              box.innerHTML = `<span class="hero-sub">Kitsu lookup failed; fill manually.</span>`;
-              pushToast("error", err instanceof Error ? err.message : "Kitsu lookup failed.");
+              box.innerHTML = `<span class="hero-sub">Lookup failed; fill manually.</span>`;
+              pushToast("error", err instanceof Error ? err.message : "Lookup failed.");
             }
           });
 
@@ -12402,6 +12829,11 @@
               catalogue_release_year: yearRaw ? Number.parseInt(yearRaw, 10) : null,
               catalogue_source_url: document.getElementById("form-cat-source").value.trim() || null,
             };
+            if (MoviesModule.isMovies(state)) {
+              body.media_type = document.getElementById("form-media-type")?.value || "movie";
+              body.current_season = Number.parseInt(document.getElementById("form-season")?.value || "0", 10) || 0;
+              body.tmdb_id = (document.getElementById("form-tmdb-id")?.value || "").replace(/[^0-9]/g, "");
+            }
 
             const submitBtn = document.getElementById("form-submit-btn");
             submitBtn.disabled = true;
@@ -12410,7 +12842,7 @@
                 const prevEp = Number(state.editingRecord?.episode_watching_now) || 0;
                 body.rowNumber = Number(rowNum);
                 body.expectedName = expectedName;
-                const res = await gasCall("omniverseUpdateAnime", [body], `Saving Row ${rowNum}...`);
+                const res = await gasCall(MoviesModule.getUpdateRpc(state.domain), [body], `Saving Row ${rowNum}...`);
                 const updated = res.record || res;
                 if (updated && updated.row_number) {
                   const delta = (Number(updated.episode_watching_now) || 0) - prevEp;
@@ -12419,7 +12851,7 @@
                 }
                 pushToast("success", `Updated '${updated.name}' (Row ${updated.row_number})`);
               } else {
-                const res = await gasCall("omniverseAddAnime", [body], "Adding anime to Google Sheet...");
+                const res = await gasCall(MoviesModule.getAddRpc(state.domain), [body], `Adding to ${state.domain === "movies" ? "Movies Watchlist" : "Google Sheet"}...`);
                 const created = res.record || res;
                 if (created && created.row_number) {
                   if ((Number(created.episode_watching_now) || 0) > 0) {
@@ -12452,7 +12884,7 @@
             const errEl = document.getElementById("anime-modal-error");
             try {
               await gasCall(
-                "omniverseDeleteAnime",
+                MoviesModule.getDeleteRpc(state.domain),
                 [{ rowNumber: Number(rowNum), expectedName }],
                 `Clearing Row ${rowNum}...`
               );
@@ -12482,16 +12914,17 @@
           } catch (err) {
             console.error("Keyboard init error:", err);
           }
-          const cachedBoot = ClientCache.readBootstrap();
+          const cachedBoot = ClientCache.readBootstrap(MoviesModule.getCacheKey(state.domain));
           if (cachedBoot) {
-            state.bootstrap = normalizeBootstrapPayload(cachedBoot);
+            state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });
+            if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;
             state.loading = false;
             render();
-            if (state.tab === "health") void loadHealth();
-            void loadBootstrap(true);
+            if (state.tab === "health" && state.domain === "anime") void loadHealth();
+            void loadBootstrap(true, state.domain);
           } else {
-            if (state.tab === "health") void loadHealth();
-            void loadBootstrap(false);
+            if (state.tab === "health" && state.domain === "anime") void loadHealth();
+            void loadBootstrap(false, state.domain);
           }
         }
 
@@ -12562,6 +12995,8 @@
               fallbackPrompt: null,
               metaItem: null,
               mediaType: "anime",
+              tmdbId: "",
+              season: 1,
               hlsInstance: null,
               iframeTimer: null,
               pendingSeekTime: null,
@@ -12601,9 +13036,12 @@
               matchCandidates: [],
             };
           },
-          resetForOpen({ slug = "", title = "", episode = 1, audioType = null, metaItem = null, mediaType = "anime" }) {
+          resetForOpen({ slug = "", title = "", episode = 1, audioType = null, metaItem = null, mediaType = "anime", tmdbId = "", season = 1 }) {
             const epNum = Math.max(1, Number(episode) || 1);
             const cleanSlug = extractAnikotoSlugFromUrl(slug) || extractAnikotoSlugFromUrl(metaItem?.watch_url || metaItem?.source_url || "");
+            const cleanTmdb = String(tmdbId || metaItem?.tmdb_id || "").replace(/[^0-9]/g, "");
+            const isMovOpen = mediaType === "movie" || mediaType === "tv" || Boolean(cleanTmdb || metaItem?.media_type === "movie" || metaItem?.media_type === "tv" || state.domain === "movies");
+            const resolvedMediaType = isMovOpen ? ((mediaType === "tv" || metaItem?.media_type === "tv") ? "tv" : "movie") : "anime";
             const savedPrefs = ClientCache.getEffectivePlayerPrefs(
               {
                 title: title || metaItem?.title || cleanSlug,
@@ -12618,7 +13056,7 @@
               loading: true,
               error: null,
               slug: cleanSlug,
-              title: title || cleanSlug,
+              title: title || cleanSlug || (cleanTmdb ? `TMDB #${cleanTmdb}` : ""),
               episode: epNum,
               audioType: resolvedAudio,
               serverIdx: 0,
@@ -12626,7 +13064,9 @@
               failedServers: {},
               fallbackPrompt: null,
               metaItem: metaItem || null,
-              mediaType: mediaType || "anime",
+              mediaType: resolvedMediaType,
+              tmdbId: cleanTmdb,
+              season: resolvedMediaType === "tv" ? Math.max(1, Number(season || metaItem?.season_number || 1)) : 0,
               pendingSeekTime: null,
               ccEnabled: savedPrefs.captionsEnabled !== false,
               preferredCaptionLang: savedPrefs.captionLang !== undefined ? savedPrefs.captionLang : "English",
@@ -12679,6 +13119,8 @@
                 subtitle: meta.subtitle || null,
                 source_url: meta.source_url || state.player.data?.source_page_url || null,
                 watch_url: meta.watch_url || null,
+                tmdb_id: state.player.tmdbId || meta.tmdb_id || null,
+                media_type: state.player.mediaType === "movie" || state.player.mediaType === "tv" ? state.player.mediaType : meta.media_type,
               },
               records
             );
@@ -14095,7 +14537,7 @@
               } catch {}
             }
           },
-          async open({ slug = "", title = "", episode = 1, audioType = null, metaItem = null, mediaType = "anime", autoResume = false }) {
+          async open({ slug = "", title = "", episode = 1, audioType = null, metaItem = null, mediaType = "anime", tmdbId = "", season = 1, autoResume = false }) {
             this.cleanupMedia();
             MiniResumeBar.clearDismiss();
             void PlayerWakeLock.acquire(navigator);
@@ -14106,7 +14548,7 @@
               }
             } catch {}
             const startEp = AutoResume.resolveOpenEpisode({ slug, title, episode, metaItem, autoResume });
-            PlayerState.resetForOpen({ slug, title, episode: startEp, audioType, metaItem, mediaType });
+            PlayerState.resetForOpen({ slug, title, episode: startEp, audioType, metaItem, mediaType, tmdbId, season });
             const drawer = document.getElementById("watch-player-drawer");
             if (drawer) drawer.classList.remove("hidden");
             updateHeaderAndNavChrome();
@@ -14201,16 +14643,26 @@
             }
 
             try {
-              const resolved = await gasCall(
-                "watchResolveEpisode",
-                [state.player.slug, state.player.episode, state.player.audioType, state.player.title, resolveOpts],
-                `Resolving Episode ${state.player.episode} servers via Anikoto...`
-              );
+              const isMovPlayer = state.player.mediaType === "movie" || state.player.mediaType === "tv" || Boolean(state.player.tmdbId);
+              const tmdbId = String(state.player.tmdbId || existingBeforeResolve?.tmdb_id || epSnapshot.metaItem?.tmdb_id || "").replace(/[^0-9]/g, "");
+              const resolved = isMovPlayer
+                ? await gasCall(
+                    "movieResolveWatch",
+                    [tmdbId, state.player.mediaType === "tv" ? "tv" : "movie", state.player.season || 1, state.player.episode],
+                    `Resolving NetMirror stream for ${state.player.title || "title"}...`
+                  )
+                : await gasCall(
+                    "watchResolveEpisode",
+                    [state.player.slug, state.player.episode, state.player.audioType, state.player.title, resolveOpts],
+                    `Resolving Episode ${state.player.episode} servers via Anikoto...`
+                  );
               if (!state.player.open || seq !== this._loadSeq) return;
               state.player.data = resolved;
-              state.player.slug = resolved.slug;
+              state.player.slug = resolved.slug || "";
+              if (resolved.tmdb_id) state.player.tmdbId = resolved.tmdb_id;
+              if (resolved.season !== undefined) state.player.season = resolved.season;
               state.player.title = resolved.title || state.player.title;
-              state.player.audioType = resolved.audio_type;
+              state.player.audioType = resolved.audio_type || "sub";
               AutoResume.onResolved(state.player, preserveTime);
               if (state.detail.open && resolved.slug) {
                 state.detail.slug = resolved.slug;
@@ -14290,17 +14742,17 @@
             const p = state.player;
             const curEp = p.episode;
             const rec = PlayerState.findSheetRecord();
+            const isMovFilm = p.mediaType === "movie";
             if (rec) {
+              const label = isMovFilm
+                ? (rec.status === "Completed" ? "✓ Watched in Sheet" : "✓ Mark Movie Watched")
+                : `✓ Mark Ep ${curEp} Watched • Sheet: ${rec.episode_watching_now}/${rec.episodes_in_season || "?"}`;
               return `<button id="watch-mark-ep-btn" type="button" class="btn-chip btn-chip-emerald" ${p.savingToSheet ? "disabled" : ""}>
-                ${
-                  p.savingToSheet
-                    ? "Syncing Sheet..."
-                    : `✓ Mark Ep ${curEp} Watched • Sheet: ${rec.episode_watching_now}/${rec.episodes_in_season || "?"}`
-                }
+                ${p.savingToSheet ? "Syncing Sheet..." : label}
               </button>`;
             }
             return `<button id="watch-add-sheet-btn" type="button" class="btn-chip btn-chip-cyan" ${p.savingToSheet ? "disabled" : ""}>
-              ${p.savingToSheet ? "Saving..." : `+ Add to Google Sheet (Ongoing · Ep ${curEp})`}
+              ${p.savingToSheet ? "Saving..." : isMovFilm ? "+ Add to Movies Watchlist" : `+ Add to Google Sheet (Ongoing · Ep ${curEp})`}
             </button>`;
           },
           refreshSyncSlot() {
@@ -14408,7 +14860,7 @@
                       }
                       return rec;
                     }
-                    const resInc = await gasCall("omniverseUpdateAnime", [patchBody], `Syncing ${rec.name} to Sheet...`);
+                    const resInc = await gasCall(MoviesModule.getUpdateRpc(state.domain), [patchBody], `Syncing ${rec.name} to Sheet...`);
                     const updatedInc = resInc.record || resInc;
                     if (updatedInc && updatedInc.row_number) applyRecordLocally(updatedInc);
                     if (allowManualIncrement) {
@@ -14453,8 +14905,12 @@
                     return rec;
                   }
 
+                  if (state.domain === "movies" && state.player.mediaType === "tv" && state.player.season > 0 && state.player.season !== rec.current_season) {
+                    patchBody.current_season = state.player.season;
+                    changed = true;
+                  }
                   const res = await gasCall(
-                    "omniverseUpdateAnime",
+                    MoviesModule.getUpdateRpc(state.domain),
                     [patchBody],
                     `Syncing ${rec.name} Ep ${finalEp} to Sheet...`
                   );
@@ -14465,23 +14921,30 @@
                   return updated;
                 }
 
-                // Anime not yet in Sheet -> addAnime into Rows 59-77 or 9-58
+                const isMovPersist = state.domain === "movies" || state.player.mediaType === "movie" || state.player.mediaType === "tv" || Boolean(resolved.tmdb_id || meta.tmdb_id);
                 const payload = {
                   name: String(resolved.title || meta.title || snap.title).trim(),
                   status: forceComplete && rawKnownTotal > 0 && clampedEp >= nextTotal ? "Completed" : "Ongoing",
                   episode_watching_now: clampedEp,
                   episodes_in_season: nextTotal,
                   genre: (meta.genres || []).slice(0, 3).join(", "),
-                  platform: "Anikoto",
+                  platform: isMovPersist ? "NetMirror" : "Anikoto",
                   rating: meta.rating ?? null,
                   notes: "",
                   franchise: "",
                   catalogue_poster_url: bestPosterUrl,
                   catalogue_synopsis: String(meta.synopsis || "").trim(),
                   catalogue_release_year: meta.release_year || null,
-                  catalogue_source_url: anikotoSourceUrl,
+                  catalogue_source_url: isMovPersist
+                    ? (resolved.source_page_url || meta.source_url || MoviesModule.buildNetMirrorUrl(resolved.tmdb_id || state.player.tmdbId || meta.tmdb_id, state.player.mediaType, state.player.season, clampedEp))
+                    : anikotoSourceUrl,
                 };
-                const res = await gasCall("omniverseAddAnime", [payload], `Adding '${payload.name}' to Google Sheet...`);
+                if (isMovPersist) {
+                  payload.media_type = state.player.mediaType === "tv" ? "tv" : "movie";
+                  payload.tmdb_id = String(resolved.tmdb_id || state.player.tmdbId || meta.tmdb_id || "").replace(/[^0-9]/g, "");
+                  payload.current_season = payload.media_type === "tv" ? Math.max(1, Number(state.player.season || resolved.season || 1)) : 0;
+                }
+                const res = await gasCall(MoviesModule.getAddRpc(state.domain), [payload], `Adding '${payload.name}' to ${isMovPersist ? "Movies Watchlist" : "Google Sheet"}...`);
                 const created = res.record || res;
                 if (created && created.row_number) {
                   if (state.detail.open && SearchMatcher.normalizeKey(created.name) === SearchMatcher.normalizeKey(state.detail.title)) {
@@ -14674,6 +15137,7 @@
             const activeSrv = PlayerState.getActiveServer();
             const rec = PlayerState.findSheetRecord();
             const useModeA = PlayerState.shouldUseModeA(activeSrv);
+            const isMovOpen = p.mediaType === "movie" || p.mediaType === "tv" || Boolean(p.tmdbId);
             const openExternalUrl =
               activeSrv?.embed_url ||
               activeSrv?.stream_url ||
@@ -14681,14 +15145,19 @@
               rec?.catalogue_source_url ||
               p.metaItem?.watch_url ||
               p.metaItem?.source_url ||
-              buildAnikotoWatchUrl(p.slug) ||
-              (p.title ? `https://anikoto.cz/filter?keyword=${encodeURIComponent(p.title)}` : "");
-            const episodes = data?.episodes || [];
+              (isMovOpen ? MoviesModule.buildNetMirrorUrl(p.tmdbId || rec?.tmdb_id, p.mediaType, p.season, p.episode) : buildAnikotoWatchUrl(p.slug)) ||
+              (p.title && !isMovOpen ? `https://anikoto.cz/filter?keyword=${encodeURIComponent(p.title)}` : "");
+            const episodes = p.mediaType === "movie" ? [] : (data?.episodes || []);
             const curEp = p.episode;
-            const totalEp = data?.total_episodes || episodes.length || curEp;
+            const totalEp = p.mediaType === "movie" ? 1 : (data?.total_episodes || episodes.length || curEp);
             const showProxyHint = activeSrv && activeSrv.requires_proxy && !isProxyConfigured() && !p.loading && !p.error;
             const pluginCtx = { state: p, server: activeSrv, data, record: rec, engine: this };
-            const subtitleLine = `Ep ${curEp}${totalEp ? `/${totalEp}` : ""} • ${esc((p.audioType || "sub").toUpperCase())}${
+            const unitLabel = p.mediaType === "movie"
+              ? "Movie"
+              : p.mediaType === "tv"
+              ? `S${p.season || 1} • Ep ${curEp}${totalEp ? `/${totalEp}` : ""}`
+              : `Ep ${curEp}${totalEp ? `/${totalEp}` : ""} • ${esc((p.audioType || "sub").toUpperCase())}`;
+            const subtitleLine = `${unitLabel}${
               activeSrv ? ` • ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})` : ""
             } • ${useModeA ? (isProxyConfigured() ? "Ad-Free HLS" : "Direct") : "Embed"}`;
 
