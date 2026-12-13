@@ -4557,6 +4557,7 @@
             ONBOARDING_KEY: "omniverse_onboarding_dismissed_v1",
             WATCHLIST_PREFS_KEY: "omniverse_watchlist_prefs_v1",
             MINI_BAR_DISMISSED_KEY: "omniverse_minibar_dismissed_v1",
+            USER_WATCH_STATE_KEY: "omniverse_user_watch_state_v1",
           },
           RELIABILITY: {
             GAS_TIMEOUT_MS: 28000,
@@ -4572,6 +4573,7 @@
               "omniverseCheckReleases",
               "omniverseGetDriveBackupStatus",
               "omniverseGetAnimeTrailer",
+              "getUserWatchState",
             ],
           },
           PLAYBACK_SPEEDS: [0.5, 0.75, 1, 1.25, 1.5, 2],
@@ -5184,6 +5186,248 @@
               var ls = win && win.localStorage ? win.localStorage : null;
               if (ls && typeof ls.removeItem === "function") ls.removeItem(AppConfig.CACHE.ACTIVITY_KEY);
             } catch (_err) {}
+          },
+          _safeWatchUrl: function (val) {
+            var s = String(val || "").trim();
+            if (!s || s.length > 500) return "";
+            if (/^http:\/\//i.test(s)) s = "https://" + s.slice(7);
+            return /^https:\/\/[^\s]+$/i.test(s) ? s : "";
+          },
+          buildWatchPrefKeys: function (opts) {
+            var keys = [];
+            var rawSlug = extractAnikotoSlugFromUrl(opts && (opts.slug || opts.sourceUrl || opts.source_url || opts.watch_url));
+            if (rawSlug) keys.push("s:" + rawSlug.toLowerCase());
+            var normTitle = normalizeTitle(opts && (opts.title || opts.name)).replace(/[^a-z0-9]+/g, " ").trim();
+            if (normTitle) keys.push("t:" + normTitle);
+            return keys;
+          },
+          getPrimaryWatchPrefKey: function (opts) {
+            var normTitle = normalizeTitle(opts && (opts.title || opts.name)).replace(/[^a-z0-9]+/g, " ").trim();
+            if (normTitle) return "t:" + normTitle;
+            var rawSlug = extractAnikotoSlugFromUrl(opts && (opts.slug || opts.sourceUrl || opts.source_url || opts.watch_url));
+            return rawSlug ? "s:" + rawSlug.toLowerCase() : "";
+          },
+          _normalizeWatchPrefEntry: function (raw, fallback) {
+            var base = fallback || { audio: "sub", captionsEnabled: true, captionLang: "English", playbackSpeed: 1 };
+            var obj = raw && typeof raw === "object" ? raw : {};
+            var rawAudio = String(obj.audio || "").toLowerCase();
+            var audio = rawAudio === "dub" ? "dub" : rawAudio === "sub" ? "sub" : base.audio;
+            var captionsEnabled = obj.captionsEnabled !== undefined ? Boolean(obj.captionsEnabled) : Boolean(base.captionsEnabled);
+            var captionLang = typeof obj.captionLang === "string" ? obj.captionLang.trim().slice(0, 64) : base.captionLang;
+            var spd = obj.playbackSpeed !== undefined ? Number(obj.playbackSpeed) : Number(base.playbackSpeed);
+            var playbackSpeed = Number.isFinite(spd) && spd >= 0.25 && spd <= 4 ? spd : 1;
+            return {
+              audio: audio,
+              captionsEnabled: captionsEnabled,
+              captionLang: captionLang,
+              playbackSpeed: playbackSpeed,
+            };
+          },
+          _normalizeUserWatchState: function (raw) {
+            var obj = raw && typeof raw === "object" ? raw : {};
+            var rawLw = obj.lastWatched && typeof obj.lastWatched === "object" ? obj.lastWatched : null;
+            var lastWatched = null;
+            if (rawLw) {
+              var lwName = String(rawLw.name || rawLw.title || "").trim().slice(0, 200);
+              var lwSlug = extractAnikotoSlugFromUrl(rawLw.slug || rawLw.sourceUrl || rawLw.source_url || "") || String(rawLw.slug || "").trim().slice(0, 200);
+              if (lwName || lwSlug) {
+                var rowN = Number(rawLw.rowNumber !== undefined ? rawLw.rowNumber : rawLw.row_number);
+                var lwUpdated = Number(rawLw.updatedAt);
+                lastWatched = {
+                  name: lwName || lwSlug,
+                  rowNumber: Number.isFinite(rowN) && rowN >= AppConfig.MIN_RECORD_ROW && rowN <= AppConfig.MAX_RECORD_ROW ? Math.floor(rowN) : null,
+                  slug: lwSlug,
+                  sourceUrl: this._safeWatchUrl(rawLw.sourceUrl !== undefined ? rawLw.sourceUrl : rawLw.source_url),
+                  episode: Math.max(1, Math.floor(Number(rawLw.episode) || 1)),
+                  totalEpisodes: Math.max(0, Math.floor(Number(rawLw.totalEpisodes !== undefined ? rawLw.totalEpisodes : rawLw.total_episodes) || 0)),
+                  posterUrl: this._safeWatchUrl(rawLw.posterUrl !== undefined ? rawLw.posterUrl : rawLw.poster_url),
+                  updatedAt: Number.isFinite(lwUpdated) && lwUpdated > 0 ? Math.floor(lwUpdated) : Date.now(),
+                };
+              }
+            }
+            var rawPrefs = obj.playerPrefs && typeof obj.playerPrefs === "object" ? obj.playerPrefs : {};
+            var basePrefs = this._normalizeWatchPrefEntry(rawPrefs, {
+              audio: "sub",
+              captionsEnabled: true,
+              captionLang: "English",
+              playbackSpeed: 1,
+            });
+            var rawPer = rawPrefs.perAnime && typeof rawPrefs.perAnime === "object" ? rawPrefs.perAnime : {};
+            var self = this;
+            var perKeys = Object.keys(rawPer).filter(function (k) { return k && rawPer[k] && typeof rawPer[k] === "object"; });
+            perKeys.sort(function (a, b) { return (Number(rawPer[b].updatedAt) || 0) - (Number(rawPer[a].updatedAt) || 0); });
+            var perAnime = {};
+            perKeys.slice(0, 40).forEach(function (k) {
+              var cleanKey = String(k).trim().slice(0, 120);
+              if (!cleanKey) return;
+              var entry = self._normalizeWatchPrefEntry(rawPer[k], basePrefs);
+              var ts = Number(rawPer[k].updatedAt);
+              entry.updatedAt = Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
+              perAnime[cleanKey] = entry;
+            });
+            var updatedAt = Number(obj.updatedAt);
+            return {
+              lastWatched: lastWatched,
+              playerPrefs: {
+                audio: basePrefs.audio,
+                captionsEnabled: basePrefs.captionsEnabled,
+                captionLang: basePrefs.captionLang,
+                playbackSpeed: basePrefs.playbackSpeed,
+                perAnime: perAnime,
+              },
+              updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : null,
+            };
+          },
+          readUserWatchState: function () {
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.getItem === "function") {
+                var raw = ls.getItem(AppConfig.CACHE.USER_WATCH_STATE_KEY);
+                if (raw) {
+                  return this._normalizeUserWatchState(JSON.parse(raw));
+                }
+              }
+            } catch (_err) {}
+            return this._normalizeUserWatchState(null);
+          },
+          writeUserWatchState: function (nextState) {
+            var normalized = this._normalizeUserWatchState(nextState);
+            try {
+              var ls = win && win.localStorage ? win.localStorage : null;
+              if (ls && typeof ls.setItem === "function") {
+                ls.setItem(AppConfig.CACHE.USER_WATCH_STATE_KEY, JSON.stringify(normalized));
+              }
+            } catch (_err) {}
+            return normalized;
+          },
+          mergeRemoteUserWatchState: function (remoteRaw) {
+            var local = this.readUserWatchState();
+            var remote = this._normalizeUserWatchState(remoteRaw);
+            var localLwAt = (local.lastWatched && Number(local.lastWatched.updatedAt)) || 0;
+            var remoteLwAt = (remote.lastWatched && Number(remote.lastWatched.updatedAt)) || 0;
+            var chosenLw = remote.lastWatched && (!local.lastWatched || remoteLwAt >= localLwAt)
+              ? remote.lastWatched
+              : local.lastWatched;
+            var localAt = Number(local.updatedAt) || 0;
+            var remoteAt = Number(remote.updatedAt) || 0;
+            var useRemoteGlobal = remoteAt > 0 && (localAt === 0 || remoteAt >= localAt);
+            var globalSrc = useRemoteGlobal ? remote.playerPrefs : local.playerPrefs;
+            var mergedPer = Object.assign({}, local.playerPrefs.perAnime || {});
+            Object.keys(remote.playerPrefs.perAnime || {}).forEach(function (k) {
+              var rEnt = remote.playerPrefs.perAnime[k];
+              var lEnt = mergedPer[k];
+              if (!lEnt || (Number(rEnt.updatedAt) || 0) >= (Number(lEnt.updatedAt) || 0)) {
+                mergedPer[k] = rEnt;
+              }
+            });
+            return this.writeUserWatchState({
+              lastWatched: chosenLw,
+              playerPrefs: {
+                audio: globalSrc.audio,
+                captionsEnabled: globalSrc.captionsEnabled,
+                captionLang: globalSrc.captionLang,
+                playbackSpeed: globalSrc.playbackSpeed,
+                perAnime: mergedPer,
+              },
+              updatedAt: Math.max(localAt, remoteAt) || null,
+            });
+          },
+          getEffectivePlayerPrefs: function (opts, overrideState) {
+            var st = overrideState ? this._normalizeUserWatchState(overrideState) : this.readUserWatchState();
+            var prefs = st.playerPrefs;
+            var base = {
+              audio: prefs.audio || "sub",
+              captionsEnabled: prefs.captionsEnabled !== false,
+              captionLang: prefs.captionLang !== undefined ? prefs.captionLang : "English",
+              playbackSpeed: prefs.playbackSpeed || 1,
+            };
+            var keys = this.buildWatchPrefKeys(opts || {});
+            var per = prefs.perAnime || {};
+            for (var i = 0; i < keys.length; i++) {
+              if (per[keys[i]] && typeof per[keys[i]] === "object") {
+                return this._normalizeWatchPrefEntry(per[keys[i]], base);
+              }
+            }
+            return base;
+          },
+          updateUserWatchState: function (patch, currentState) {
+            var cur = currentState ? this._normalizeUserWatchState(currentState) : this.readUserWatchState();
+            var p = patch && typeof patch === "object" ? patch : {};
+            var nextLw = cur.lastWatched;
+            if (p.lastWatched === null) {
+              nextLw = null;
+            } else if (p.lastWatched && typeof p.lastWatched === "object") {
+              nextLw = Object.assign({}, cur.lastWatched || {}, p.lastWatched, {
+                updatedAt: Number(p.lastWatched.updatedAt) || Date.now(),
+              });
+            }
+            var curPrefs = cur.playerPrefs;
+            var incPrefs = p.playerPrefs && typeof p.playerPrefs === "object" ? p.playerPrefs : null;
+            var nextPer = Object.assign({}, curPrefs.perAnime || {});
+            var mergedGlobal = incPrefs ? this._normalizeWatchPrefEntry(incPrefs, curPrefs) : curPrefs;
+            if (incPrefs && incPrefs.perAnime && typeof incPrefs.perAnime === "object") {
+              var self = this;
+              Object.keys(incPrefs.perAnime).forEach(function (k) {
+                var e = incPrefs.perAnime[k];
+                if (!k || !e || typeof e !== "object") return;
+                var n = self._normalizeWatchPrefEntry(e, mergedGlobal);
+                n.updatedAt = Number(e.updatedAt) || Date.now();
+                nextPer[k] = n;
+              });
+            }
+            if (incPrefs && p.animeOpts) {
+              var pKey = this.getPrimaryWatchPrefKey(p.animeOpts);
+              if (pKey) {
+                var perEntry = this._normalizeWatchPrefEntry(incPrefs, mergedGlobal);
+                perEntry.updatedAt = Date.now();
+                nextPer[pKey] = perEntry;
+              }
+            }
+            return this.writeUserWatchState({
+              lastWatched: nextLw,
+              playerPrefs: {
+                audio: mergedGlobal.audio,
+                captionsEnabled: mergedGlobal.captionsEnabled,
+                captionLang: mergedGlobal.captionLang,
+                playbackSpeed: mergedGlobal.playbackSpeed,
+                perAnime: nextPer,
+              },
+              updatedAt: Date.now(),
+            });
+          },
+          isRecordLastWatched: function (rec, lastWatched) {
+            if (!rec || !lastWatched) return false;
+            if (
+              lastWatched.rowNumber &&
+              Number(rec.row_number) === Number(lastWatched.rowNumber) &&
+              (!lastWatched.name || normalizeTitle(rec.name) === normalizeTitle(lastWatched.name))
+            ) {
+              return true;
+            }
+            var recSlug = extractAnikotoSlugFromUrl(rec.catalogue_source_url).toLowerCase();
+            var lwSlug = extractAnikotoSlugFromUrl(lastWatched.slug || lastWatched.sourceUrl).toLowerCase();
+            if (recSlug && lwSlug && recSlug === lwSlug) return true;
+            var recKey = normalizeTitle(rec.name).replace(/[^a-z0-9]+/g, " ").trim();
+            var lwKey = normalizeTitle(lastWatched.name).replace(/[^a-z0-9]+/g, " ").trim();
+            return Boolean(recKey && lwKey && recKey === lwKey);
+          },
+          sortOngoingWithLastWatched: function (ongoingRecords, userWatchState) {
+            var list = Array.isArray(ongoingRecords) ? ongoingRecords.slice() : [];
+            var uws = userWatchState || this.readUserWatchState();
+            var lw = uws && uws.lastWatched;
+            if (!lw || list.length <= 1) return list;
+            var idx = -1;
+            for (var i = 0; i < list.length; i++) {
+              if (this.isRecordLastWatched(list[i], lw)) {
+                idx = i;
+                break;
+              }
+            }
+            if (idx > 0) {
+              var picked = list.splice(idx, 1)[0];
+              list.unshift(picked);
+            }
+            return list;
           },
         };
 
@@ -7625,31 +7869,81 @@
 
         var HomeFeedCore = {
           _heroTimer: null,
-          pickSpotlightCandidates: function (records, maxCount) {
-            if (!Array.isArray(records) || records.length === 0) return [];
+          pickSpotlightCandidates: function (records, maxCount, userWatchState) {
+            var recs = Array.isArray(records) ? records : [];
+            var uws = userWatchState || ClientCache.readUserWatchState();
+            var lw = uws && uws.lastWatched && (uws.lastWatched.name || uws.lastWatched.slug) ? uws.lastWatched : null;
+            if (recs.length === 0 && !lw) return [];
             var limit = maxCount || 5;
             var seen = {};
             var out = [];
             var push = function (r) {
-              if (!r || seen[r.row_number]) return;
-              seen[r.row_number] = true;
+              if (!r) return;
+              var key = r.row_number ? "r:" + r.row_number : "lw:" + String(r.name || "");
+              if (seen[key]) return;
+              seen[key] = true;
               out.push(r);
             };
-            var ongoingStarted = records
+            if (lw) {
+              var matched = null;
+              for (var i = 0; i < recs.length; i++) {
+                if (ClientCache.isRecordLastWatched(recs[i], lw)) {
+                  matched = recs[i];
+                  break;
+                }
+              }
+              var lwSlug = extractAnikotoSlugFromUrl(lw.slug || lw.sourceUrl || (matched && matched.catalogue_source_url));
+              var lwPrefs = ClientCache.getEffectivePlayerPrefs(
+                {
+                  title: lw.name || (matched && matched.name),
+                  slug: lwSlug,
+                  sourceUrl: lw.sourceUrl || (matched && matched.catalogue_source_url),
+                },
+                uws
+              );
+              var lwEp = Math.max(1, Number(lw.episode) || Number(matched && matched.episode_watching_now) || 1);
+              var lwTotal = Math.max(0, Number(lw.totalEpisodes) || Number(matched && matched.episodes_in_season) || 0);
+              var lwPoster = (matched && (matched.resolved_poster_url || matched.catalogue_poster_url)) || lw.posterUrl || "";
+              var lwSourceUrl = (matched && matched.catalogue_source_url) || lw.sourceUrl || buildAnikotoWatchUrl(lwSlug) || "";
+              var lwPct = lwTotal > 0 ? Math.min(100, Math.max(0, (lwEp / lwTotal) * 100)) : (matched ? matched.progress_percent : 0);
+              var lwSpotlight = Object.assign({}, matched || {
+                row_number: lw.rowNumber || null,
+                name: lw.name || lwSlug,
+                status: "Ongoing",
+                genre: "",
+                rating: null,
+                catalogue_release_year: null,
+              }, {
+                episode_watching_now: lwEp,
+                episodes_in_season: lwTotal,
+                progress_percent: lwPct,
+                resolved_poster_url: lwPoster,
+                catalogue_poster_url: lw.posterUrl || (matched && matched.catalogue_poster_url) || "",
+                catalogue_source_url: lwSourceUrl,
+                _isLastWatched: true,
+                _lastWatched: lw,
+                _savedAudio: lwPrefs.audio || "sub",
+              });
+              push(lwSpotlight);
+              if (matched && matched.row_number) {
+                seen["r:" + matched.row_number] = true;
+              }
+            }
+            var ongoingStarted = recs
               .filter(function (r) { return r.status === "Ongoing" && (Number(r.episode_watching_now) || 0) > 0; })
               .sort(function (a, b) { return (b.progress_percent || 0) - (a.progress_percent || 0); });
             ongoingStarted.forEach(push);
-            records.filter(function (r) { return r.status === "Ongoing"; }).forEach(push);
-            records.filter(function (r) { return r.status === "Plan to Watch"; }).forEach(push);
-            records
+            recs.filter(function (r) { return r.status === "Ongoing"; }).forEach(push);
+            recs.filter(function (r) { return r.status === "Plan to Watch"; }).forEach(push);
+            recs
               .filter(function (r) { return r.status === "Completed"; })
               .sort(function (a, b) { return (b.rating ?? -1) - (a.rating ?? -1); })
               .forEach(push);
-            records.forEach(push);
+            recs.forEach(push);
             return out.slice(0, limit);
           },
-          pickSpotlightRecord: function (records) {
-            var list = this.pickSpotlightCandidates(records, 1);
+          pickSpotlightRecord: function (records, userWatchState) {
+            var list = this.pickSpotlightCandidates(records, 1, userWatchState);
             return list[0] || null;
           },
           renderSpotlight: function (recOrList, activeIdx) {
@@ -7667,6 +7961,7 @@
             }
             var idx = ((Number(activeIdx) || 0) % list.length + list.length) % list.length;
             var rec = list[idx];
+            var isLw = Boolean(rec._isLastWatched);
             var safeName = String(rec.name || "Untitled");
             var initials = safeName.split(/\s+/).slice(0, 2).map(function (w) { return w[0] || ""; }).join("").toUpperCase() || "?";
             var ratingTxt = formatRatingText(rec.rating);
@@ -7674,9 +7969,36 @@
             var epNow = Number(rec.episode_watching_now) || 0;
             var epTotal = Number(rec.episodes_in_season) || 0;
             var pct = Math.min(100, Math.max(0, Math.round(rec.progress_percent || 0)));
-            var resumeEp = resolveResumeEpisode(rec);
-            var eyebrow = rec.status === "Ongoing" && epNow > 0 ? "▶ Resume Watching" : rec.status === "Ongoing" ? "▶ Continue Series" : rec.status === "Plan to Watch" ? "★ Up Next" : "★ Top Pick";
-            var primaryLabel = rec.status === "Ongoing" && epNow > 0 ? "▶ Resume Ep " + resumeEp : rec.status === "Completed" ? "▶ Rewatch Ep 1" : "▶ Watch Ep " + resumeEp;
+            var resumeEp = isLw ? Math.max(1, epNow || 1) : resolveResumeEpisode(rec);
+            var savedAudio = String(
+              rec._savedAudio ||
+                ClientCache.getEffectivePlayerPrefs({
+                  title: safeName,
+                  slug: extractAnikotoSlugFromUrl(rec.catalogue_source_url),
+                  sourceUrl: rec.catalogue_source_url,
+                }).audio ||
+                "sub"
+            ).toUpperCase();
+            var eyebrow = isLw
+              ? "▶ Last Watched"
+              : rec.status === "Ongoing" && epNow > 0
+              ? "▶ Resume Watching"
+              : rec.status === "Ongoing"
+              ? "▶ Continue Series"
+              : rec.status === "Plan to Watch"
+              ? "★ Up Next"
+              : "★ Top Pick";
+            var primaryLabel = isLw
+              ? "▶ Resume Ep " + resumeEp
+              : rec.status === "Ongoing" && epNow > 0
+              ? "▶ Resume Ep " + resumeEp
+              : rec.status === "Completed"
+              ? "▶ Rewatch Ep 1"
+              : "▶ Watch Ep " + resumeEp;
+            var hasRow = Boolean(rec.row_number);
+            var cardAttr = hasRow ? 'data-detail-row="' + rec.row_number + '"' : 'data-detail-last-watched="1"';
+            var watchAttr = (hasRow ? 'data-watch-row="' + rec.row_number + '"' : "") + (isLw ? ' data-watch-last-watched="1"' : "");
+            var infoAttr = hasRow ? 'data-detail-row-btn="' + rec.row_number + '"' : 'data-detail-last-watched="1"';
             var showCarouselControls = AppConfig.FEATURES.HERO_CAROUSEL && list.length > 1;
             var controlsHtml = "";
             if (showCarouselControls) {
@@ -7704,19 +8026,20 @@
                 "</div></div>";
             }
             return (
-              '<section class="spotlight-card" data-detail-row="' + rec.row_number + '" role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
+              '<section class="spotlight-card" ' + cardAttr + ' role="button" tabindex="0" aria-label="Spotlight: ' + esc(safeName) + '">' +
               (poster ? '<div class="spotlight-bg" style="background-image:url(\'' + esc(poster) + '\')"></div>' : "") +
               '<div class="spotlight-scrim"></div><div class="spotlight-content"><div class="spotlight-poster">' +
               (poster ? '<img src="' + esc(poster) + '" alt="' + esc(safeName) + '" />' : '<span class="poster-initials">' + esc(initials) + "</span>") +
               '</div><div class="spotlight-info"><span class="spotlight-eyebrow">' + eyebrow + '</span><h2 class="spotlight-title">' + esc(safeName) + "</h2>" +
               '<div class="spotlight-meta">' +
+              '<span class="badge status-ongoing" data-spotlight-audio-badge="true" style="font-size:10px;padding:2px 7px;">' + esc(savedAudio) + "</span>" +
               (ratingTxt ? '<span style="color:var(--amber);font-weight:800;">★ ' + ratingTxt + "</span>" : "") +
               (rec.catalogue_release_year ? "<span>" + rec.catalogue_release_year + "</span>" : "") +
               (rec.genre ? "<span>• " + esc(rec.genre) + "</span>" : "") +
               '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>Ep ' + epNow + " / " + (epTotal || "?") + "</span><span>" + pct + '%</span></div>' +
               '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
-              '<div class="spotlight-actions"><button type="button" class="btn-watch" data-watch-row="' + rec.row_number + '">' + primaryLabel + "</button>" +
-              '<button type="button" class="btn-ghost" data-detail-row-btn="' + rec.row_number + '">ⓘ More Info</button></div></div></div>' +
+              '<div class="spotlight-actions"><button type="button" class="btn-watch" ' + watchAttr + '>' + primaryLabel + "</button>" +
+              '<button type="button" class="btn-ghost" ' + infoAttr + '>ⓘ More Info</button></div></div></div>' +
               controlsHtml +
               "</section>"
             );
@@ -7769,7 +8092,7 @@
             var s = deps.state;
             if (s.domain !== "anime" || s.tab !== "dashboard") return;
             var records = (s.bootstrap && Array.isArray(s.bootstrap.records)) ? s.bootstrap.records : [];
-            var candidates = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5) : [];
+            var candidates = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5, s.userWatchState) : [];
             if (candidates.length > 1) {
               var stopBubble = function (e) {
                 if (e && typeof e.stopPropagation === "function") e.stopPropagation();
@@ -7791,7 +8114,7 @@
               });
               var rotateMs = (AppConfig.TIMINGS && AppConfig.TIMINGS.HERO_ROTATE_MS) || 7000;
               this._heroTimer = setInterval(function () {
-                if (s.tab !== "dashboard" || s.domain !== "anime" || s.search?.open || s.detail?.open || s.watch?.open) return;
+                if (s.tab !== "dashboard" || s.domain !== "anime" || s.search?.open || s.detail?.open || s.player?.open) return;
                 s.heroIdx = ((Number(s.heroIdx) || 0) + 1) % candidates.length;
                 if (typeof deps.render === "function") deps.render();
               }, rotateMs);
@@ -7803,10 +8126,14 @@
             var records = Array.isArray(safeBoot.records) ? safeBoot.records : [];
             var kpis = safeBoot.kpis || {};
             var cap = safeBoot.capacity || {};
-            var ongoing = records.filter(function (r) { return r.status === "Ongoing"; });
+            var uws = o.userWatchState || safeBoot.userWatchState || ClientCache.readUserWatchState();
+            var ongoing = ClientCache.sortOngoingWithLastWatched(
+              records.filter(function (r) { return r.status === "Ongoing"; }),
+              uws
+            );
             var watchLater = records.filter(function (r) { return r.status === "Plan to Watch"; });
             var topRatedCompleted = records.filter(function (r) { return r.status === "Completed"; }).sort(function (a, b) { return (b.rating ?? -1) - (a.rating ?? -1) || a.row_number - b.row_number; });
-            var spotlightInput = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5) : this.pickSpotlightRecord(records);
+            var spotlightInput = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5, uws) : this.pickSpotlightRecord(records, uws);
             var favs = AppConfig.FEATURES.CUSTOM_LISTS ? records.filter(function (r) { return CustomLists.hasTag(r, "Favorites", safeBoot.custom_lists); }) : [];
             var extra = buildHomeOttRows(records);
             var self = this;
@@ -8503,6 +8830,280 @@
           },
         };
 
+        var PlayerHelpers = {
+          _watchStateSyncTimer: null,
+          persistUserWatchState: function (stateObj, patch, opts) {
+            var immediate = Boolean(opts && opts.immediate);
+            stateObj.userWatchState = ClientCache.updateUserWatchState(patch || {}, stateObj.userWatchState);
+            var payload = {
+              lastWatched: stateObj.userWatchState.lastWatched,
+              playerPrefs: stateObj.userWatchState.playerPrefs,
+            };
+            var sendNow = function () {
+              Reliability.invokeGasWithRetry("saveUserWatchState", [payload], "", {}).catch(function () {});
+            };
+            if (this._watchStateSyncTimer !== null) {
+              clearTimeout(this._watchStateSyncTimer);
+              this._watchStateSyncTimer = null;
+            }
+            if (immediate) {
+              sendNow();
+            } else {
+              var self = this;
+              this._watchStateSyncTimer = setTimeout(function () {
+                self._watchStateSyncTimer = null;
+                sendNow();
+              }, 250);
+            }
+            return stateObj.userWatchState;
+          },
+          buildPlayerWatchStatePatch: function (p, rec, activeSrv, opts) {
+            var includeLastWatched = !opts || opts.includeLastWatched !== false;
+            var subs = (activeSrv && activeSrv.subtitles) || [];
+            var chosenTrack = subs[p.selectedTrackIdx];
+            var captionLang =
+              chosenTrack && (chosenTrack.label || chosenTrack.lang)
+                ? String(chosenTrack.label || chosenTrack.lang).trim()
+                : typeof p.preferredCaptionLang === "string"
+                ? p.preferredCaptionLang
+                : "English";
+            var animeOpts = {
+              title: p.title || (rec && rec.name) || (p.data && p.data.title) || "",
+              slug:
+                p.slug ||
+                (p.data && p.data.slug) ||
+                extractAnikotoSlugFromUrl((rec && rec.catalogue_source_url) || (p.metaItem && (p.metaItem.source_url || p.metaItem.watch_url))),
+              sourceUrl:
+                (rec && rec.catalogue_source_url) ||
+                (p.data && p.data.source_page_url) ||
+                (p.metaItem && (p.metaItem.source_url || p.metaItem.watch_url)) ||
+                "",
+            };
+            var totalEp = Number(
+              (p.data && p.data.total_episodes) ||
+                ((p.data && p.data.episodes) || []).length ||
+                (rec && rec.episodes_in_season) ||
+                (p.metaItem && p.metaItem.episode_count) ||
+                0
+            );
+            var posterUrl = ClientCache._safeWatchUrl(
+              (rec && (rec.resolved_poster_url || rec.catalogue_poster_url)) ||
+                (p.data && p.data.poster_url) ||
+                (p.metaItem && p.metaItem.poster_url) ||
+                ""
+            );
+            var sourceUrl = ClientCache._safeWatchUrl(
+              (rec && rec.catalogue_source_url) ||
+                (p.data && p.data.source_page_url) ||
+                (p.metaItem && (p.metaItem.watch_url || p.metaItem.source_url)) ||
+                buildAnikotoWatchUrl(animeOpts.slug)
+            );
+            var patch = {
+              animeOpts: animeOpts,
+              playerPrefs: {
+                audio: p.audioType === "dub" ? "dub" : "sub",
+                captionsEnabled: Boolean(p.ccEnabled),
+                captionLang: captionLang,
+                playbackSpeed: Number(p.playbackRate) || 1,
+              },
+            };
+            if (includeLastWatched && (animeOpts.title || animeOpts.slug)) {
+              patch.lastWatched = {
+                name: animeOpts.title || animeOpts.slug,
+                rowNumber: (rec && rec.row_number) || null,
+                slug: animeOpts.slug || "",
+                sourceUrl: sourceUrl,
+                episode: Math.max(1, Number(p.episode) || 1),
+                totalEpisodes: totalEp,
+                posterUrl: posterUrl,
+                updatedAt: Date.now(),
+              };
+            }
+            return patch;
+          },
+          resolvePreferredTrackIdx: function (subtitles, preferredLang) {
+            var subs = Array.isArray(subtitles) ? subtitles : [];
+            if (!subs.length) return 0;
+            var target = String(preferredLang || "").trim().toLowerCase();
+            if (target) {
+              var exact = subs.findIndex(function (tr) {
+                return String((tr && tr.label) || "").trim().toLowerCase() === target || String((tr && tr.lang) || "").trim().toLowerCase() === target;
+              });
+              if (exact >= 0) return exact;
+              var partial = subs.findIndex(function (tr) {
+                var lbl = String((tr && tr.label) || "").toLowerCase();
+                var lng = String((tr && tr.lang) || "").toLowerCase();
+                return lbl.indexOf(target) !== -1 || (lbl && target.indexOf(lbl) !== -1) || (lng && target.indexOf(lng) === 0);
+              });
+              if (partial >= 0) return partial;
+            }
+            return 0;
+          },
+          enterNativeVideoFullscreen: function (video, fsCtrl) {
+            if (!video) return Promise.resolve(false);
+            try {
+              if (typeof video.requestFullscreen === "function") {
+                var res;
+                try {
+                  res = video.requestFullscreen({ navigationUI: "hide" });
+                } catch (_optErr) {
+                  res = video.requestFullscreen();
+                }
+                if (res && typeof res.then === "function") {
+                  return res
+                    .then(function () {
+                      fsCtrl._hadNativeFs = true;
+                      fsCtrl.syncUi();
+                      return fsCtrl._lockLandscape().then(function () { return true; });
+                    })
+                    .catch(function () {
+                      if (typeof video.webkitEnterFullscreen === "function") {
+                        try {
+                          video.webkitEnterFullscreen();
+                          return true;
+                        } catch (_wErr) {}
+                      }
+                      return false;
+                    });
+                }
+                fsCtrl._hadNativeFs = Boolean(fsCtrl.getNativeElement());
+                fsCtrl.syncUi();
+                void fsCtrl._lockLandscape();
+                return Promise.resolve(Boolean(fsCtrl.getNativeElement()));
+              }
+              if (typeof video.webkitEnterFullscreen === "function") {
+                video.webkitEnterFullscreen();
+                return Promise.resolve(true);
+              }
+              if (typeof video.webkitRequestFullscreen === "function") {
+                video.webkitRequestFullscreen();
+                void fsCtrl._lockLandscape();
+                return Promise.resolve(true);
+              }
+            } catch (_e) {}
+            return Promise.resolve(false);
+          },
+          enterStageFullscreenWithLock: function (stage, fsCtrl, stateObj, PlayerControls) {
+            if (!stage) return;
+            fsCtrl._clearLandscapeTimer();
+            fsCtrl._switchingToCssLandscape = false;
+            fsCtrl._pendingFsEnter = true;
+            if (stateObj.player.screenLocked || stateObj.player.lockHintVisible) {
+              PlayerControls.setScreenLocked(false);
+            }
+            var portraitNow = fsCtrl.isPortraitViewport();
+            fsCtrl._wantsLandscape = Boolean(fsCtrl.isMobileDevice() || portraitNow);
+            var nativePromise = null;
+            var nativeSyncActive = false;
+            try {
+              if (typeof stage.requestFullscreen === "function") {
+                var res;
+                try {
+                  res = stage.requestFullscreen({ navigationUI: "hide" });
+                } catch (_optErr) {
+                  res = stage.requestFullscreen();
+                }
+                if (res && typeof res.then === "function") {
+                  nativePromise = res.then(function () { return true; }).catch(function () { return false; });
+                } else {
+                  nativeSyncActive = Boolean(fsCtrl.getNativeElement());
+                }
+              } else if (typeof stage.webkitRequestFullscreen === "function") {
+                stage.webkitRequestFullscreen();
+                nativeSyncActive = Boolean(fsCtrl.getNativeElement());
+              } else if (typeof stage.mozRequestFullScreen === "function") {
+                stage.mozRequestFullScreen();
+                nativeSyncActive = Boolean(fsCtrl.getNativeElement());
+              } else if (typeof stage.msRequestFullscreen === "function") {
+                stage.msRequestFullscreen();
+                nativeSyncActive = Boolean(fsCtrl.getNativeElement());
+              }
+            } catch (_e) {}
+            var finalizeAfterNative = function (nativeOk) {
+              if (!stateObj.player.open || !fsCtrl._pendingFsEnter) return Promise.resolve();
+              var hasNativeEl = Boolean(fsCtrl.getNativeElement());
+              if (nativeOk || hasNativeEl) {
+                fsCtrl._hadNativeFs = true;
+                fsCtrl.syncUi();
+              }
+              var lockPromise = (nativeOk || hasNativeEl) && fsCtrl._wantsLandscape
+                ? fsCtrl._lockLandscape()
+                : Promise.resolve(false);
+              return lockPromise.then(function (locked) {
+                if (!stateObj.player.open || !fsCtrl._pendingFsEnter) return;
+                if (fsCtrl.getNativeElement()) fsCtrl._hadNativeFs = true;
+                if (!fsCtrl.isPortraitViewport()) {
+                  fsCtrl._pendingFsEnter = false;
+                  stateObj.player.cssLandscape = false;
+                  stateObj.player.cssFullscreen = !(nativeOk && fsCtrl.getNativeElement());
+                  fsCtrl.syncUi();
+                  return;
+                }
+                if (!fsCtrl._wantsLandscape) {
+                  fsCtrl._pendingFsEnter = false;
+                  if (!nativeOk && !fsCtrl.getNativeElement()) fsCtrl.enterCssFallback(false);
+                  else fsCtrl.syncUi();
+                  return;
+                }
+                if (nativeOk && locked) {
+                  fsCtrl._pendingFsEnter = false;
+                  stateObj.player.cssLandscape = false;
+                  stateObj.player.cssFullscreen = false;
+                  fsCtrl.syncUi();
+                  return;
+                }
+                fsCtrl._schedulePortraitLandscapeFallback(250);
+              });
+            };
+            if (nativePromise) {
+              void nativePromise.then(finalizeAfterNative);
+            } else {
+              void finalizeAfterNative(nativeSyncActive);
+            }
+          },
+          bindLastWatchedCards: function (root, stateObj, openWatchPlayer, DetailModal) {
+            if (!root) return;
+            root.querySelectorAll("[data-watch-last-watched]:not([data-watch-row])").forEach(function (btn) {
+              btn.onclick = function (e) {
+                e.stopPropagation();
+                var lw = stateObj.userWatchState && stateObj.userWatchState.lastWatched;
+                if (!lw) return;
+                void openWatchPlayer({
+                  title: lw.name || lw.slug,
+                  episode: Math.max(1, Number(lw.episode) || 1),
+                  slug: lw.slug || "",
+                  autoResume: true,
+                  metaItem: {
+                    title: lw.name || lw.slug,
+                    source_url: lw.sourceUrl || buildAnikotoWatchUrl(lw.slug) || null,
+                    episode_count: lw.totalEpisodes || null,
+                    poster_url: lw.posterUrl || null,
+                    slug: lw.slug || "",
+                  },
+                });
+              };
+            });
+            root.querySelectorAll("[data-detail-last-watched]").forEach(function (el) {
+              el.onclick = function (e) {
+                if (e && e.target && typeof e.target.closest === "function" && e.target.closest("button, a, input, select")) {
+                  if (!el.matches || !el.matches("button")) return;
+                }
+                if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+                var lw = stateObj.userWatchState && stateObj.userWatchState.lastWatched;
+                if (!lw) return;
+                DetailModal.openFromCatalog({
+                  title: lw.name || lw.slug,
+                  slug: lw.slug || "",
+                  source_url: lw.sourceUrl || buildAnikotoWatchUrl(lw.slug) || null,
+                  watch_url: lw.sourceUrl || buildAnikotoWatchUrl(lw.slug) || null,
+                  poster_url: lw.posterUrl || null,
+                  episode_count: lw.totalEpisodes || null,
+                });
+              };
+            });
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
           ClientCache: ClientCache,
@@ -8517,6 +9118,7 @@
           DetailEnhancements: DetailEnhancements,
           MiniResumeBar: MiniResumeBar,
           PlayerWakeLock: PlayerWakeLock,
+          PlayerHelpers: PlayerHelpers,
           WatchStats: WatchStats,
           CustomLists: CustomLists,
           ReleaseTracker: ReleaseTracker,
@@ -8604,6 +9206,7 @@
         const DetailEnhancements = window.OmniverseModules.DetailEnhancements;
         const MiniResumeBar = window.OmniverseModules.MiniResumeBar;
         const PlayerWakeLock = window.OmniverseModules.PlayerWakeLock;
+        const PlayerHelpers = window.OmniverseModules.PlayerHelpers;
         const {
           esc,
           normalizeTitle,
@@ -8665,6 +9268,7 @@
           lastSyncAt: SheetHealthScanner.readLastSync(),
           releases: ReleaseTracker.readCache() || { byRow: {}, byKey: {} },
           releasesChecking: false,
+          userWatchState: ClientCache.readUserWatchState(),
           syncCount: 0,
           search: {
             open: false,
@@ -8716,7 +9320,8 @@
             hlsInstance: null,
             iframeTimer: null,
             pendingSeekTime: null,
-            ccEnabled: true,
+            ccEnabled: ClientCache.readUserWatchState().playerPrefs.captionsEnabled !== false,
+            preferredCaptionLang: ClientCache.readUserWatchState().playerPrefs.captionLang ?? "English",
             selectedTrackIdx: 0,
             playing: false,
             controlsVisible: true,
@@ -9088,6 +9693,9 @@
               throw new Error("Empty response from Google Apps Script.");
             }
             state.bootstrap = normalizeBootstrapPayload(boot);
+            if (boot.userWatchState) {
+              state.userWatchState = ClientCache.mergeRemoteUserWatchState(boot.userWatchState);
+            }
             state.lastSyncAt = SheetHealthScanner.recordLastSync(boot.fetched_at || new Date().toISOString());
             if (boot.proxyConfig) {
               state.proxyConfig = boot.proxyConfig;
@@ -9667,17 +10275,28 @@
          * ============================================================================ */
         const HomeFeedCore = window.OmniverseModules.HomeFeedCore;
         const HomeFeed = {
-          pickSpotlightCandidates: (records, n) => HomeFeedCore.pickSpotlightCandidates(records, n),
-          pickSpotlightRecord: (records) => HomeFeedCore.pickSpotlightRecord(records),
+          pickSpotlightCandidates: (records, n, userWatchState) =>
+            HomeFeedCore.pickSpotlightCandidates(records, n, userWatchState || state.userWatchState),
+          pickSpotlightRecord: (records, userWatchState) =>
+            HomeFeedCore.pickSpotlightRecord(records, userWatchState || state.userWatchState),
           renderSpotlight: (rec, idx) => HomeFeedCore.renderSpotlight(rec, idx),
           renderPosterCard: (rec, opts = {}) => HomeFeedCore.renderPosterCard(rec, { ...opts, releases: opts.releases || state.releases }),
           renderCarouselSection: (title, recs, opts = {}) => HomeFeedCore.renderCarouselSection(title, recs, { ...opts, releases: opts.releases || state.releases }),
-          render: (boot) => HomeFeedCore.render(boot, { releases: state.releases, proxyReady: isProxyConfigured(), heroIdx: state.heroIdx }),
+          render: (boot) =>
+            HomeFeedCore.render(boot, {
+              releases: state.releases,
+              proxyReady: isProxyConfigured(),
+              heroIdx: state.heroIdx,
+              userWatchState: state.userWatchState,
+            }),
         };
 
         const ContinueWatchingView = {
           render(boot) {
-            const ongoing = (boot.records || []).filter((r) => r.status === "Ongoing");
+            const ongoing = ClientCache.sortOngoingWithLastWatched(
+              (boot.records || []).filter((r) => r.status === "Ongoing"),
+              state.userWatchState || (boot && boot.userWatchState)
+            );
             return `
               <section>
                 <div class="section-header">
@@ -10394,6 +11013,10 @@
             if (!rec) return;
             const resumeEp = resolveResumeEpisode(rec);
             const savedSlug = catalogItem?.slug || extractAnikotoSlugFromUrl(rec.catalogue_source_url);
+            const savedPrefs = ClientCache.getEffectivePlayerPrefs(
+              { title: rec.name, slug: savedSlug, sourceUrl: rec.catalogue_source_url },
+              state.userWatchState
+            );
             try {
               if (!state.detail.open && window.history?.pushState) {
                 internalBrowserDepth += 1;
@@ -10410,7 +11033,7 @@
               episodesLoading: false,
               episodesError: null,
               episodesData: null,
-              audioType: "sub",
+              audioType: savedPrefs.audio || "sub",
               epRangeStart: Math.floor((resumeEp - 1) / 100) * 100 + 1,
               epFilterQuery: "",
               synopsisExpanded: false,
@@ -10443,6 +11066,10 @@
                 window.history.pushState({ omniverseInternal: true, detailModal: true }, "");
               }
             } catch {}
+            const savedPrefs = ClientCache.getEffectivePlayerPrefs(
+              { title: item.title || "", slug: item.slug || "", sourceUrl: item.watch_url || item.source_url || "" },
+              state.userWatchState
+            );
             Object.assign(state.detail, {
               open: true,
               rowNumber: null,
@@ -10453,7 +11080,7 @@
               episodesLoading: false,
               episodesError: null,
               episodesData: null,
-              audioType: "sub",
+              audioType: savedPrefs.audio || "sub",
               epRangeStart: 1,
               epFilterQuery: "",
               synopsisExpanded: false,
@@ -10954,6 +11581,17 @@
             EpisodeListView.bind(modal, {
               onAudioChange: (lang) => {
                 state.detail.audioType = lang;
+                persistUserWatchState(
+                  {
+                    animeOpts: {
+                      title: state.detail.title,
+                      slug: state.detail.slug,
+                      sourceUrl: state.detail.catalogItem?.watch_url || state.detail.catalogItem?.source_url || "",
+                    },
+                    playerPrefs: { audio: lang === "dub" ? "dub" : "sub" },
+                  },
+                  { immediate: true }
+                );
                 this.render();
               },
               onRangeChange: (start) => {
@@ -11146,18 +11784,20 @@
               const row = Number(btn.getAttribute("data-watch-row"));
               const rec = state.bootstrap?.records.find((r) => r.row_number === row);
               if (!rec) return;
-              const resumeEp = resolveResumeEpisode(rec);
-              const savedSlug = extractAnikotoSlugFromUrl(rec.catalogue_source_url);
+              const isLwBtn = btn.getAttribute("data-watch-last-watched") === "1";
+              const lw = state.userWatchState?.lastWatched;
+              const resumeEp = isLwBtn && lw && Number(lw.episode) >= 1 ? Math.max(1, Number(lw.episode)) : resolveResumeEpisode(rec);
+              const savedSlug = (isLwBtn && lw?.slug) || extractAnikotoSlugFromUrl(rec.catalogue_source_url);
               void openWatchPlayer({
                 title: rec.name,
                 episode: resumeEp,
                 slug: savedSlug,
-                autoResume: rec.status !== "Completed",
+                autoResume: rec.status !== "Completed" || isLwBtn,
                 metaItem: {
                   title: rec.name,
-                  source_url: rec.catalogue_source_url || null,
-                  episode_count: rec.episodes_in_season || null,
-                  poster_url: rec.resolved_poster_url || rec.catalogue_poster_url || null,
+                  source_url: rec.catalogue_source_url || lw?.sourceUrl || null,
+                  episode_count: rec.episodes_in_season || lw?.totalEpisodes || null,
+                  poster_url: rec.resolved_poster_url || rec.catalogue_poster_url || lw?.posterUrl || null,
                   genres: rec.genre ? rec.genre.split(",").map((g) => g.trim()).filter(Boolean) : [],
                   rating: rec.rating,
                   synopsis: rec.catalogue_synopsis || "",
@@ -11167,6 +11807,7 @@
               });
             };
           });
+          PlayerHelpers.bindLastWatchedCards(root, state, openWatchPlayer, DetailModal);
 
           root.querySelectorAll("[data-watch-ext-id]").forEach((btn) => {
             btn.onclick = (e) => {
@@ -11657,8 +12298,13 @@
           },
         };
 
+        const persistUserWatchState = (patch = {}, opts = {}) => PlayerHelpers.persistUserWatchState(state, patch, opts);
+        const buildPlayerWatchStatePatch = (opts = {}) =>
+          PlayerHelpers.buildPlayerWatchStatePatch(state.player, PlayerState.findSheetRecord(), PlayerState.getActiveServer(), opts);
+
         const PlayerState = {
           createDefaults() {
+            const savedPrefs = ClientCache.getEffectivePlayerPrefs({}, state.userWatchState);
             return {
               open: false,
               loading: false,
@@ -11666,7 +12312,7 @@
               slug: "",
               title: "",
               episode: 1,
-              audioType: "sub",
+              audioType: savedPrefs.audio || "sub",
               serverIdx: 0,
               data: null,
               failedServers: {},
@@ -11676,7 +12322,8 @@
               hlsInstance: null,
               iframeTimer: null,
               pendingSeekTime: null,
-              ccEnabled: true,
+              ccEnabled: savedPrefs.captionsEnabled !== false,
+              preferredCaptionLang: savedPrefs.captionLang !== undefined ? savedPrefs.captionLang : "English",
               selectedTrackIdx: 0,
               playing: false,
               controlsVisible: true,
@@ -11695,7 +12342,7 @@
               autoNextCancelledEp: null,
               epRangeStart: 1,
               epFilterQuery: "",
-              playbackRate: 1,
+              playbackRate: savedPrefs.playbackSpeed || 1,
               currentTime: 0,
               duration: 0,
               bufferedPct: 0,
@@ -11711,9 +12358,18 @@
               matchCandidates: [],
             };
           },
-          resetForOpen({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime" }) {
+          resetForOpen({ slug = "", title = "", episode = 1, audioType = null, metaItem = null, mediaType = "anime" }) {
             const epNum = Math.max(1, Number(episode) || 1);
             const cleanSlug = extractAnikotoSlugFromUrl(slug) || extractAnikotoSlugFromUrl(metaItem?.watch_url || metaItem?.source_url || "");
+            const savedPrefs = ClientCache.getEffectivePlayerPrefs(
+              {
+                title: title || metaItem?.title || cleanSlug,
+                slug: cleanSlug,
+                sourceUrl: metaItem?.watch_url || metaItem?.source_url || "",
+              },
+              state.userWatchState
+            );
+            const resolvedAudio = audioType === "dub" || audioType === "sub" ? audioType : savedPrefs.audio || "sub";
             Object.assign(state.player, {
               open: true,
               loading: true,
@@ -11721,7 +12377,7 @@
               slug: cleanSlug,
               title: title || cleanSlug,
               episode: epNum,
-              audioType: audioType === "dub" ? "dub" : "sub",
+              audioType: resolvedAudio,
               serverIdx: 0,
               data: null,
               failedServers: {},
@@ -11729,6 +12385,10 @@
               metaItem: metaItem || null,
               mediaType: mediaType || "anime",
               pendingSeekTime: null,
+              ccEnabled: savedPrefs.captionsEnabled !== false,
+              preferredCaptionLang: savedPrefs.captionLang !== undefined ? savedPrefs.captionLang : "English",
+              selectedTrackIdx: 0,
+              playbackRate: savedPrefs.playbackSpeed || 1,
               playing: false,
               controlsVisible: true,
               isFullscreen: false,
@@ -11941,6 +12601,7 @@
           _bound: false,
           _hadNativeFs: false,
           _wantsLandscape: false,
+          _pendingFsEnter: false,
           _switchingToCssLandscape: false,
           _landscapeCheckTimer: null,
           _savedDrawerScrollTop: null,
@@ -12149,104 +12810,38 @@
             );
             this.syncUi();
           },
-          _schedulePortraitLandscapeFallback() {
+          _schedulePortraitLandscapeFallback(delayMs = 250) {
             this._clearLandscapeTimer();
             this._landscapeCheckTimer = setTimeout(() => {
               this._landscapeCheckTimer = null;
-              if (!state.player.open || !this.isActive()) return;
+              const pending = this._pendingFsEnter;
+              this._pendingFsEnter = false;
+              if (!state.player.open || (!pending && !this.isActive())) return;
               if (this._wantsLandscape && this.isPortraitViewport()) {
                 this.enterCssFallback(true);
-              }
-            }, 120);
-          },
-          enter() {
-            const stage = document.getElementById("player-stage");
-            if (!stage) return;
-            this._clearLandscapeTimer();
-            this._switchingToCssLandscape = false;
-            // Always ensure Screen Lock is OFF when entering fullscreen
-            if (state.player.screenLocked || state.player.lockHintVisible) {
-              PlayerControls.setScreenLocked(false);
-            }
-            const portraitNow = this.isPortraitViewport();
-            this._wantsLandscape = Boolean(this.isMobileDevice() || portraitNow);
-
-            let nativePromise = null;
-            let nativeSyncActive = false;
-            try {
-              if (typeof stage.requestFullscreen === "function") {
-                const res = stage.requestFullscreen();
-                if (res && typeof res.then === "function") {
-                  nativePromise = res.then(() => true).catch(() => false);
-                } else {
-                  nativeSyncActive = Boolean(this.getNativeElement());
-                }
-              } else if (typeof stage.webkitRequestFullscreen === "function") {
-                stage.webkitRequestFullscreen();
-                nativeSyncActive = Boolean(this.getNativeElement());
-              } else if (typeof stage.mozRequestFullScreen === "function") {
-                stage.mozRequestFullScreen();
-                nativeSyncActive = Boolean(this.getNativeElement());
-              } else if (typeof stage.msRequestFullscreen === "function") {
-                stage.msRequestFullscreen();
-                nativeSyncActive = Boolean(this.getNativeElement());
-              }
-            } catch {}
-
-            const immediateLockPromise = this._wantsLandscape ? this._lockLandscape() : Promise.resolve(false);
-
-            // Immediate CSS landscape fallback: rotate right away on portrait mobile without waiting
-            if (portraitNow || !nativeSyncActive) {
-              this.enterCssFallback(this._wantsLandscape && portraitNow);
-            }
-
-            const finalizeAfterNative = async (nativeOk) => {
-              if (!state.player.open || !this.isActive()) return;
-              if (nativeOk && this.getNativeElement()) {
-                this._hadNativeFs = true;
-              }
-              let locked = await immediateLockPromise;
-              if (!state.player.open || !this.isActive()) return;
-
-              if (nativeOk && this._wantsLandscape && !locked) {
-                locked = await this._lockLandscape();
-                if (!state.player.open || !this.isActive()) return;
-              }
-
-              if (this.getNativeElement()) {
-                this._hadNativeFs = true;
-              }
-
-              if (!this.isPortraitViewport()) {
-                state.player.cssLandscape = false;
-                state.player.cssFullscreen = !(nativeOk && this.getNativeElement());
-                this.syncUi();
-                return;
-              }
-
-              if (this._wantsLandscape) {
-                // Keep native :fullscreen active if granted (hides GAS banner & browser chrome)
-                // while inner .player-stage-inner handles 90deg CSS landscape rotation cleanly.
-                this.enterCssFallback(true);
-                if (locked && this.getNativeElement()) {
-                  this._schedulePortraitLandscapeFallback();
-                }
-                return;
-              }
-
-              if (!nativeOk && !this.getNativeElement()) {
+              } else if (!this.getNativeElement() && pending) {
                 this.enterCssFallback(false);
               }
-            };
-
-            if (nativePromise) {
-              void nativePromise.then((ok) => finalizeAfterNative(ok));
-            } else {
-              void finalizeAfterNative(nativeSyncActive);
+            }, delayMs);
+          },
+          enterNativeVideo(videoEl = null) {
+            const video = videoEl || document.getElementById("watch-video");
+            if (!video) return Promise.resolve(false);
+            this._clearLandscapeTimer();
+            this._pendingFsEnter = false;
+            if (state.player.cssFullscreen || state.player.cssLandscape) {
+              state.player.cssFullscreen = false;
+              state.player.cssLandscape = false;
+              this.syncUi();
             }
+            return PlayerHelpers.enterNativeVideoFullscreen(video, this);
+          },
+          enter() {
+            PlayerHelpers.enterStageFullscreenWithLock(document.getElementById("player-stage"), this, state, PlayerControls);
           },
           exit() {
             this._clearLandscapeTimer();
+            this._pendingFsEnter = false;
             this._wantsLandscape = false;
             this._hadNativeFs = false;
             this._switchingToCssLandscape = false;
@@ -12316,7 +12911,7 @@
                   this.syncUi();
                   return;
                 }
-              } else if (this._wantsLandscape && !state.player.cssLandscape) {
+              } else if (this._landscapeCheckTimer === null && !this._pendingFsEnter && this._wantsLandscape && !state.player.cssLandscape) {
                 this.enterCssFallback(true);
                 return;
               }
@@ -12332,6 +12927,7 @@
           },
           cleanup() {
             this._clearLandscapeTimer();
+            this._pendingFsEnter = false;
             this._wantsLandscape = false;
             this._hadNativeFs = false;
             this._switchingToCssLandscape = false;
@@ -12381,6 +12977,9 @@
             const ss = String(secs).padStart(2, "0");
             return hrs > 0 ? `${hrs}:${mm}:${ss}` : `${mm}:${ss}`;
           },
+          resolvePreferredTrackIdx(subtitles, preferredLang) {
+            return PlayerHelpers.resolvePreferredTrackIdx(subtitles, preferredLang);
+          },
           applyTrackSelection(video) {
             if (!video || !video.textTracks) return;
             for (let i = 0; i < video.textTracks.length; i++) {
@@ -12412,6 +13011,9 @@
             });
             const label = document.getElementById("settings-speed-val");
             if (label) label.textContent = `${safeRate}x`;
+            if (state.player.open) {
+              persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: false }), { immediate: false });
+            }
             PlayerOverlayTimer.onUserActivity(video);
           },
           toggleAspectFit() {
@@ -12661,6 +13263,11 @@
               e.stopPropagation();
               this.setScreenLocked(true);
             });
+            document.getElementById("ctrl-native-video-fs-btn")?.addEventListener("click", (e) => {
+              e.stopPropagation();
+              this.setSettingsOpen(false, video);
+              void PlayerFullscreen.enterNativeVideo(video);
+            });
 
             const syncHandler = () => this.syncFromVideo(video);
             const playbackStateHandler = () => {
@@ -12672,8 +13279,12 @@
             });
             video.addEventListener("loadedmetadata", () => {
               video.playbackRate = state.player.playbackRate || 1;
+              this.applyTrackSelection(video);
               this.syncFromVideo(video);
             });
+            try {
+              video.textTracks?.addEventListener?.("addtrack", () => this.applyTrackSelection(video));
+            } catch {}
             ["seeking", "seeked", "progress", "volumechange"].forEach((evt) => {
               video.addEventListener(evt, syncHandler);
             });
@@ -12779,13 +13390,24 @@
               state.player.ccEnabled = !state.player.ccEnabled;
               e.currentTarget.classList.toggle("active", state.player.ccEnabled);
               this.applyTrackSelection(video);
+              if (state.player.open) {
+                persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: false }), { immediate: true });
+              }
               PlayerOverlayTimer.onUserActivity(video);
             });
             document.getElementById("ctrl-cc-track")?.addEventListener("change", (e) => {
               state.player.selectedTrackIdx = Number(e.target.value) || 0;
               state.player.ccEnabled = true;
+              const activeSrv = PlayerState.getActiveServer();
+              const chosen = activeSrv?.subtitles?.[state.player.selectedTrackIdx];
+              if (chosen && (chosen.label || chosen.lang)) {
+                state.player.preferredCaptionLang = String(chosen.label || chosen.lang).trim();
+              }
               document.getElementById("ctrl-cc-btn")?.classList.add("active");
               this.applyTrackSelection(video);
+              if (state.player.open) {
+                persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: false }), { immediate: true });
+              }
               PlayerOverlayTimer.onUserActivity(video);
             });
           },
@@ -13230,7 +13852,7 @@
               } catch {}
             }
           },
-          async open({ slug = "", title = "", episode = 1, audioType = "sub", metaItem = null, mediaType = "anime", autoResume = false }) {
+          async open({ slug = "", title = "", episode = 1, audioType = null, metaItem = null, mediaType = "anime", autoResume = false }) {
             this.cleanupMedia();
             MiniResumeBar.clearDismiss();
             void PlayerWakeLock.acquire(navigator);
@@ -13249,6 +13871,11 @@
           },
           close(fromPopState = false) {
             this._loadSeq += 1;
+            const wasOpen = Boolean(state.player.open);
+            if (wasOpen && (state.player.title || state.player.slug)) {
+              persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: true }), { immediate: true });
+              state.heroIdx = 0;
+            }
             this.cleanupMedia();
             void PlayerWakeLock.release();
             state.player.open = false;
@@ -13259,6 +13886,9 @@
             if (content) content.innerHTML = "";
             updateHeaderAndNavChrome();
             if (state.detail.open) DetailModal.refreshIfOpen();
+            if (wasOpen && (state.tab === "dashboard" || state.tab === "continue")) {
+              render();
+            }
             try {
               if (!fromPopState && internalBrowserDepth > 0 && window.history.state?.watchPlayer) {
                 internalBrowserDepth -= 1;
@@ -13266,7 +13896,7 @@
               }
             } catch {}
           },
-          async loadEpisode(episode, audioType = "sub", preserveTime = false) {
+          async loadEpisode(episode, audioType = null, preserveTime = false) {
             const videoEl = document.getElementById("watch-video");
             const savedTime = preserveTime && videoEl && Number.isFinite(videoEl.currentTime) ? videoEl.currentTime : null;
             const seq = ++this._loadSeq;
@@ -13274,7 +13904,14 @@
             state.player.loading = true;
             state.player.error = null;
             state.player.episode = Math.max(1, Number(episode) || 1);
-            state.player.audioType = audioType;
+            if (audioType === "dub" || audioType === "sub") {
+              state.player.audioType = audioType;
+            } else if (!state.player.audioType) {
+              state.player.audioType = ClientCache.getEffectivePlayerPrefs(
+                { title: state.player.title, slug: state.player.slug },
+                state.userWatchState
+              ).audio;
+            }
             state.player.serverIdx = 0;
             state.player.failedServers = {};
             state.player.fallbackPrompt = null;
@@ -13290,6 +13927,7 @@
             state.player.autoNextCancelledEp = null;
             state.player.epRangeStart = Math.floor((state.player.episode - 1) / 100) * 100 + 1;
             state.player.epFilterQuery = "";
+            persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: true }), { immediate: true });
             this.render();
 
             const epSnapshot = {
@@ -13337,10 +13975,16 @@
               const servers = resolved.servers || [];
               const firstHealthy = servers.findIndex((s) => s.healthy !== false);
               state.player.serverIdx = firstHealthy >= 0 ? firstHealthy : 0;
+              const activeAfterResolve = servers[state.player.serverIdx] || servers[0] || null;
+              state.player.selectedTrackIdx = PlayerControls.resolvePreferredTrackIdx(
+                activeAfterResolve?.subtitles || [],
+                state.player.preferredCaptionLang
+              );
               servers.forEach((s, i) => {
                 if (s.healthy === false) state.player.failedServers[i] = true;
               });
               state.player.loading = false;
+              persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: true }), { immediate: true });
               this.render();
               this.mountMedia();
               if (!preserveTime && AppConfig.FEATURES.AUTO_WATCH) {
@@ -13374,6 +14018,10 @@
             const savedTime = videoEl && Number.isFinite(videoEl.currentTime) && videoEl.currentTime > 0 ? videoEl.currentTime : null;
             this.cleanupMedia({ preserveFullscreen: true });
             state.player.serverIdx = idx;
+            state.player.selectedTrackIdx = PlayerControls.resolvePreferredTrackIdx(
+              servers[idx]?.subtitles || [],
+              state.player.preferredCaptionLang
+            );
             state.player.pendingSeekTime = savedTime;
             state.player.forceEmbedFallback = false;
             state.player.fallbackPrompt = autoFailedReason
@@ -13947,6 +14595,10 @@
                           <span class="player-settings-label">Touch Lock</span>
                           <button id="ctrl-popover-lock-btn" type="button" class="ctrl-btn">🔒 Lock</button>
                         </div>
+                        <div class="player-settings-inline">
+                          <span class="player-settings-label">System Fullscreen</span>
+                          <button id="ctrl-native-video-fs-btn" type="button" class="ctrl-btn" title="Force native browser video fullscreen">Native Video FS</button>
+                        </div>
                         ${
                           (data?.available_audio_types || []).length > 1
                             ? `<div class="player-settings-row">
@@ -14166,7 +14818,9 @@
                 e.stopPropagation();
                 const lang = btn.getAttribute("data-audio-lang") || btn.getAttribute("data-settings-audio-lang");
                 if (lang && lang !== state.player.audioType) {
-                  void this.loadEpisode(state.player.episode, lang, true);
+                  state.player.audioType = lang === "dub" ? "dub" : "sub";
+                  persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: true }), { immediate: true });
+                  void this.loadEpisode(state.player.episode, state.player.audioType, true);
                 }
               });
             });

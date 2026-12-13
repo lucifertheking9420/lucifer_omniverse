@@ -12,6 +12,10 @@
     <link rel="icon" type="image/png" sizes="192x192" href="./icons/asta-192.png" />
     <link rel="apple-touch-icon" sizes="192x192" href="./icons/asta-192.png" />
     <style>
+      :root {
+        --gas-banner-offset: 28px;
+      }
+
       * {
         box-sizing: border-box;
       }
@@ -28,10 +32,32 @@
         font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       }
 
+      .app-frame-shell {
+        position: fixed;
+        inset: 0;
+        width: 100%;
+        height: 100dvh;
+        padding-top: env(safe-area-inset-top, 0px);
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        padding-left: env(safe-area-inset-left, 0px);
+        padding-right: env(safe-area-inset-right, 0px);
+        overflow: hidden;
+        background: #0b0f17;
+      }
+
+      .app-frame-clip {
+        position: relative;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #0b0f17;
+      }
+
       .app-frame {
         display: block;
         width: 100%;
-        height: 100dvh;
+        height: calc(100dvh - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px) + var(--gas-banner-offset));
+        margin-top: calc(-1 * var(--gas-banner-offset));
         border: 0;
         background: #0b0f17;
       }
@@ -157,13 +183,17 @@
     </style>
   </head>
   <body>
-    <iframe
-      id="gas-frame"
-      class="app-frame hidden"
-      title="Lucifer Omniverse"
-      allow="fullscreen; autoplay; encrypted-media; picture-in-picture"
-      allowfullscreen
-    ></iframe>
+    <div id="app-frame-shell" class="app-frame-shell hidden">
+      <div class="app-frame-clip">
+        <iframe
+          id="gas-frame"
+          class="app-frame"
+          title="Lucifer Omniverse"
+          allow="fullscreen; autoplay; picture-in-picture; screen-wake-lock"
+          allowfullscreen
+        ></iframe>
+      </div>
+    </div>
 
     <div id="fallback-pill" class="fallback-pill hidden">
       <a id="direct-exec-link" href="#" target="_blank" rel="noopener noreferrer">Open /exec ↗</a>
@@ -197,6 +227,16 @@
         // Optional: paste your permanent Apps Script /exec URL here so new devices launch automatically
         const DEFAULT_EXEC_URL = '';
         const STORAGE_KEY = 'lucifer_omniverse_exec_url';
+        const APPS_SCRIPT_BANNER_OFFSET_PX = 28;
+
+        function applyBannerOffset() {
+          const qs = new URLSearchParams(window.location.search);
+          const raw = qs.get('bannerOffset');
+          const parsed = raw !== null ? Number.parseInt(raw, 10) : NaN;
+          const offset = Number.isFinite(parsed) && parsed >= 0 && parsed <= 64 ? parsed : APPS_SCRIPT_BANNER_OFFSET_PX;
+          document.documentElement.style.setProperty('--gas-banner-offset', `${offset}px`);
+        }
+        applyBannerOffset();
 
         function isValidExecUrl(raw) {
           try {
@@ -220,6 +260,7 @@
           return '';
         }
 
+        const frameShell = document.getElementById('app-frame-shell');
         const frame = document.getElementById('gas-frame');
         const pill = document.getElementById('fallback-pill');
         const directLink = document.getElementById('direct-exec-link');
@@ -230,12 +271,14 @@
         function launchUrl(url) {
           setupScreen.classList.add('hidden');
           frame.src = url;
+          frameShell.classList.remove('hidden');
           frame.classList.remove('hidden');
           directLink.href = url;
           pill.classList.remove('hidden');
         }
 
         function showSetup(prefill = '') {
+          frameShell.classList.add('hidden');
           frame.classList.add('hidden');
           frame.removeAttribute('src');
           pill.classList.add('hidden');

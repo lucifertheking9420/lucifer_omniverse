@@ -30,6 +30,7 @@ const APP_CONFIG = {
   DRIVE_BACKUP_FOLDER: 'Omniverse Backups',
   DRIVE_BACKUP_KEEP: 7,
   DRIVE_BACKUP_PROP_KEY: 'OMNIVERSE_DRIVE_BACKUP_META',
+  USER_WATCH_STATE_PROP_KEY: 'OMNIVERSE_USER_WATCH_STATE_V1',
   CUSTOM_LIST_TAGS: ['Favorites', 'Rewatch', 'Dropped', 'On Hold'],
   HEADER_ROW: 8,
   MIN_RECORD_ROW: 9,
@@ -1905,6 +1906,10 @@ function dispatchAction_(action, payload) {
       });
     case 'getAnimeTrailer':
       return handleGetAnimeTrailer_(payload && payload.title, payload && payload.malId);
+    case 'getUserWatchState':
+      return getUserWatchState();
+    case 'saveUserWatchState':
+      return saveUserWatchState(payload && payload.state ? payload.state : payload);
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
   }
@@ -1943,7 +1948,10 @@ function handleBootstrap_(options) {
   if (!bypassCache) {
     var cachedBoot = SheetCacheService.getBootstrap();
     if (cachedBoot && Array.isArray(cachedBoot.records)) {
-      return Object.assign({}, cachedBoot, { cached: true });
+      return Object.assign({}, cachedBoot, {
+        cached: true,
+        userWatchState: getUserWatchState(),
+      });
     }
   }
 
@@ -1997,6 +2005,7 @@ function handleBootstrap_(options) {
     capacity: computeCapacity_(populatedRows),
     custom_lists: customListsByKey,
     metadata_ids: metadataIdsByKey,
+    userWatchState: getUserWatchState(),
     row_warnings: skippedBadRows,
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),
@@ -2950,6 +2959,181 @@ function saveWatchProxyConfig(proxyUrl, proxyToken) {
       success: false,
       ok: false,
       error: 'Failed to save proxy config: ' + err.message,
+    };
+  }
+}
+
+var USER_WATCH_STATE_KEY = APP_CONFIG.USER_WATCH_STATE_PROP_KEY || 'OMNIVERSE_USER_WATCH_STATE_V1';
+
+function sanitizeWatchStateUrl_(value) {
+  var raw = String(value || '').trim();
+  if (!raw || raw.length > 500) return '';
+  return /^https:\/\/[^\s]+$/i.test(raw) ? raw : '';
+}
+
+function normalizeLastWatchedEntry_(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  var name = String(raw.name || raw.title || '').trim().slice(0, 200);
+  var slug = String(raw.slug || '').trim().slice(0, 200);
+  if (!name && !slug) return null;
+  var rowNum = Number(raw.rowNumber !== undefined ? raw.rowNumber : raw.row_number);
+  var rowNumber =
+    Number.isFinite(rowNum) && rowNum >= APP_CONFIG.MIN_RECORD_ROW && rowNum <= APP_CONFIG.MAX_RECORD_ROW
+      ? Math.floor(rowNum)
+      : null;
+  var ep = Math.max(1, Math.floor(Number(raw.episode) || 1));
+  var totalEp = Math.max(0, Math.floor(Number(raw.totalEpisodes !== undefined ? raw.totalEpisodes : raw.total_episodes) || 0));
+  var ts = Number(raw.updatedAt);
+  return {
+    name: name || slug,
+    rowNumber: rowNumber,
+    slug: slug,
+    sourceUrl: sanitizeWatchStateUrl_(raw.sourceUrl !== undefined ? raw.sourceUrl : raw.source_url),
+    episode: ep,
+    totalEpisodes: totalEp,
+    posterUrl: sanitizeWatchStateUrl_(raw.posterUrl !== undefined ? raw.posterUrl : raw.poster_url),
+    updatedAt: Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : Date.now(),
+  };
+}
+
+function normalizePlayerPrefEntry_(raw, fallback) {
+  var base = fallback || { audio: 'sub', captionsEnabled: true, captionLang: 'English', playbackSpeed: 1 };
+  var obj = raw && typeof raw === 'object' ? raw : {};
+  var rawAudio = String(obj.audio || '').toLowerCase();
+  var audio = rawAudio === 'dub' ? 'dub' : rawAudio === 'sub' ? 'sub' : base.audio;
+  var captionsEnabled = obj.captionsEnabled !== undefined ? Boolean(obj.captionsEnabled) : Boolean(base.captionsEnabled);
+  var captionLang = typeof obj.captionLang === 'string' ? obj.captionLang.trim().slice(0, 64) : base.captionLang;
+  var spd = obj.playbackSpeed !== undefined ? Number(obj.playbackSpeed) : Number(base.playbackSpeed);
+  var playbackSpeed = Number.isFinite(spd) && spd >= 0.25 && spd <= 4 ? spd : 1;
+  return {
+    audio: audio,
+    captionsEnabled: captionsEnabled,
+    captionLang: captionLang,
+    playbackSpeed: playbackSpeed,
+  };
+}
+
+function normalizeUserWatchState_(raw) {
+  var obj = raw && typeof raw === 'object' ? raw : {};
+  var lastWatched = normalizeLastWatchedEntry_(obj.lastWatched);
+  var rawPrefs = obj.playerPrefs && typeof obj.playerPrefs === 'object' ? obj.playerPrefs : {};
+  var basePrefs = normalizePlayerPrefEntry_(rawPrefs, {
+    audio: 'sub',
+    captionsEnabled: true,
+    captionLang: 'English',
+    playbackSpeed: 1,
+  });
+  var rawPerAnime = rawPrefs.perAnime && typeof rawPrefs.perAnime === 'object' ? rawPrefs.perAnime : {};
+  var perKeys = Object.keys(rawPerAnime).filter(function (k) {
+    return k && rawPerAnime[k] && typeof rawPerAnime[k] === 'object';
+  });
+  perKeys.sort(function (a, b) {
+    return (Number(rawPerAnime[b].updatedAt) || 0) - (Number(rawPerAnime[a].updatedAt) || 0);
+  });
+  var perAnime = {};
+  perKeys.slice(0, 40).forEach(function (k) {
+    var cleanKey = String(k).trim().slice(0, 120);
+    if (!cleanKey) return;
+    var entry = normalizePlayerPrefEntry_(rawPerAnime[k], basePrefs);
+    var ts = Number(rawPerAnime[k].updatedAt);
+    entry.updatedAt = Number.isFinite(ts) && ts > 0 ? Math.floor(ts) : 0;
+    perAnime[cleanKey] = entry;
+  });
+  var updatedAt = Number(obj.updatedAt);
+  return {
+    lastWatched: lastWatched,
+    playerPrefs: {
+      audio: basePrefs.audio,
+      captionsEnabled: basePrefs.captionsEnabled,
+      captionLang: basePrefs.captionLang,
+      playbackSpeed: basePrefs.playbackSpeed,
+      perAnime: perAnime,
+    },
+    updatedAt: Number.isFinite(updatedAt) && updatedAt > 0 ? Math.floor(updatedAt) : null,
+  };
+}
+
+/**
+ * Reads per-user last-watched anime & player preferences from PropertiesService.getUserProperties().
+ */
+function getUserWatchState() {
+  var empty = normalizeUserWatchState_(null);
+  try {
+    if (typeof PropertiesService === 'undefined' || typeof PropertiesService.getUserProperties !== 'function') {
+      return Object.assign({ ok: true, success: true }, empty);
+    }
+    var raw = PropertiesService.getUserProperties().getProperty(USER_WATCH_STATE_KEY);
+    if (!raw) {
+      return Object.assign({ ok: true, success: true }, empty);
+    }
+    var parsed = JSON.parse(raw);
+    return Object.assign({ ok: true, success: true }, normalizeUserWatchState_(parsed));
+  } catch (err) {
+    return Object.assign({ ok: false, success: false, error: err && err.message ? err.message : String(err) }, empty);
+  }
+}
+
+/**
+ * Merges and persists per-user last-watched anime & player preferences into PropertiesService.getUserProperties().
+ */
+function saveUserWatchState(state) {
+  try {
+    var incoming = state && typeof state === 'object' ? state : {};
+    var current = getUserWatchState();
+    var nextLastWatched = current.lastWatched;
+    if (incoming.lastWatched === null) {
+      nextLastWatched = null;
+    } else if (incoming.lastWatched && typeof incoming.lastWatched === 'object') {
+      var cand = normalizeLastWatchedEntry_(incoming.lastWatched);
+      if (cand) {
+        if (current.lastWatched && (
+          (cand.slug && current.lastWatched.slug && cand.slug === current.lastWatched.slug) ||
+          (cand.name && current.lastWatched.name && cand.name.toLowerCase() === current.lastWatched.name.toLowerCase())
+        )) {
+          if (!cand.rowNumber && current.lastWatched.rowNumber) cand.rowNumber = current.lastWatched.rowNumber;
+          if (!cand.slug && current.lastWatched.slug) cand.slug = current.lastWatched.slug;
+          if (!cand.sourceUrl && current.lastWatched.sourceUrl) cand.sourceUrl = current.lastWatched.sourceUrl;
+          if (!cand.totalEpisodes && current.lastWatched.totalEpisodes) cand.totalEpisodes = current.lastWatched.totalEpisodes;
+          if (!cand.posterUrl && current.lastWatched.posterUrl) cand.posterUrl = current.lastWatched.posterUrl;
+        }
+        nextLastWatched = cand;
+      }
+    }
+
+    var curPrefs = current.playerPrefs || normalizeUserWatchState_(null).playerPrefs;
+    var incPrefs = incoming.playerPrefs && typeof incoming.playerPrefs === 'object' ? incoming.playerPrefs : {};
+    var mergedPerAnime = Object.assign({}, curPrefs.perAnime || {});
+    if (incPrefs.perAnime && typeof incPrefs.perAnime === 'object') {
+      Object.keys(incPrefs.perAnime).forEach(function (k) {
+        var entry = incPrefs.perAnime[k];
+        if (!k || !entry || typeof entry !== 'object') return;
+        var norm = normalizePlayerPrefEntry_(entry, curPrefs);
+        norm.updatedAt = Number(entry.updatedAt) > 0 ? Math.floor(Number(entry.updatedAt)) : Date.now();
+        mergedPerAnime[String(k).trim().slice(0, 120)] = norm;
+      });
+    }
+    var mergedGlobal = normalizePlayerPrefEntry_(incPrefs, curPrefs);
+    var normalized = normalizeUserWatchState_({
+      lastWatched: nextLastWatched,
+      playerPrefs: {
+        audio: mergedGlobal.audio,
+        captionsEnabled: mergedGlobal.captionsEnabled,
+        captionLang: mergedGlobal.captionLang,
+        playbackSpeed: mergedGlobal.playbackSpeed,
+        perAnime: mergedPerAnime,
+      },
+      updatedAt: Date.now(),
+    });
+
+    if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getUserProperties === 'function') {
+      PropertiesService.getUserProperties().setProperty(USER_WATCH_STATE_KEY, JSON.stringify(normalized));
+    }
+    return Object.assign({ ok: true, success: true }, normalized);
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      error: 'Failed to save user watch state: ' + (err && err.message ? err.message : String(err)),
     };
   }
 }

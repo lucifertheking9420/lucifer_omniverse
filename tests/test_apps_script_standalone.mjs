@@ -800,8 +800,9 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   advanceTimers(3500);
   assert.equal(stageEl.classList.contains('controls-hidden'), true);
 
-  // 6b. Portrait mobile fullscreen IMMEDIATELY activates CSS Landscape Fullscreen, tries landscape + landscape-primary lock,
-  // drops native FS if lock rejected in portrait, unlocks Screen Lock, maps rotated coords, and clears on physical rotation
+  // 6b. Portrait mobile fullscreen prioritizes native FS + orientation lock BEFORE CSS 90deg fallback,
+  // engages CSS Landscape Fullscreen only after ~250ms if orientation lock rejected & still portrait,
+  // unlocks Screen Lock, maps rotated coords, and clears on physical rotation
   win.innerWidth = 390;
   win.innerHeight = 844;
   nativeFsMode = true;
@@ -812,19 +813,23 @@ test('Watch Player smart controls, first-tap reveal, lock, speed, aspect fit, au
   assert.equal(exportsObj.state.player.screenLocked, true);
 
   exportsObj.PlayerFullscreen.enter();
-  // Immediately active & rotated in the synchronous click/tap tick (zero wait!)
-  assert.equal(exportsObj.state.player.screenLocked, false); // Screen Lock forced OFF on fullscreen enter
-  assert.equal(stageEl.classList.contains('is-css-landscape'), true);
-  assert.equal(stageEl.classList.contains('is-css-fullscreen'), true);
-  assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), true);
-  assert.equal(domSandbox.document.body.style.overflow, 'hidden');
+  // Screen Lock forced OFF immediately; CSS rotation NOT engaged before native FS + orientation lock settle
+  assert.equal(exportsObj.state.player.screenLocked, false);
+  assert.equal(stageEl.classList.contains('is-css-landscape'), false);
 
   await flushMicrotasks();
   assert.ok(orientationLockCalls.includes('landscape'));
   assert.ok(orientationLockCalls.includes('landscape-primary'));
-  // Native :fullscreen stays active on outer #player-stage (hiding GAS banner & URL bar) while inner #player-stage-inner rotates 90deg
   assert.equal(domSandbox.document.fullscreenElement, stageEl);
+  // Still inside 250ms window: CSS 90deg fallback not yet engaged
+  assert.equal(stageEl.classList.contains('is-css-landscape'), false);
+
+  // After ~250ms with orientation lock rejected and viewport still portrait -> engages CSS 90deg landscape fallback
+  advanceTimers(250);
   assert.equal(stageEl.classList.contains('is-css-landscape'), true);
+  assert.equal(stageEl.classList.contains('is-css-fullscreen'), true);
+  assert.equal(domSandbox.document.body.classList.contains('watch-fs-lock'), true);
+  assert.equal(domSandbox.document.body.style.overflow, 'hidden');
   assert.equal(stageEl.style.getPropertyValue('--watch-fs-vw'), '390px');
   assert.equal(stageEl.style.getPropertyValue('--watch-fs-vh'), '844px');
   assert.equal(exportsObj.PlayerFullscreen.isActive(), true);
@@ -2778,7 +2783,7 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
         await wait(220);
 
         document.getElementById('ctrl-fs-btn')?.click();
-        await wait(220);
+        await wait(320);
 
         const stage = document.getElementById('player-stage');
         const inner = document.getElementById('player-stage-inner');
@@ -5354,6 +5359,447 @@ test('PHASE 4 (Tier 2+3): Watchlist Grid/List & Prefs, Detail Season Switcher/Si
   MiniResumeBar.clearDismiss();
   assert.equal(MiniResumeBar.renderHtml(state, records), '');
   assert.equal(PlayerWakeLock.renderAmbientHtml('https://img.test/jjk.jpg'), '');
+});
+
+test('UPGRADES: UserWatchState backend+bootstrap persistence, Last Watched Spotlight, SUB/DUB & CC restore, native-first FS, and PWA banner clip', async () => {
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const pwaHtml = fs.readFileSync(path.join(ROOT, 'pwa', 'index.html'), 'utf8');
+
+  // 0. PWA shell checks: iframe allow + allowfullscreen + banner clip offset + safe-area
+  assert.ok(pwaHtml.includes('allow="fullscreen; autoplay; picture-in-picture; screen-wake-lock"'));
+  assert.ok(/\ballowfullscreen\b/.test(pwaHtml));
+  assert.ok(pwaHtml.includes('--gas-banner-offset'));
+  assert.ok(pwaHtml.includes('APPS_SCRIPT_BANNER_OFFSET_PX = 28'));
+  assert.ok(pwaHtml.includes('viewport-fit=cover'));
+  assert.ok(pwaHtml.includes('safe-area-inset-top'));
+
+  // 1. Backend Code.gs: saveUserWatchState / getUserWatchState + handleBootstrap_ inclusion
+  const userProps = new Map();
+  const scriptCache = new Map();
+  const sheetRows = [
+    ['Dr. Stone', '', 'Ongoing', '5', '24', '20.8%', '', 'Sci-Fi', 'Anikoto', '8.5', '', '', 'https://img.test/drstone.jpg', 'Stone world.', '2019', 'https://anikoto.cz/watch/dr-stone-9'],
+    ['Naruto: Shippuden', '', 'Ongoing', '40', '500', '8.0%', '', 'Action', 'Anikoto', '8.7', '', '', 'https://img.test/naruto.jpg', 'Ninja.', '2007', 'https://anikoto.cz/watch/naruto-shippuden-g83'],
+  ];
+  const fakeSheet = {
+    getRange: (rOrA1, c, nr, nc) => {
+      if (typeof rOrA1 === 'string') {
+        if (rOrA1 === 'B9') return { getFormula: () => '' };
+        return { getDisplayValue: () => '0', getDisplayValues: () => [['0']] };
+      }
+      if (rOrA1 === 9 && nr === 69 && nc === 16) {
+        const out = Array.from({ length: 69 }, (_, idx) => sheetRows[idx] || Array(16).fill(''));
+        return { getDisplayValues: () => out };
+      }
+      return { getDisplayValues: () => [[]] };
+    },
+  };
+  const fakeSs = {
+    getSheetByName: (name) => (name === 'Anime Watchlist' ? fakeSheet : null),
+  };
+  const gsSandbox = {
+    SpreadsheetApp: { getActiveSpreadsheet: () => fakeSs },
+    PropertiesService: {
+      getUserProperties: () => ({
+        getProperty: (k) => (userProps.has(k) ? userProps.get(k) : null),
+        setProperty: (k, v) => userProps.set(k, String(v)),
+      }),
+      getScriptProperties: () => ({
+        getProperty: () => null,
+        setProperty: () => {},
+      }),
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (scriptCache.has(k) ? scriptCache.get(k) : null),
+        put: (k, v) => scriptCache.set(k, String(v)),
+        remove: (k) => scriptCache.delete(k),
+      }),
+    },
+    Utilities: {
+      computeDigest: () => [1, 2, 3],
+      DigestAlgorithm: { MD5: 'MD5' },
+      base64EncodeWebSafe: (x) => String(x),
+    },
+    HtmlService: {
+      createHtmlOutputFromFile: () => ({ setTitle() { return this; }, setXFrameOptionsMode() { return this; }, addMetaTag() { return this; } }),
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+    },
+    Date,
+    JSON,
+    Math,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+  };
+  vm.runInNewContext(codeGs, gsSandbox, { filename: 'Code.gs' });
+
+  const initialState = gsSandbox.getUserWatchState();
+  assert.equal(initialState.ok, true);
+  assert.equal(initialState.lastWatched, null);
+  assert.equal(initialState.playerPrefs.audio, 'sub');
+  assert.equal(initialState.playerPrefs.captionsEnabled, true);
+
+  const saved = gsSandbox.saveUserWatchState({
+    lastWatched: {
+      name: 'Naruto: Shippuden',
+      rowNumber: 10,
+      slug: 'naruto-shippuden-g83',
+      sourceUrl: 'https://anikoto.cz/watch/naruto-shippuden-g83',
+      episode: 42,
+      totalEpisodes: 500,
+      posterUrl: 'https://img.test/naruto.jpg',
+    },
+    playerPrefs: {
+      audio: 'dub',
+      captionsEnabled: false,
+      captionLang: 'Spanish',
+      playbackSpeed: 1.5,
+      perAnime: {
+        't:naruto shippuden': {
+          audio: 'dub',
+          captionsEnabled: false,
+          captionLang: 'Spanish',
+          playbackSpeed: 1.5,
+        },
+      },
+    },
+  });
+  assert.equal(saved.ok, true);
+  assert.ok(userProps.has('OMNIVERSE_USER_WATCH_STATE_V1'));
+
+  const fetched = gsSandbox.getUserWatchState();
+  assert.equal(fetched.lastWatched.name, 'Naruto: Shippuden');
+  assert.equal(fetched.lastWatched.episode, 42);
+  assert.equal(fetched.playerPrefs.audio, 'dub');
+  assert.equal(fetched.playerPrefs.captionsEnabled, false);
+  assert.equal(fetched.playerPrefs.captionLang, 'Spanish');
+  assert.equal(fetched.playerPrefs.playbackSpeed, 1.5);
+  assert.equal(fetched.playerPrefs.perAnime['t:naruto shippuden'].audio, 'dub');
+
+  // handleBootstrap_() includes userWatchState even on cached bootstrap hits
+  const boot1 = gsSandbox.handleBootstrap_();
+  assert.equal(boot1.cached, false);
+  assert.equal(boot1.userWatchState.lastWatched.name, 'Naruto: Shippuden');
+  assert.equal(boot1.userWatchState.playerPrefs.audio, 'dub');
+
+  gsSandbox.saveUserWatchState({ lastWatched: { name: 'Naruto: Shippuden', episode: 43, slug: 'naruto-shippuden-g83' } });
+  const boot2 = gsSandbox.handleBootstrap_();
+  assert.equal(boot2.cached, true);
+  assert.equal(boot2.userWatchState.lastWatched.episode, 43);
+
+  // 2 & 3. Frontend: Spotlight selects lastWatched (Naruto) over earlier Sheet row (Dr. Stone),
+  // sorts Continue Watching with lastWatched first, and restores SUB/DUB + CC across restarts
+  const lsStore = new Map();
+  const mockLocalStorage = {
+    getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+    setItem: (k, v) => lsStore.set(k, String(v)),
+    removeItem: (k) => lsStore.delete(k),
+  };
+  const savedRpcCalls = [];
+  const makeSandbox = (recordsInput) => {
+    const timers = [];
+    const elements = new Map();
+    const makeEl = (id) => {
+      if (elements.has(id)) return elements.get(id);
+      const classes = new Set();
+      const listeners = {};
+      const attrs = new Map();
+      const el = {
+        id,
+        _html: '',
+        get innerHTML() { return this._html; },
+        set innerHTML(v) {
+          this._html = String(v);
+          if (id === 'watch-player-content') {
+            ['watch-video', 'player-stage', 'player-controls-bar', 'ctrl-cc-btn', 'ctrl-cc-track', 'ctrl-native-video-fs-btn'].forEach((cid) => {
+              const child = elements.get(cid);
+              if (child && child._listeners) {
+                Object.keys(child._listeners).forEach((k) => { delete child._listeners[k]; });
+              }
+            });
+          }
+        },
+        _listeners: listeners,
+        textContent: '',
+        value: '',
+        disabled: false,
+        style: { setProperty: () => {}, removeProperty: () => {} },
+        classList: {
+          add: (...c) => c.forEach((x) => classes.add(x)),
+          remove: (...c) => c.forEach((x) => classes.delete(x)),
+          toggle: (c, f) => {
+            if (f === undefined) { if (classes.has(c)) classes.delete(c); else classes.add(c); }
+            else if (f) classes.add(c); else classes.delete(c);
+          },
+          contains: (c) => classes.has(c),
+        },
+        setAttribute: (k, v) => attrs.set(k, String(v)),
+        getAttribute: (k) => attrs.get(k) || null,
+        addEventListener: (t, fn) => {
+          listeners[t] = listeners[t] || [];
+          listeners[t].push(fn);
+        },
+        removeEventListener: () => {},
+        dispatch: (t, ev = {}) => (listeners[t] || []).forEach((fn) => fn({ stopPropagation: () => {}, currentTarget: el, target: el, ...ev })),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        closest: () => null,
+        pause: () => {},
+        load: () => {},
+        play: async () => {},
+        removeAttribute: () => {},
+        textTracks: [
+          { label: 'English', language: 'en', mode: 'showing' },
+          { label: 'Spanish', language: 'es', mode: 'disabled' },
+        ],
+      };
+      elements.set(id, el);
+      return el;
+    };
+
+    const fsReqCalls = [];
+    const videoFsCalls = [];
+    const orientCalls = [];
+    let fsBehavior = 'succeed-rotate'; // 'succeed-rotate' | 'lock-reject-stay-portrait'
+
+    const stageEl = makeEl('player-stage');
+    stageEl.requestFullscreen = async (opts) => {
+      fsReqCalls.push(opts || null);
+      sandbox.document.fullscreenElement = stageEl;
+    };
+    const videoEl = makeEl('watch-video');
+    videoEl.paused = true;
+    videoEl.canPlayType = () => 'application/vnd.apple.mpegurl';
+    videoEl.requestFullscreen = async (opts) => {
+      videoFsCalls.push(opts || null);
+      sandbox.document.fullscreenElement = videoEl;
+    };
+    makeEl('watch-player-drawer');
+    makeEl('watch-player-content');
+    makeEl('main-content');
+    makeEl('player-controls-bar');
+    makeEl('ctrl-cc-btn');
+    makeEl('ctrl-cc-track');
+    makeEl('ctrl-native-video-fs-btn');
+
+    const runner = {
+      withSuccessHandler(fn) { return { ...runner, _ok: fn }; },
+      withFailureHandler(fn) { return { ...runner, _fail: fn }; },
+      saveUserWatchState(payload) {
+        savedRpcCalls.push(payload);
+        this._ok?.({ ok: true, ...payload });
+      },
+      watchResolveEpisode(slug, ep, audio, title) {
+        this._ok?.({
+          ok: true,
+          slug: slug || 'naruto-shippuden-g83',
+          title: title || 'Naruto: Shippuden',
+          episode: ep,
+          audio_type: audio || 'sub',
+          total_episodes: 500,
+          available_audio_types: ['sub', 'dub'],
+          episodes: [{ episode_number: 1 }, { episode_number: 42 }, { episode_number: 43 }],
+          servers: [{
+            server_label: 'Server 1',
+            provider_server_name: 'Megaplay',
+            playback_mode: 'hls',
+            stream_url: 'https://cdn.example/master.m3u8',
+            healthy: true,
+            subtitles: [
+              { label: 'English', lang: 'en', url: 'https://cdn.example/en.vtt' },
+              { label: 'Spanish', lang: 'es', url: 'https://cdn.example/es.vtt' },
+            ],
+          }],
+        });
+      },
+    };
+    // Fix chaining on runner
+    const makeRunner = (okCb = () => {}, failCb = () => {}) => ({
+      withSuccessHandler: (fn) => makeRunner(fn, failCb),
+      withFailureHandler: (fn) => makeRunner(okCb, fn),
+      saveUserWatchState: (payload) => { savedRpcCalls.push(payload); okCb({ ok: true, ...payload }); },
+      watchResolveEpisode: (slug, ep, audio, title) => okCb({
+        ok: true,
+        slug: slug || 'naruto-shippuden-g83',
+        title: title || 'Naruto: Shippuden',
+        episode: ep,
+        audio_type: audio || 'sub',
+        total_episodes: 500,
+        available_audio_types: ['sub', 'dub'],
+        episodes: [{ episode_number: 1 }, { episode_number: 42 }, { episode_number: 43 }],
+        servers: [{
+          server_label: 'Server 1',
+          provider_server_name: 'Megaplay',
+          playback_mode: 'hls',
+          stream_url: 'https://cdn.example/master.m3u8',
+          healthy: true,
+          subtitles: [
+            { label: 'English', lang: 'en', url: 'https://cdn.example/en.vtt' },
+            { label: 'Spanish', lang: 'es', url: 'https://cdn.example/es.vtt' },
+          ],
+        }],
+      }),
+    });
+
+    const sandbox = {
+      URL,
+      URLSearchParams,
+      Date,
+      Math,
+      JSON,
+      Promise,
+      setTimeout: (fn, ms) => {
+        const id = timers.length + 1;
+        timers.push({ id, fn, ms, cleared: false });
+        return id;
+      },
+      clearTimeout: (id) => {
+        const t = timers.find((x) => x.id === id);
+        if (t) t.cleared = true;
+      },
+      setInterval: () => 1,
+      clearInterval: () => {},
+      navigator: { maxTouchPoints: 5, userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
+      window: {
+        innerWidth: 390,
+        innerHeight: 844,
+        localStorage: mockLocalStorage,
+        history: { pushState: () => {}, back: () => {}, state: null },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        matchMedia: () => ({ matches: true }),
+        screen: {
+          orientation: {
+            lock: async (mode) => {
+              orientCalls.push(mode);
+              if (fsBehavior === 'succeed-rotate') {
+                sandbox.window.innerWidth = 844;
+                sandbox.window.innerHeight = 390;
+                return;
+              }
+              throw new Error('lock blocked');
+            },
+            unlock: () => {},
+            addEventListener: () => {},
+            removeEventListener: () => {},
+          },
+        },
+        Hls: { isSupported: () => false },
+      },
+      google: { script: { run: makeRunner() } },
+      document: {
+        readyState: 'loading',
+        fullscreenElement: null,
+        body: { classList: makeEl('__body').classList, style: {} },
+        documentElement: { classList: makeEl('__html').classList, style: { setProperty: () => {} } },
+        createElement: (tag) => makeEl(`dyn-${tag}-${Math.random()}`),
+        getElementById: (id) => makeEl(id),
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      },
+      setFsBehavior: (m) => { fsBehavior = m; },
+      fsReqCalls,
+      videoFsCalls,
+      orientCalls,
+      runTimers: () => {
+        timers.forEach((t) => {
+          if (!t.cleared) { t.cleared = true; t.fn(); }
+        });
+      },
+    };
+    sandbox.window.document = sandbox.document;
+    sandbox.window.google = sandbox.google;
+    const code = `${extractCombinedInlineJs(html)}\n;this.__u = { state, HomeFeed, ContinueWatchingView, PlayerEngine, PlayerControls, PlayerFullscreen, ClientCache, DetailModal };`;
+    vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
+    sandbox.__u.state.bootstrap = {
+      records: recordsInput,
+      kpis: { total_seasons: recordsInput.length, completed_anime: 0, episodes_watched: 45, hours_watched: 18, active_series: 2, average_rating: 8.6 },
+      capacity: { used_slots: recordsInput.length, total_slots: 69, primary_used: recordsInput.length, primary_remaining: 50 - recordsInput.length, reserved_used: 0, reserved_remaining: 19 },
+    };
+    sandbox.__u.state.loading = false;
+    return sandbox;
+  };
+
+  const sheetTwoShows = [
+    { row_number: 9, name: 'Dr. Stone', status: 'Ongoing', episode_watching_now: 5, episodes_in_season: 24, progress_percent: 20.8, genre: 'Sci-Fi', rating: 8.5, resolved_poster_url: 'https://img.test/drstone.jpg', catalogue_source_url: 'https://anikoto.cz/watch/dr-stone-9' },
+    { row_number: 10, name: 'Naruto: Shippuden', status: 'Ongoing', episode_watching_now: 40, episodes_in_season: 500, progress_percent: 8.0, genre: 'Action', rating: 8.7, resolved_poster_url: 'https://img.test/naruto.jpg', catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-g83' },
+  ];
+
+  // 2a. Without lastWatched, fallback chooses Ongoing sheet row (Dr. Stone has higher progress 20.8% > 8.0%)
+  const sb1 = makeSandbox(sheetTwoShows);
+  const spotFallback = sb1.__u.HomeFeed.render(sb1.__u.state.bootstrap);
+  assert.ok(spotFallback.includes('Dr. Stone'));
+
+  // 2b. Open Naruto in Watch Player, switch to Ep 42, DUB, turn CC OFF, change speed 1.5x, close player
+  await sb1.__u.PlayerEngine.open({
+    title: 'Naruto: Shippuden',
+    slug: 'naruto-shippuden-g83',
+    episode: 42,
+    metaItem: { title: 'Naruto: Shippuden', episode_count: 500, poster_url: 'https://img.test/naruto.jpg', slug: 'naruto-shippuden-g83' },
+  });
+  // Switch to DUB and toggle CC OFF and speed 1.5x
+  sb1.__u.state.player.audioType = 'dub';
+  await sb1.__u.PlayerEngine.loadEpisode(42, 'dub', true);
+  assert.equal(sb1.__u.state.player.error, null);
+  sb1.document.getElementById('ctrl-cc-btn').dispatch('click');
+  assert.equal(sb1.__u.state.player.ccEnabled, false);
+  sb1.__u.PlayerControls.setPlaybackRate(1.5, sb1.document.getElementById('watch-video'));
+  sb1.__u.PlayerEngine.close(false);
+
+  assert.ok(savedRpcCalls.length >= 2);
+  const storedRaw = mockLocalStorage.getItem('omniverse_user_watch_state_v1');
+  assert.ok(storedRaw);
+  const storedObj = JSON.parse(storedRaw);
+  assert.equal(storedObj.lastWatched.name, 'Naruto: Shippuden');
+  assert.equal(storedObj.lastWatched.episode, 42);
+  assert.equal(storedObj.playerPrefs.audio, 'dub');
+  assert.equal(storedObj.playerPrefs.captionsEnabled, false);
+  assert.equal(storedObj.playerPrefs.playbackSpeed, 1.5);
+
+  // 3. Reopen app in a fresh sandbox sharing localStorage -> Big Hero Spotlight shows Naruto Ep 42 + DUB + Resume Ep 42,
+  // Continue Watching puts Naruto first, and reopening player restores DUB + CC OFF + 1.5x!
+  const sb2 = makeSandbox(sheetTwoShows);
+  const homeHtml2 = sb2.__u.HomeFeed.render(sb2.__u.state.bootstrap);
+  const spotSection = (homeHtml2.match(/<section class="spotlight-card"[\s\S]*?<\/section>/) || [''])[0];
+  assert.ok(spotSection.includes('Naruto: Shippuden'), 'Hero Spotlight must show lastWatched Naruto, not Dr. Stone');
+  assert.ok(spotSection.includes('Ep 42 / 500'));
+  assert.ok(spotSection.includes('>DUB<'));
+  assert.ok(spotSection.includes('▶ Resume Ep 42'));
+
+  const cwHtml2 = sb2.__u.ContinueWatchingView.render(sb2.__u.state.bootstrap);
+  assert.ok(cwHtml2.indexOf('Naruto: Shippuden') < cwHtml2.indexOf('Dr. Stone'), 'Continue Watching must put lastWatched first');
+
+  await sb2.__u.PlayerEngine.open({
+    title: 'Naruto: Shippuden',
+    slug: 'naruto-shippuden-g83',
+    episode: 42,
+    metaItem: { title: 'Naruto: Shippuden', episode_count: 500, slug: 'naruto-shippuden-g83' },
+  });
+  assert.equal(sb2.__u.state.player.audioType, 'dub');
+  assert.equal(sb2.__u.state.player.ccEnabled, false);
+  assert.equal(sb2.__u.state.player.playbackRate, 1.5);
+  sb2.__u.PlayerControls.applyTrackSelection(sb2.document.getElementById('watch-video'));
+  assert.equal(sb2.document.getElementById('watch-video').textTracks[0].mode, 'disabled');
+
+  // 4. Native fullscreen + orientation.lock runs before CSS rotation; when OS rotates to landscape, NO CSS rotation is applied;
+  // Native Video FS in settings calls video.requestFullscreen()
+  sb2.setFsBehavior('succeed-rotate');
+  sb2.__u.PlayerFullscreen.enter();
+  assert.equal(sb2.fsReqCalls[0]?.navigationUI, 'hide');
+  assert.equal(sb2.__u.state.player.cssLandscape, false);
+  await new Promise((r) => setImmediate(r));
+  assert.ok(sb2.orientCalls.includes('landscape'));
+  sb2.runTimers();
+  assert.equal(sb2.__u.state.player.cssLandscape, false, 'Must NOT apply CSS 90deg rotation when device rotated to landscape');
+
+  await sb2.__u.PlayerFullscreen.enterNativeVideo(sb2.document.getElementById('watch-video'));
+  assert.equal(sb2.videoFsCalls[0]?.navigationUI, 'hide');
+  sb2.__u.PlayerEngine.close(false);
 });
 
 
