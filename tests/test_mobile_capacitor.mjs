@@ -554,9 +554,35 @@ test('Capacitor Android project, Manifest, WebChromeClient, Asta icons, and GitH
   assert.ok(mainActivity.includes('onShowCustomView'));
   assert.ok(mainActivity.includes('onHideCustomView'));
 
+  assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'assets', 'asta-source.png')));
   assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'mipmap-xxxhdpi', 'ic_launcher.png')));
+  assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'mipmap-xxxhdpi', 'ic_launcher_foreground.png')));
   assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'drawable', 'splash.png')));
   assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'www', 'assets', 'asta-192.png')));
+  assert.equal(
+    fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'drawable-v24', 'ic_launcher_foreground.xml')),
+    false
+  );
+
+  const mobileHtml = fs.readFileSync(MOBILE_HTML_PATH, 'utf8');
+  [
+    'id="tap-zone-left"',
+    'id="tap-zone-center"',
+    'id="tap-zone-right"',
+    'id="seek-slider"',
+    'id="ctrl-play-btn"',
+    'id="player-overlay-prev-ep"',
+    'id="player-overlay-next-ep"',
+    'id="ctrl-audio-btn"',
+    'id="ctrl-cc-btn"',
+    'id="ctrl-fs-btn"',
+    'MobileNativeUX.enterLandscapeFullscreen',
+    'MobileNativeUX.exitLandscapeFullscreen',
+    'body.watch-player-open .nav-fab',
+    '.player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape):not(.is-screen-locked) .player-top-overlay',
+  ].forEach((token) => {
+    assert.ok(mobileHtml.includes(token), `Expected YouTube player token in mobile/www/index.html: ${token}`);
+  });
 
   const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'build-android-apk.yml'), 'utf8');
   assert.ok(workflow.includes('npm ci'));

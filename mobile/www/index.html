@@ -2358,6 +2358,48 @@
         background: #000 !important;
       }
 
+      body.watch-player-open .bottom-nav,
+      body.watch-player-open .nav-fab,
+      body.watch-player-open #mini-resume-bar-slot,
+      body.watch-player-open #mini-resume-bar {
+        display: none !important;
+      }
+
+      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape):not(.is-screen-locked) .player-top-overlay {
+        display: none !important;
+      }
+
+      .player-stage.is-fullscreen .player-top-overlay,
+      .player-stage.is-css-fullscreen .player-top-overlay,
+      .player-stage.is-css-landscape .player-top-overlay {
+        left: 0;
+        right: 0;
+        top: 0;
+        padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 14px max(14px, env(safe-area-inset-left));
+        justify-content: space-between;
+        background: linear-gradient(to bottom, rgba(2, 6, 23, 0.88), rgba(2, 6, 23, 0.45) 65%, transparent);
+      }
+
+      .player-fs-title {
+        font-size: 13px;
+        font-weight: 800;
+        color: #f8fafc;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        max-width: 64vw;
+        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);
+      }
+
+      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) .player-fs-title,
+      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) #ctrl-top-exit-fs-btn {
+        display: none !important;
+      }
+
+      .seek-track-wrap { height: 24px !important; }
+      .seek-slider { height: 24px !important; }
+      .seek-slider::-webkit-slider-thumb { width: 16px !important; height: 16px !important; }
+
       .player-stage .player-iframe-exit-fs {
         display: none !important;
         position: absolute;
@@ -13993,11 +14035,24 @@
               PlayerOverlayTimer.onPlaybackStateChange(video);
             }
           },
+          _seekBurstDir: 0,
+          _seekBurstTotal: 0,
+          _seekBurstAt: 0,
           seekRelative(deltaSeconds, videoEl = null) {
             const video = videoEl || document.getElementById("watch-video");
             if (!video || !Number.isFinite(video.duration)) return;
+            const dir = deltaSeconds < 0 ? -1 : 1;
+            const now = Date.now();
+            if (this._seekBurstDir === dir && now - this._seekBurstAt < 800) {
+              this._seekBurstTotal += deltaSeconds;
+            } else {
+              this._seekBurstDir = dir;
+              this._seekBurstTotal = deltaSeconds;
+            }
+            this._seekBurstAt = now;
             video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSeconds));
-            this.showStageRipple(deltaSeconds < 0 ? "left" : "right", deltaSeconds < 0 ? "-10s" : "+10s");
+            const badge = dir < 0 ? `◀◀ ${this._seekBurstTotal}s` : `+${this._seekBurstTotal}s ▶▶`;
+            this.showStageRipple(dir < 0 ? "left" : "right", badge);
             this.syncFromVideo(video);
             PlayerOverlayTimer.onUserActivity(video);
           },
@@ -14050,6 +14105,24 @@
             document.getElementById("ctrl-fs-btn")?.addEventListener("click", (e) => {
               e.stopPropagation();
               this.toggleFullscreen();
+            });
+            document.getElementById("ctrl-top-exit-fs-btn")?.addEventListener("click", (e) => {
+              e.stopPropagation();
+              PlayerFullscreen.exit();
+            });
+            document.getElementById("ctrl-audio-btn")?.addEventListener("click", (e) => {
+              e.stopPropagation();
+              const langs = state.player.data?.available_audio_types || [];
+              if (langs.length < 2) {
+                PlayerOverlayTimer.onUserActivity(video);
+                return;
+              }
+              const nextLang = state.player.audioType === "dub" ? "sub" : "dub";
+              if (langs.includes(nextLang)) {
+                state.player.audioType = nextLang;
+                persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: true }), { immediate: true });
+                void PlayerEngine.loadEpisode(state.player.episode, nextLang, true);
+              }
             });
             document.getElementById("player-overlay-prev-ep")?.addEventListener("click", (e) => {
               e.stopPropagation();
@@ -14712,6 +14785,7 @@
             } catch {}
             const startEp = AutoResume.resolveOpenEpisode({ slug, title, episode, metaItem, autoResume });
             PlayerState.resetForOpen({ slug, title, episode: startEp, audioType, metaItem, mediaType, tmdbId, season });
+            document.body?.classList?.add?.("watch-player-open");
             const drawer = document.getElementById("watch-player-drawer");
             if (drawer) drawer.classList.remove("hidden");
             updateHeaderAndNavChrome();
@@ -14729,6 +14803,7 @@
             void PlayerWakeLock.release();
             state.player.open = false;
             state.player.data = null;
+            document.body?.classList?.remove?.("watch-player-open");
             const drawer = document.getElementById("watch-player-drawer");
             if (drawer) drawer.classList.add("hidden");
             const content = document.getElementById("watch-player-content");
@@ -15439,7 +15514,11 @@
                         <div id="tap-zone-right" class="player-tap-zone right" aria-label="Tap controls or double-tap forward 10 seconds"></div>
                       </div>
                       <div class="player-top-overlay">
-                        <button id="ctrl-lock-btn" type="button" class="ctrl-btn ${p.screenLocked ? "active" : ""}" aria-label="Lock Screen Touch Controls" title="Lock Touch Controls">🔒 Lock</button>
+                        <span class="player-fs-title">${esc(p.title || "Watch Player")} • Ep ${curEp}</span>
+                        <div style="display:flex;align-items:center;gap:6px;">
+                          <button id="ctrl-lock-btn" type="button" class="ctrl-btn ${p.screenLocked ? "active" : ""}" aria-label="Lock Screen Touch Controls" title="Lock Touch Controls">🔒 Lock</button>
+                          <button id="ctrl-top-exit-fs-btn" type="button" class="ctrl-btn" aria-label="Exit Fullscreen" title="Exit Fullscreen">✕</button>
+                        </div>
                       </div>
                       <button id="player-unlock-pill" type="button" class="player-unlock-pill ${p.screenLocked && p.lockHintVisible ? "" : "hidden"}">
                         🔒 Screen Locked • Tap to Unlock
@@ -15522,6 +15601,7 @@
                             <button id="ctrl-mute-btn" type="button" class="ctrl-btn" aria-label="Mute or Unmute">${p.muted || p.volume === 0 ? "Muted" : "Mute"}</button>
                             <input id="volume-slider" class="volume-slider ctrl-desktop-only" type="range" min="0" max="1" step="0.05" value="${p.muted ? 0 : p.volume}" aria-label="Volume" />
                             <button id="ctrl-vol-up" type="button" class="ctrl-btn ctrl-desktop-only" title="Volume Up">Vol+</button>
+                            <button id="ctrl-audio-btn" type="button" class="ctrl-btn ${((data?.available_audio_types || []).length > 1) ? "active" : ""}" aria-label="Toggle SUB or DUB" title="Toggle SUB / DUB">${esc((p.audioType || "sub").toUpperCase())}</button>
                             <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>
                             ${
                               (activeSrv.subtitles || []).length > 1

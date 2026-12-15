@@ -53,6 +53,62 @@ export function buildMobileHtml(rawHtml) {
     'mobile-bridge script tag'
   );
 
+  // 2b. Inject YouTube-style mobile player CSS (clean non-FS chrome, double-tap seek feedback, smooth touch scrubber)
+  html = replaceOnce(
+    html,
+    '      .player-stage .player-iframe-exit-fs {\n' +
+      '        display: none !important;\n' +
+      '        position: absolute;\n' +
+      '        top: 10px;\n' +
+      '        right: 10px;\n' +
+      '        z-index: 12;\n' +
+      '      }',
+    '      body.watch-player-open .bottom-nav,\n' +
+      '      body.watch-player-open .nav-fab,\n' +
+      '      body.watch-player-open #mini-resume-bar-slot,\n' +
+      '      body.watch-player-open #mini-resume-bar {\n' +
+      '        display: none !important;\n' +
+      '      }\n\n' +
+      '      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape):not(.is-screen-locked) .player-top-overlay {\n' +
+      '        display: none !important;\n' +
+      '      }\n\n' +
+      '      .player-stage.is-fullscreen .player-top-overlay,\n' +
+      '      .player-stage.is-css-fullscreen .player-top-overlay,\n' +
+      '      .player-stage.is-css-landscape .player-top-overlay {\n' +
+      '        left: 0;\n' +
+      '        right: 0;\n' +
+      '        top: 0;\n' +
+      '        padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 14px max(14px, env(safe-area-inset-left));\n' +
+      '        justify-content: space-between;\n' +
+      '        background: linear-gradient(to bottom, rgba(2, 6, 23, 0.88), rgba(2, 6, 23, 0.45) 65%, transparent);\n' +
+      '      }\n\n' +
+      '      .player-fs-title {\n' +
+      '        font-size: 13px;\n' +
+      '        font-weight: 800;\n' +
+      '        color: #f8fafc;\n' +
+      '        white-space: nowrap;\n' +
+      '        overflow: hidden;\n' +
+      '        text-overflow: ellipsis;\n' +
+      '        max-width: 64vw;\n' +
+      '        text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75);\n' +
+      '      }\n\n' +
+      '      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) .player-fs-title,\n' +
+      '      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) #ctrl-top-exit-fs-btn {\n' +
+      '        display: none !important;\n' +
+      '      }\n\n' +
+      '      .seek-track-wrap { height: 24px !important; }\n' +
+      '      .seek-slider { height: 24px !important; }\n' +
+      '      .seek-slider::-webkit-slider-thumb { width: 16px !important; height: 16px !important; }\n\n' +
+      '      .player-stage .player-iframe-exit-fs {\n' +
+      '        display: none !important;\n' +
+      '        position: absolute;\n' +
+      '        top: 10px;\n' +
+      '        right: 10px;\n' +
+      '        z-index: 12;\n' +
+      '      }',
+    'mobile YouTube player CSS'
+  );
+
   // 3. Inject Mobile Apps Script Connection UI inside ⚙ Settings modal (#proxy-modal)
   html = replaceOnce(
     html,
@@ -260,6 +316,117 @@ export function buildMobileHtml(rawHtml) {
       '                fsCtrl._schedulePortraitLandscapeFallback(250);\n' +
       '              });',
     'PlayerHelpers native landscape fullscreen lock'
+  );
+
+  // 6b. YouTube-style consecutive double-tap seek stacking, SUB/DUB quick toggle, and watch-player-open body class
+  html = replaceOnce(
+    html,
+    '          seekRelative(deltaSeconds, videoEl = null) {\n' +
+      '            const video = videoEl || document.getElementById("watch-video");\n' +
+      '            if (!video || !Number.isFinite(video.duration)) return;\n' +
+      '            video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSeconds));\n' +
+      '            this.showStageRipple(deltaSeconds < 0 ? "left" : "right", deltaSeconds < 0 ? "-10s" : "+10s");\n' +
+      '            this.syncFromVideo(video);\n' +
+      '            PlayerOverlayTimer.onUserActivity(video);\n' +
+      '          },',
+    '          _seekBurstDir: 0,\n' +
+      '          _seekBurstTotal: 0,\n' +
+      '          _seekBurstAt: 0,\n' +
+      '          seekRelative(deltaSeconds, videoEl = null) {\n' +
+      '            const video = videoEl || document.getElementById("watch-video");\n' +
+      '            if (!video || !Number.isFinite(video.duration)) return;\n' +
+      '            const dir = deltaSeconds < 0 ? -1 : 1;\n' +
+      '            const now = Date.now();\n' +
+      '            if (this._seekBurstDir === dir && now - this._seekBurstAt < 800) {\n' +
+      '              this._seekBurstTotal += deltaSeconds;\n' +
+      '            } else {\n' +
+      '              this._seekBurstDir = dir;\n' +
+      '              this._seekBurstTotal = deltaSeconds;\n' +
+      '            }\n' +
+      '            this._seekBurstAt = now;\n' +
+      '            video.currentTime = Math.max(0, Math.min(video.duration, video.currentTime + deltaSeconds));\n' +
+      '            const badge = dir < 0 ? `◀◀ ${this._seekBurstTotal}s` : `+${this._seekBurstTotal}s ▶▶`;\n' +
+      '            this.showStageRipple(dir < 0 ? "left" : "right", badge);\n' +
+      '            this.syncFromVideo(video);\n' +
+      '            PlayerOverlayTimer.onUserActivity(video);\n' +
+      '          },',
+    'PlayerControls seekRelative stacking feedback'
+  );
+
+  html = replaceOnce(
+    html,
+    '            document.getElementById("ctrl-fs-btn")?.addEventListener("click", (e) => {\n' +
+      '              e.stopPropagation();\n' +
+      '              this.toggleFullscreen();\n' +
+      '            });',
+    '            document.getElementById("ctrl-fs-btn")?.addEventListener("click", (e) => {\n' +
+      '              e.stopPropagation();\n' +
+      '              this.toggleFullscreen();\n' +
+      '            });\n' +
+      '            document.getElementById("ctrl-top-exit-fs-btn")?.addEventListener("click", (e) => {\n' +
+      '              e.stopPropagation();\n' +
+      '              PlayerFullscreen.exit();\n' +
+      '            });\n' +
+      '            document.getElementById("ctrl-audio-btn")?.addEventListener("click", (e) => {\n' +
+      '              e.stopPropagation();\n' +
+      '              const langs = state.player.data?.available_audio_types || [];\n' +
+      '              if (langs.length < 2) {\n' +
+      '                PlayerOverlayTimer.onUserActivity(video);\n' +
+      '                return;\n' +
+      '              }\n' +
+      '              const nextLang = state.player.audioType === "dub" ? "sub" : "dub";\n' +
+      '              if (langs.includes(nextLang)) {\n' +
+      '                state.player.audioType = nextLang;\n' +
+      '                persistUserWatchState(buildPlayerWatchStatePatch({ includeLastWatched: true }), { immediate: true });\n' +
+      '                void PlayerEngine.loadEpisode(state.player.episode, nextLang, true);\n' +
+      '              }\n' +
+      '            });',
+    'PlayerControls bind audio & exit-fs'
+  );
+
+  html = replaceOnce(
+    html,
+    '            const drawer = document.getElementById("watch-player-drawer");\n' +
+      '            if (drawer) drawer.classList.remove("hidden");\n' +
+      '            updateHeaderAndNavChrome();',
+    '            document.body?.classList?.add?.("watch-player-open");\n' +
+      '            const drawer = document.getElementById("watch-player-drawer");\n' +
+      '            if (drawer) drawer.classList.remove("hidden");\n' +
+      '            updateHeaderAndNavChrome();',
+    'PlayerEngine open body class'
+  );
+
+  html = replaceOnce(
+    html,
+    '            const drawer = document.getElementById("watch-player-drawer");\n' +
+      '            if (drawer) drawer.classList.add("hidden");',
+    '            document.body?.classList?.remove?.("watch-player-open");\n' +
+      '            const drawer = document.getElementById("watch-player-drawer");\n' +
+      '            if (drawer) drawer.classList.add("hidden");',
+    'PlayerEngine close body class'
+  );
+
+  html = replaceOnce(
+    html,
+    '                      <div class="player-top-overlay">\n' +
+      '                        <button id="ctrl-lock-btn" type="button" class="ctrl-btn ${p.screenLocked ? "active" : ""}" aria-label="Lock Screen Touch Controls" title="Lock Touch Controls">🔒 Lock</button>\n' +
+      '                      </div>',
+    '                      <div class="player-top-overlay">\n' +
+      '                        <span class="player-fs-title">${esc(p.title || "Watch Player")} • Ep ${curEp}</span>\n' +
+      '                        <div style="display:flex;align-items:center;gap:6px;">\n' +
+      '                          <button id="ctrl-lock-btn" type="button" class="ctrl-btn ${p.screenLocked ? "active" : ""}" aria-label="Lock Screen Touch Controls" title="Lock Touch Controls">🔒 Lock</button>\n' +
+      '                          <button id="ctrl-top-exit-fs-btn" type="button" class="ctrl-btn" aria-label="Exit Fullscreen" title="Exit Fullscreen">✕</button>\n' +
+      '                        </div>\n' +
+      '                      </div>',
+    'player-top-overlay fullscreen title & exit'
+  );
+
+  html = replaceOnce(
+    html,
+    '                            <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>',
+    '                            <button id="ctrl-audio-btn" type="button" class="ctrl-btn ${((data?.available_audio_types || []).length > 1) ? "active" : ""}" aria-label="Toggle SUB or DUB" title="Toggle SUB / DUB">${esc((p.audioType || "sub").toUpperCase())}</button>\n' +
+      '                            <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>',
+    'ctrl-audio-btn in player-controls-bar'
   );
 
   // 7. Bind Mobile connection controls inside openProxyModal()
