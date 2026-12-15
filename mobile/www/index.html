@@ -64,8 +64,12 @@
       }
 
       body.has-mini-resume .app-shell {
-        padding-bottom: calc(168px + env(safe-area-inset-bottom));
-        padding-bottom: calc(168px + var(--safe-bottom));
+        padding-bottom: calc(212px + env(safe-area-inset-bottom));
+        padding-bottom: calc(212px + var(--safe-bottom));
+      }
+
+      body.has-mini-resume .main-container {
+        padding-bottom: 48px;
       }
 
       .sync-banner {
@@ -175,7 +179,7 @@
         top: 0;
         z-index: 30;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
-        background: linear-gradient(180deg, rgba(10, 14, 24, 0.88) 0%, rgba(10, 14, 24, 0.68) 100%);
+        background: linear-gradient(180deg, #000000 0px, #000000 var(--safe-top, 36px), rgba(6, 9, 16, 0.92) calc(var(--safe-top, 36px) + 14px), rgba(10, 14, 24, 0.72) 100%);
         backdrop-filter: blur(18px) saturate(140%);
         -webkit-backdrop-filter: blur(18px) saturate(140%);
         box-shadow: 0 10px 30px rgba(2, 6, 23, 0.42);
@@ -183,7 +187,22 @@
         padding-top: calc(var(--safe-top, 36px) + 8px);
       }
 
+      .header-bar::before,
+      .watch-topbar::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        height: var(--safe-top, 0px);
+        background: #000000;
+        pointer-events: none;
+        z-index: 1;
+      }
+
       .header-inner {
+        position: relative;
+        z-index: 2;
         max-width: 1120px;
         margin: 0 auto;
         padding: 4px 12px 10px;
@@ -1667,16 +1686,16 @@
         position: fixed;
         left: 50%;
         transform: translateX(-50%);
-        bottom: calc(76px + env(safe-area-inset-bottom));
-        bottom: calc(76px + var(--safe-bottom));
+        bottom: calc(68px + env(safe-area-inset-bottom));
+        bottom: calc(68px + var(--safe-bottom));
         z-index: 8900;
         width: min(calc(100vw - 24px), 520px);
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 9px 11px;
-        border-radius: 18px;
+        padding: 7px 10px;
+        border-radius: 16px;
         border: 1px solid rgba(56, 189, 248, 0.36);
         background: linear-gradient(135deg, rgba(14, 21, 36, 0.88), rgba(10, 14, 24, 0.78));
         backdrop-filter: blur(20px) saturate(150%);
@@ -2257,7 +2276,7 @@
         z-index: 20;
         margin: 0 -14px;
         padding: calc(var(--safe-top, 36px) + 8px) 14px 10px;
-        background: linear-gradient(180deg, rgba(10, 14, 24, 0.9) 0%, rgba(10, 14, 24, 0.72) 100%);
+        background: linear-gradient(180deg, #000000 0px, #000000 var(--safe-top, 36px), rgba(10, 14, 24, 0.9) calc(var(--safe-top, 36px) + 12px), rgba(10, 14, 24, 0.72) 100%);
         backdrop-filter: blur(18px) saturate(140%);
         -webkit-backdrop-filter: blur(18px) saturate(140%);
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
@@ -3327,7 +3346,7 @@
       /* Anime Detail Popup Modal & Vertical Episode List */
       .detail-backdrop {
         z-index: 9100;
-        background: rgba(2, 6, 23, 0.8);
+        background: linear-gradient(180deg, #000000 0px, #000000 var(--safe-top, 36px), rgba(2, 6, 23, 0.84) var(--safe-top, 36px));
         backdrop-filter: blur(10px);
         padding: var(--safe-top) 0 0;
       }
@@ -4242,7 +4261,7 @@
       .search-overlay-header {
         flex-shrink: 0;
         border-bottom: 1px solid rgba(30, 41, 59, 0.9);
-        background: rgba(11, 15, 23, 0.96);
+        background: linear-gradient(180deg, #000000 0px, #000000 var(--safe-top, 36px), rgba(11, 15, 23, 0.96) calc(var(--safe-top, 36px) + 10px));
         padding: calc(10px + var(--safe-top)) 12px 10px;
       }
 
@@ -5616,7 +5635,7 @@
             var sheetTotal = Math.floor(Number(matched.episodes_in_season) || 0);
             var lwEp = Math.floor(Number(lw.episode) || 1);
             var changed = false;
-            if (matched.status !== "Completed" && sheetEp > 0 && lwEp < sheetEp) {
+            if (matched.status !== "Completed" && sheetEp > 0 && (lwEp < sheetEp || lwEp > sheetEp + 5)) {
               lw.episode = sheetEp;
               changed = true;
             }
@@ -5631,6 +5650,24 @@
             if (sheetTotal > 0 && Number(lw.totalEpisodes) !== sheetTotal) {
               lw.totalEpisodes = sheetTotal;
               changed = true;
+            }
+            if (matched.status !== "Completed" && sheetEp > 0) {
+              try {
+                var rMap = this._readResumeMap();
+                var rChanged = false;
+                var rKeys = this.buildResumeKeys({
+                  slug: matched.catalogue_source_url || lw.slug || "",
+                  title: matched.name || lw.name || "",
+                });
+                rKeys.forEach(function (rk) {
+                  var ent = rMap[rk];
+                  if (ent && (Number(ent.episode) < sheetEp || Number(ent.episode) > sheetEp + 5)) {
+                    rMap[rk] = Object.assign({}, ent, { episode: sheetEp, title: matched.name || ent.title, updatedAt: Date.now() });
+                    rChanged = true;
+                  }
+                });
+                if (rChanged) this._writeResumeMap(rMap);
+              } catch (_rErr) {}
             }
             if (changed) {
               lw.updatedAt = Date.now();
@@ -8349,7 +8386,7 @@
               var sheetEp = matched ? Number(matched.episode_watching_now || 0) : 0;
               var rawLwEp = Number(lw.episode || 0);
               var lwEp = matched && matched.status !== "Completed" && sheetEp > 0
-                ? Math.max(1, sheetEp, rawLwEp)
+                ? (rawLwEp >= sheetEp && rawLwEp <= sheetEp + 5 ? rawLwEp : sheetEp)
                 : Math.max(1, rawLwEp || sheetEp || 1);
               var lwTotal = Math.max(0, Number(matched && matched.episodes_in_season) || Number(lw.totalEpisodes) || 0);
               var lwPoster = (matched && (matched.resolved_poster_url || matched.catalogue_poster_url)) || lw.posterUrl || "";
@@ -9447,17 +9484,22 @@
             var latest = ClientCache.getLatestResumeEntry();
             if (!latest) return "";
             var list = Array.isArray(records) ? records : [];
-            var matched = SearchMatcherCore.findExactRecord({ title: latest.title, slug: latest.slug }, list);
+            var matched = SearchMatcherCore.findCanonicalRecord({ title: latest.title, slug: latest.slug }, list);
+            var matchedSheetEp = matched ? Number(matched.episode_watching_now || 0) : 0;
+            var rawLatestEp = Number(latest.episode || 1);
+            var resolvedBarEp = matched && matched.status !== "Completed" && matchedSheetEp > 0
+              ? (rawLatestEp >= matchedSheetEp && rawLatestEp <= matchedSheetEp + 5 ? rawLatestEp : matchedSheetEp)
+              : rawLatestEp;
             var poster = matched ? (matched.resolved_poster_url || matched.catalogue_poster_url || "") : "";
             var tsLabel = Number(latest.timestamp) >= 3 ? " • " + AutoResume.formatTime(Number(latest.timestamp)) : "";
             return (
               '<aside id="mini-resume-bar" class="mini-resume-bar" role="region" aria-label="Quick Resume Last Watched">' +
               (poster ? '<img class="mini-resume-thumb" src="' + esc(poster) + '" alt="" />' : "") +
               '<div class="mini-resume-info">' +
-              '<div class="mini-resume-title">' + esc(latest.title || matched?.name || "Last Watched") + "</div>" +
-              '<div class="mini-resume-sub">Continue Ep ' + latest.episode + tsLabel + "</div></div>" +
-              '<button id="mini-resume-play-btn" type="button" class="btn-chip btn-chip-cyan" style="min-height:40px;padding:0 14px;">▶ Resume</button>' +
-              '<button id="mini-resume-dismiss-btn" type="button" class="icon-btn" style="width:36px;height:36px;" aria-label="Dismiss resume bar">✕</button>' +
+              '<div class="mini-resume-title">' + esc((matched && matched.name) || latest.title || "Last Watched") + "</div>" +
+              '<div class="mini-resume-sub">Continue Ep ' + resolvedBarEp + tsLabel + "</div></div>" +
+              '<button id="mini-resume-play-btn" type="button" class="btn-chip btn-chip-cyan" style="min-height:38px;padding:0 13px;">▶ Resume</button>' +
+              '<button id="mini-resume-dismiss-btn" type="button" class="icon-btn" style="width:34px;height:34px;" aria-label="Dismiss resume bar">✕</button>' +
               "</aside>"
             );
           },
@@ -9480,11 +9522,16 @@
               playBtn.onclick = function () {
                 var latest = ClientCache.getLatestResumeEntry();
                 if (!latest || !opts || typeof opts.openWatchPlayer !== "function") return;
-                var matched = SearchMatcherCore.findExactRecord({ title: latest.title, slug: latest.slug }, records);
+                var matched = SearchMatcherCore.findCanonicalRecord({ title: latest.title, slug: latest.slug }, records);
+                var matchedSheetEp = matched ? Number(matched.episode_watching_now || 0) : 0;
+                var rawLatestEp = Number(latest.episode || 1);
+                var targetBarEp = matched && matched.status !== "Completed" && matchedSheetEp > 0
+                  ? (rawLatestEp >= matchedSheetEp && rawLatestEp <= matchedSheetEp + 5 ? rawLatestEp : matchedSheetEp)
+                  : rawLatestEp;
                 void opts.openWatchPlayer({
                   slug: latest.slug || extractAnikotoSlugFromUrl(matched && matched.catalogue_source_url) || "",
-                  title: latest.title || (matched && matched.name) || "",
-                  episode: latest.episode,
+                  title: (matched && matched.name) || latest.title || "",
+                  episode: targetBarEp,
                   autoResume: true,
                   metaItem: matched
                     ? {

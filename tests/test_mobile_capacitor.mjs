@@ -883,7 +883,7 @@ test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, b
   );
   assert.ok(mainActivity.includes('setOnApplyWindowInsetsListener'));
   assert.ok(mainActivity.includes('setDecorFitsSystemWindows(getWindow(), false)'));
-  assert.ok(mainActivity.includes('Color.TRANSPARENT'));
+  assert.ok(mainActivity.includes('Color.BLACK'));
   assert.ok(mainActivity.includes('BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE'));
   assert.ok(mainActivity.includes('OmniverseAndroid'));
   assert.ok(mainActivity.includes('__omniverseApplyNativeInsets'));

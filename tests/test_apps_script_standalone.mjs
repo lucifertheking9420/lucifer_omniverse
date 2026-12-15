@@ -6983,7 +6983,8 @@ test('MULTI-SEASON CONSOLIDATION: Code.gs creates backup tab, merges split seaso
   assert.equal(byName['Naruto'].episodes_in_season, 220);
   assert.equal(byName['Naruto'].status, 'Completed');
   assert.notEqual(byName['Naruto'].catalogue_source_url, 'https://kitsu.io/anime/ani-kuri15');
-  assert.equal(byName['Naruto Shippuden'].episode_watching_now, 121);
+  // Ongoing row already carrying full series total (89/500) preserves 89/500 instead of summing 32+89=121
+  assert.equal(byName['Naruto Shippuden'].episode_watching_now, 89);
   assert.equal(byName['Naruto Shippuden'].episodes_in_season, 500);
   assert.equal(byName['Naruto Shippuden'].status, 'Ongoing');
   assert.equal(byName['Demon Slayer'].episode_watching_now, 44);
@@ -6993,14 +6994,33 @@ test('MULTI-SEASON CONSOLIDATION: Code.gs creates backup tab, merges split seaso
   assert.ok(formulas[59][5].includes('D60/E60'));
   assert.ok(formulas[59][6].includes('SPARKLINE'));
 
-  // Frontend SearchMatcherCore canonical mapping + SheetHealthScanner consolidation button
+  // Stale inflated lastWatched Ep 122 reconciles back to Col D Ep 89 across Hero, Up Next, and MiniResumeBar
+  const inflatedLs = new Map();
+  const feMockLs = {
+    getItem: (k) => (inflatedLs.has(k) ? inflatedLs.get(k) : null),
+    setItem: (k, v) => inflatedLs.set(k, String(v)),
+    removeItem: (k) => inflatedLs.delete(k),
+  };
+  const feWin = { localStorage: feMockLs };
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const coreMatch = html.match(/<script id="omniverse-core-modules">([\s\S]*?)<\/script>/);
-  const feWin = { localStorage: { getItem: () => null, setItem: () => {} } };
   const feSandbox = { window: feWin, console, Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, URL };
   feWin.window = feWin;
   vm.runInNewContext(coreMatch[1], feSandbox);
-  const { SearchMatcherCore, SheetHealthScanner } = feWin.OmniverseModules;
+  const { SearchMatcherCore, SheetHealthScanner, ClientCache, HomeFeedCore, MiniResumeBar } = feWin.OmniverseModules;
+  const nRecs = [{ row_number: 19, name: 'Naruto Shippuden', status: 'Ongoing', episode_watching_now: 89, episodes_in_season: 500, progress_percent: 17.8, catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-c8gov' }];
+  ClientCache.savePlaybackResume({ slug: 'naruto-shippuden-c8gov', title: 'Naruto Shippuden', episode: 122, timestamp: 95, duration: 1400 });
+  const healedWs = ClientCache.reconcileUserWatchStateWithRecords(nRecs, {
+    lastWatched: { rowNumber: 19, name: 'Naruto Shippuden', slug: 'naruto-shippuden-c8gov', episode: 122, totalEpisodes: 500, updatedAt: Date.now() },
+  });
+  assert.equal(healedWs.lastWatched.episode, 89);
+  assert.equal(ClientCache.getLatestResumeEntry().episode, 89);
+  const nSpot = HomeFeedCore.pickSpotlightCandidates(nRecs, 1, healedWs);
+  assert.equal(nSpot[0].episode_watching_now, 89);
+  const barOut = MiniResumeBar.renderHtml({ player: { open: false }, detail: { open: false }, search: { open: false } }, nRecs);
+  assert.ok(barOut.includes('Continue Ep 89'), `Expected MiniResumeBar to show Ep 89, got: ${barOut}`);
+  assert.ok(html.includes('padding-bottom: calc(212px + var(--safe-bottom));'));
+  assert.ok(html.includes('#000000 0px, #000000 var(--safe-top, 36px)'));
   assert.equal(SearchMatcherCore.canonicalSeriesTitle('Naruto: Shippuden'), 'Naruto Shippuden');
   assert.equal(SearchMatcherCore.canonicalSeriesTitle('Naruto Season 4'), 'Naruto');
   assert.equal(SearchMatcherCore.canonicalSeriesTitle('Dr. Stone: Stone Wars'), 'Dr. Stone');

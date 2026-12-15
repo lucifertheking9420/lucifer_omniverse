@@ -39,7 +39,7 @@ public class MainActivity extends BridgeActivity {
         super.onCreate(savedInstanceState);
         if (this.bridge != null && this.bridge.getWebView() != null) {
             WebView webView = this.bridge.getWebView();
-            webView.setBackgroundColor(Color.parseColor("#0b0f17"));
+            webView.setBackgroundColor(Color.BLACK);
 
             WebSettings settings = webView.getSettings();
             settings.setJavaScriptEnabled(true);
@@ -65,7 +65,7 @@ public class MainActivity extends BridgeActivity {
             cookieManager.setAcceptThirdPartyCookies(webView, true);
 
             WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
-            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setStatusBarColor(Color.BLACK);
             getWindow().setNavigationBarColor(Color.TRANSPARENT);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 getWindow().setStatusBarContrastEnforced(false);
@@ -147,7 +147,7 @@ public class MainActivity extends BridgeActivity {
                 if (enabled) {
                     controller.hide(WindowInsetsCompat.Type.systemBars());
                 } else {
-                    getWindow().setStatusBarColor(Color.TRANSPARENT);
+                    getWindow().setStatusBarColor(Color.BLACK);
                     getWindow().setNavigationBarColor(Color.TRANSPARENT);
                     controller.setAppearanceLightStatusBars(false);
                     controller.setAppearanceLightNavigationBars(false);
@@ -287,7 +287,7 @@ public class MainActivity extends BridgeActivity {
             decorView.removeView(this.customView);
             decorView.setSystemUiVisibility(this.originalSystemUiVisibility);
             WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(activity.getWindow(), decorView);
-            activity.getWindow().setStatusBarColor(Color.TRANSPARENT);
+            activity.getWindow().setStatusBarColor(Color.BLACK);
             activity.getWindow().setNavigationBarColor(Color.TRANSPARENT);
             controller.setAppearanceLightStatusBars(false);
             controller.setAppearanceLightNavigationBars(false);

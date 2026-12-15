@@ -3461,7 +3461,7 @@ function reconcileUserWatchStateWithRecords_(uws, records, propKey) {
   var lwEp = Math.floor(Number(lw.episode) || 1);
   var changed = false;
 
-  if (matched.status !== 'Completed' && sheetEp > 0 && lwEp < sheetEp) {
+  if (matched.status !== 'Completed' && sheetEp > 0 && (lwEp < sheetEp || lwEp > sheetEp + 5)) {
     lw.episode = sheetEp;
     changed = true;
   }
@@ -4898,11 +4898,17 @@ var SeriesConsolidator_ = {
     var liveFloor = typeof anikotoFloorResolver === 'function' ? Number(anikotoFloorResolver(meta0, sorted) || 0) : 0;
     var knownFloor = Math.max(meta0.knownTotalFloor || 0, liveFloor);
 
-    // If a single season row already stored the full Anikoto continuous series total (e.g. Naruto Shippuden 500),
-    // do not inflate total to 32 + 500 = 532; keep 500 cleanly.
+    // If a single ongoing season row already stored the full Anikoto continuous series total (e.g. Naruto Shippuden 89/500),
+    // keep that ongoing row's cumulative episode and total without inflating (89 instead of 32+89=121, 500 instead of 532).
     var mergedTotal = totalSum;
     if (knownFloor > 0 && maxSingleTotal >= knownFloor && totalSum > maxSingleTotal) {
       mergedTotal = Math.max(knownFloor, maxSingleTotal);
+      var fullSeriesOngoing = included.filter(function (r) {
+        return r.status === 'Ongoing' && Number(r.episodes_in_season) >= knownFloor;
+      })[0];
+      if (fullSeriesOngoing) {
+        watchedSum = Math.max(0, Number(fullSeriesOngoing.episode_watching_now) || 0);
+      }
     } else if (knownFloor > mergedTotal && included.some(function (r) { return String(r.catalogue_source_url || '').indexOf('anikoto.cz') !== -1; })) {
       mergedTotal = knownFloor;
     }
