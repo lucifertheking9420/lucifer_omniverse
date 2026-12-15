@@ -815,7 +815,7 @@
 
   var _backListenerHandle = null;
   var _backHandlers = null;
-  var _lastKnownStatusBarDp = 32;
+  var _lastKnownStatusBarDp = 36;
   var _statusBarHiddenByFs = false;
 
   function applyStatusBarCssVars(topDp, bottomDp, barVisible) {
@@ -842,7 +842,9 @@
     docEl.style.setProperty('--status-bar-height', appliedTop + 'px');
 
     var numericBottom = Number(bottomDp);
-    if (Number.isFinite(numericBottom) && numericBottom >= 0) {
+    if (!visible) {
+      docEl.style.setProperty('--nav-bar-height', '0px');
+    } else if (Number.isFinite(numericBottom) && numericBottom >= 0) {
       docEl.style.setProperty('--nav-bar-height', Math.round(numericBottom) + 'px');
     }
     return appliedTop;
@@ -887,6 +889,12 @@
     enterLandscapeFullscreen: function () {
       _statusBarHiddenByFs = true;
       applyStatusBarCssVars(0, 0, false);
+      var nativeBridge = global && global.OmniverseAndroid ? global.OmniverseAndroid : null;
+      if (nativeBridge && typeof nativeBridge.setImmersiveFullscreen === 'function') {
+        try {
+          nativeBridge.setImmersiveFullscreen(true);
+        } catch (_err) {}
+      }
       var orientationPlugin = getPlugin('ScreenOrientation');
       var statusBarPlugin = getPlugin('StatusBar');
       var orientPromise = Promise.resolve(false);
@@ -912,6 +920,12 @@
     },
     exitLandscapeFullscreen: function () {
       _statusBarHiddenByFs = false;
+      var nativeBridge = global && global.OmniverseAndroid ? global.OmniverseAndroid : null;
+      if (nativeBridge && typeof nativeBridge.setImmersiveFullscreen === 'function') {
+        try {
+          nativeBridge.setImmersiveFullscreen(false);
+        } catch (_err) {}
+      }
       var orientationPlugin = getPlugin('ScreenOrientation');
       var statusBarPlugin = getPlugin('StatusBar');
       var orientPromise = Promise.resolve();

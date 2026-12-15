@@ -49,7 +49,7 @@ export function buildMobileHtml(rawHtml) {
   html = replaceOnce(
     html,
     '        --status-bar-height: 0px;\n        --nav-bar-height: 0px;',
-    '        --status-bar-height: 28px;\n        --nav-bar-height: 0px;',
+    '        --status-bar-height: 36px;\n        --nav-bar-height: 0px;',
     'mobile default status-bar-height CSS fallback'
   );
 

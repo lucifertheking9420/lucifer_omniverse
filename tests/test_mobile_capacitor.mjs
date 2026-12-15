@@ -882,18 +882,22 @@ test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, b
     'utf8'
   );
   assert.ok(mainActivity.includes('setOnApplyWindowInsetsListener'));
+  assert.ok(mainActivity.includes('setDecorFitsSystemWindows(getWindow(), false)'));
+  assert.ok(mainActivity.includes('Color.TRANSPARENT'));
+  assert.ok(mainActivity.includes('BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE'));
   assert.ok(mainActivity.includes('OmniverseAndroid'));
   assert.ok(mainActivity.includes('__omniverseApplyNativeInsets'));
 
   const mobileHtml = fs.readFileSync(MOBILE_HTML_PATH, 'utf8');
   [
-    '--status-bar-height: 28px;',
+    '--status-bar-height: 36px;',
     '--safe-top: max(env(safe-area-inset-top, 0px), var(--status-bar-height, 0px));',
-    'padding: calc(6px + var(--safe-top)) 12px 6px;',
-    'padding: calc(7px + var(--safe-top)) 14px 7px;',
-    'padding: calc(10px + var(--safe-top)) 14px 28px;',
+    'padding-top: calc(var(--safe-top, 36px) + 8px);',
+    'padding: calc(var(--safe-top, 36px) + 8px) 14px 10px;',
+    'height: 2.5px;',
+    'body.has-mini-resume .app-shell',
+    'backdrop-filter: blur(18px) saturate(140%);',
     'padding: calc(10px + var(--safe-top)) 12px 10px;',
-    'padding-top: var(--safe-top);',
     'padding-top: max(12px, var(--safe-top));',
   ].forEach((token) => {
     assert.ok(mobileHtml.includes(token), `Expected safe-top CSS token in mobile/www/index.html: ${token}`);

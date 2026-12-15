@@ -27,7 +27,7 @@
         --space-section: 20px;
         --glass-blur: blur(18px);
         --ease-ott: cubic-bezier(0.22, 1, 0.36, 1);
-        --status-bar-height: 28px;
+        --status-bar-height: 36px;
         --nav-bar-height: 0px;
         --safe-top: max(env(safe-area-inset-top, 0px), var(--status-bar-height, 0px));
         --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--nav-bar-height, 0px));
@@ -35,6 +35,7 @@
 
       html[data-status-bar-hidden="true"] {
         --safe-top: 0px;
+        --safe-bottom: 0px;
       }
 
       * {
@@ -59,26 +60,74 @@
         min-height: 100vh;
         padding-bottom: calc(96px + env(safe-area-inset-bottom));
         padding-bottom: calc(96px + var(--safe-bottom));
+        transition: padding-bottom 0.2s ease;
+      }
+
+      body.has-mini-resume .app-shell {
+        padding-bottom: calc(168px + env(safe-area-inset-bottom));
+        padding-bottom: calc(168px + var(--safe-bottom));
       }
 
       .sync-banner {
-        position: fixed;
-        top: 0;
+        position: absolute;
         left: 0;
         right: 0;
-        z-index: 9400;
-        display: flex;
-        align-items: center;
-        justify-content: center;
-        gap: 8px;
-        background: rgba(8, 51, 68, 0.94);
-        border-bottom: 1px solid rgba(34, 211, 238, 0.45);
-        color: #a5f3fc;
-        font-size: 12px;
-        font-weight: 600;
-        padding: calc(6px + var(--safe-top)) 12px 6px;
-        backdrop-filter: blur(8px);
+        bottom: -1px;
+        height: 2.5px;
+        z-index: 35;
+        background: linear-gradient(90deg, rgba(34, 211, 238, 0.14) 0%, #22d3ee 38%, #818cf8 64%, rgba(34, 211, 238, 0.14) 100%);
+        background-size: 200% 100%;
+        box-shadow: 0 0 12px rgba(34, 211, 238, 0.8), 0 0 4px rgba(129, 140, 248, 0.65);
+        animation: syncProgressGlide 1.15s ease-in-out infinite;
         pointer-events: none;
+        overflow: hidden;
+      }
+
+      @keyframes syncProgressGlide {
+        0% {
+          background-position: 180% 0;
+        }
+        100% {
+          background-position: -20% 0;
+        }
+      }
+
+      .sr-only-text {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      .header-sync-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 3px 8px;
+        border-radius: 999px;
+        border: 1px solid rgba(34, 211, 238, 0.32);
+        background: rgba(8, 51, 68, 0.56);
+        color: #a5f3fc;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+        pointer-events: none;
+      }
+
+      .header-bar.is-syncing #refresh-btn {
+        border-color: rgba(34, 211, 238, 0.55);
+        color: var(--cyan);
+      }
+
+      .header-bar.is-syncing #refresh-btn .refresh-glyph {
+        display: inline-block;
+        animation: spin 0.75s linear infinite;
       }
 
       .sync-spinner {
@@ -125,26 +174,27 @@
         position: sticky;
         top: 0;
         z-index: 30;
-        border-bottom: 1px solid rgba(30, 41, 59, 0.9);
-        background: rgba(11, 15, 23, 0.88);
-        backdrop-filter: var(--glass-blur);
-        -webkit-backdrop-filter: var(--glass-blur);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        background: linear-gradient(180deg, rgba(10, 14, 24, 0.88) 0%, rgba(10, 14, 24, 0.68) 100%);
+        backdrop-filter: blur(18px) saturate(140%);
+        -webkit-backdrop-filter: blur(18px) saturate(140%);
+        box-shadow: 0 10px 30px rgba(2, 6, 23, 0.42);
         padding-top: env(safe-area-inset-top);
-        padding-top: var(--safe-top);
+        padding-top: calc(var(--safe-top, 36px) + 8px);
       }
 
       .header-inner {
         max-width: 1120px;
         margin: 0 auto;
-        padding: 9px 12px 8px;
+        padding: 4px 12px 10px;
         display: flex;
         flex-direction: column;
-        gap: 8px;
+        gap: 10px;
       }
 
       @media (min-width: 640px) {
         .header-inner {
-          padding: 11px 16px 9px;
+          padding: 6px 16px 10px;
         }
       }
 
@@ -255,7 +305,7 @@
         flex-wrap: nowrap;
         scrollbar-width: none;
         -webkit-overflow-scrolling: touch;
-        padding: 1px 6px 2px 0;
+        padding: 3px 6px 2px 0;
       }
 
       .header-subbar::-webkit-scrollbar {
@@ -634,15 +684,15 @@
 
       .anime-card {
         display: flex;
-        gap: 12px;
+        gap: 13px;
         min-width: 0;
         overflow: hidden;
         border-radius: 18px;
-        border: 1px solid rgba(30, 41, 59, 0.95);
-        background: linear-gradient(155deg, rgba(17, 24, 39, 0.96), rgba(11, 17, 32, 0.96));
-        padding: 12px;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        background: linear-gradient(155deg, rgba(18, 26, 44, 0.94), rgba(11, 16, 30, 0.96));
+        padding: 13px;
         cursor: pointer;
-        box-shadow: 0 8px 22px rgba(2, 6, 23, 0.35);
+        box-shadow: 0 10px 24px rgba(2, 6, 23, 0.38);
         transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
       }
 
@@ -1528,14 +1578,13 @@
 
       /* Phase 3: Offline Banner & Onboarding Hint Card */
       .offline-banner {
-        position: sticky;
-        top: 0;
-        z-index: 9350;
+        position: relative;
+        z-index: 25;
         display: flex;
         align-items: center;
         justify-content: center;
         gap: 8px;
-        padding: calc(7px + var(--safe-top)) 14px 7px;
+        padding: 8px 14px;
         background: rgba(127, 29, 29, 0.94);
         border-bottom: 1px solid rgba(251, 113, 133, 0.45);
         color: #ffe4e6;
@@ -1618,20 +1667,21 @@
         position: fixed;
         left: 50%;
         transform: translateX(-50%);
-        bottom: calc(82px + env(safe-area-inset-bottom));
+        bottom: calc(76px + env(safe-area-inset-bottom));
+        bottom: calc(76px + var(--safe-bottom));
         z-index: 8900;
         width: min(calc(100vw - 24px), 520px);
         display: flex;
         align-items: center;
         justify-content: space-between;
         gap: 10px;
-        padding: 8px 10px;
-        border-radius: 16px;
-        border: 1px solid rgba(34, 211, 238, 0.38);
-        background: rgba(11, 15, 23, 0.92);
-        backdrop-filter: blur(18px);
-        -webkit-backdrop-filter: blur(18px);
-        box-shadow: 0 14px 34px rgba(0, 0, 0, 0.68);
+        padding: 9px 11px;
+        border-radius: 18px;
+        border: 1px solid rgba(56, 189, 248, 0.36);
+        background: linear-gradient(135deg, rgba(14, 21, 36, 0.88), rgba(10, 14, 24, 0.78));
+        backdrop-filter: blur(20px) saturate(150%);
+        -webkit-backdrop-filter: blur(20px) saturate(150%);
+        box-shadow: 0 16px 40px rgba(2, 6, 23, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
       }
 
       .mini-resume-thumb {
@@ -1815,9 +1865,10 @@
         right: 0;
         bottom: 0;
         z-index: 40;
-        border-top: 1px solid rgba(30, 41, 59, 0.95);
-        background: rgba(11, 15, 23, 0.96);
-        backdrop-filter: blur(16px);
+        border-top: 1px solid rgba(255, 255, 255, 0.08);
+        background: linear-gradient(180deg, rgba(10, 14, 24, 0.76) 0%, rgba(10, 14, 24, 0.94) 100%);
+        backdrop-filter: blur(20px) saturate(140%);
+        -webkit-backdrop-filter: blur(20px) saturate(140%);
         padding-bottom: env(safe-area-inset-bottom);
         padding-bottom: var(--safe-bottom);
       }
@@ -2194,13 +2245,22 @@
       .watch-shell {
         max-width: 1080px;
         margin: 0 auto;
-        padding: calc(10px + var(--safe-top)) 14px 28px;
+        padding: 0 14px 28px;
         display: flex;
         flex-direction: column;
-        gap: 10px;
+        gap: 12px;
       }
 
       .watch-topbar {
+        position: sticky;
+        top: 0;
+        z-index: 20;
+        margin: 0 -14px;
+        padding: calc(var(--safe-top, 36px) + 8px) 14px 10px;
+        background: linear-gradient(180deg, rgba(10, 14, 24, 0.9) 0%, rgba(10, 14, 24, 0.72) 100%);
+        backdrop-filter: blur(18px) saturate(140%);
+        -webkit-backdrop-filter: blur(18px) saturate(140%);
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         display: flex;
         align-items: center;
         justify-content: space-between;
@@ -4366,20 +4426,7 @@
   </head>
   <body>
     <div id="app" class="app-shell">
-      <div id="sync-banner" class="sync-banner hidden" role="status" aria-live="polite">
-        <span class="sync-spinner"></span>
-        <span id="sync-banner-text">Syncing with Google Sheet...</span>
-      </div>
-      <div id="offline-status-banner" class="offline-banner hidden" role="status" aria-live="polite">
-        <span>📡 You're offline — showing cached library. Live streaming &amp; Sheet edits require internet.</span>
-      </div>
-
-      <div id="swipe-back-indicator" class="swipe-back-indicator hidden" aria-hidden="true">
-        <span class="swipe-back-arrow">←</span>
-        <span id="swipe-back-label">Back</span>
-      </div>
-
-      <header class="header-bar">
+      <header id="app-header-bar" class="header-bar">
         <div class="header-inner">
           <div class="header-top-row">
             <div class="brand-group">
@@ -4395,6 +4442,7 @@
             </div>
 
             <div class="header-actions">
+              <span id="header-sync-badge" class="header-sync-badge hidden" aria-hidden="true"><span class="sync-spinner" style="width:9px;height:9px;border-width:1.5px;"></span><span>Sync</span></span>
               <button id="header-search-btn" type="button" class="icon-btn" title="Search Anime" aria-label="Search Anime">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="11" cy="11" r="7"></circle>
@@ -4405,7 +4453,7 @@
                 ⚙
               </button>
               <button id="refresh-btn" type="button" class="icon-btn" title="Refresh from Sheet" aria-label="Refresh">
-                ↻
+                <span class="refresh-glyph">↻</span>
               </button>
             </div>
           </div>
@@ -4430,7 +4478,18 @@
             </div>
           </div>
         </div>
+        <div id="sync-banner" class="sync-banner hidden" role="status" aria-live="polite" aria-label="Syncing with Google Sheet">
+          <span id="sync-banner-text" class="sr-only-text">Syncing with Google Sheet...</span>
+        </div>
       </header>
+      <div id="offline-status-banner" class="offline-banner hidden" role="status" aria-live="polite">
+        <span>📡 You're offline — showing cached library. Live streaming &amp; Sheet edits require internet.</span>
+      </div>
+
+      <div id="swipe-back-indicator" class="swipe-back-indicator hidden" aria-hidden="true">
+        <span class="swipe-back-arrow">←</span>
+        <span id="swipe-back-label">Back</span>
+      </div>
 
       <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
@@ -9286,10 +9345,14 @@
             var d = doc || (typeof document !== "undefined" ? document : null);
             if (!d) return false;
             var slot = d.getElementById("mini-resume-bar-slot");
-            if (!slot) return false;
+            if (!slot) {
+              if (d.body && d.body.classList) d.body.classList.remove("has-mini-resume");
+              return false;
+            }
             var records = (stateObj && stateObj.bootstrap && stateObj.bootstrap.records) || [];
             var html = this.renderHtml(stateObj, records);
             slot.innerHTML = html;
+            if (d.body && d.body.classList) d.body.classList.toggle("has-mini-resume", Boolean(html));
             if (!html) return false;
             var self = this;
             var playBtn = d.getElementById("mini-resume-play-btn");
@@ -9320,6 +9383,7 @@
               dismissBtn.onclick = function () {
                 self.dismiss();
                 slot.innerHTML = "";
+                if (d.body && d.body.classList) d.body.classList.remove("has-mini-resume");
               };
             }
             return true;
@@ -10480,11 +10544,17 @@
 
         function setSyncing(delta, label) {
           state.syncCount = Math.max(0, state.syncCount + delta);
+          const on = state.syncCount > 0;
           const banner = document.getElementById("sync-banner");
           const txt = document.getElementById("sync-banner-text");
+          const hdr = document.getElementById("app-header-bar");
+          const badge = document.getElementById("header-sync-badge");
+          if (hdr) hdr.classList.toggle("is-syncing", on);
+          if (badge) badge.classList.toggle("hidden", !on);
           if (!banner) return;
-          if (state.syncCount > 0) {
+          if (on) {
             if (label && txt) txt.textContent = label;
+            if (label) banner.setAttribute("title", label);
             banner.classList.remove("hidden");
           } else {
             banner.classList.add("hidden");
@@ -15650,7 +15720,7 @@
             const stageInnerHtml = `
                 ${
                   p.loading
-                    ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
+                    ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>${isMovOpen ? `Resolving NetMirror stream for ${esc(p.title || "title")}...` : `Resolving Episode ${esc(String(curEp))} servers via Anikoto...`}</span></div>`
                     : p.error
                     ? `<div class="player-loading-overlay" style="max-width:460px;margin:0 auto;">
                         <div class="alert-error" style="margin:0;"><strong>Playback could not start inside the app.</strong><div style="margin-top:4px;opacity:0.9;">${esc(p.error)}</div></div>

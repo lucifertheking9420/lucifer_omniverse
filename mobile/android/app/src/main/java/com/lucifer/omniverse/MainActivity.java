@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
@@ -15,6 +16,7 @@ import android.webkit.WebView;
 import android.widget.FrameLayout;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.Bridge;
@@ -62,9 +64,16 @@ public class MainActivity extends BridgeActivity {
             cookieManager.setAcceptCookie(true);
             cookieManager.setAcceptThirdPartyCookies(webView, true);
 
-            getWindow().setStatusBarColor(Color.parseColor("#0b0f17"));
-            getWindow().setNavigationBarColor(Color.parseColor("#0b0f17"));
-            WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), webView);
+            WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+            getWindow().setStatusBarColor(Color.TRANSPARENT);
+            getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                getWindow().setStatusBarContrastEnforced(false);
+                getWindow().setNavigationBarContrastEnforced(false);
+            }
+            WindowInsetsControllerCompat insetsController =
+                new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView());
+            insetsController.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             insetsController.setAppearanceLightStatusBars(false);
             insetsController.setAppearanceLightNavigationBars(false);
 
@@ -125,6 +134,27 @@ public class MainActivity extends BridgeActivity {
         @JavascriptInterface
         public boolean hasMeasuredInsets() {
             return insetsMeasured;
+        }
+
+        @JavascriptInterface
+        public void setImmersiveFullscreen(boolean enabled) {
+            runOnUiThread(() -> {
+                View decor = getWindow().getDecorView();
+                WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(getWindow(), decor);
+                controller.setSystemBarsBehavior(
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                );
+                if (enabled) {
+                    controller.hide(WindowInsetsCompat.Type.systemBars());
+                } else {
+                    getWindow().setStatusBarColor(Color.TRANSPARENT);
+                    getWindow().setNavigationBarColor(Color.TRANSPARENT);
+                    controller.setAppearanceLightStatusBars(false);
+                    controller.setAppearanceLightNavigationBars(false);
+                    controller.show(WindowInsetsCompat.Type.systemBars());
+                }
+                ViewCompat.requestApplyInsets(decor);
+            });
         }
     }
 
@@ -243,14 +273,9 @@ public class MainActivity extends BridgeActivity {
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
             );
-            decorView.setSystemUiVisibility(
-                View.SYSTEM_UI_FLAG_FULLSCREEN |
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION |
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY |
-                View.SYSTEM_UI_FLAG_LAYOUT_STABLE |
-                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN |
-                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            );
+            WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(activity.getWindow(), decorView);
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.systemBars());
         }
 
         @Override
@@ -261,6 +286,12 @@ public class MainActivity extends BridgeActivity {
             FrameLayout decorView = (FrameLayout) activity.getWindow().getDecorView();
             decorView.removeView(this.customView);
             decorView.setSystemUiVisibility(this.originalSystemUiVisibility);
+            WindowInsetsControllerCompat controller = new WindowInsetsControllerCompat(activity.getWindow(), decorView);
+            activity.getWindow().setStatusBarColor(Color.TRANSPARENT);
+            activity.getWindow().setNavigationBarColor(Color.TRANSPARENT);
+            controller.setAppearanceLightStatusBars(false);
+            controller.setAppearanceLightNavigationBars(false);
+            controller.show(WindowInsetsCompat.Type.systemBars());
             if (this.customViewCallback != null) {
                 this.customViewCallback.onCustomViewHidden();
             }
