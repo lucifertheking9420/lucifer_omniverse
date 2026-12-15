@@ -4579,7 +4579,7 @@
           </div>
           <div id="mobile-connection-box" class="form-stack" style="border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:14px;">
             <div style="font-size:13px;font-weight:800;color:var(--cyan);">Apps Script Backend (/exec)</div>
-            <p class="muted-note" style="margin:0;">Stored locally on this device • Connects via native CapacitorHttp</p>
+            <p class="muted-note" style="margin:0;">Persisted natively on this device • Survives OTA UI updates</p>
             <div id="mobile-conn-feedback" class="hidden"></div>
             <label class="field">
               <span>Apps Script Web App URL (/exec)</span>
@@ -9801,6 +9801,7 @@
                   return;
                 }
                 deps.gasCall("saveMovieProviderConfig", [keyVal], "Saving TMDB API Key...").then(function (res) {
+                  try { window.MobileApiClient?.saveTmdbKey?.(keyVal); } catch (_e) {}
                   if (inp) inp.value = "";
                   updateUi(res);
                   deps.pushToast("success", (res && res.message) || "TMDB API Key saved.");
@@ -9812,6 +9813,7 @@
             if (clearBtn) {
               clearBtn.onclick = function () {
                 deps.gasCall("saveMovieProviderConfig", [""], "Clearing TMDB API Key...").then(function (res) {
+                  try { window.MobileApiClient?.clearTmdbKey?.(); } catch (_e) {}
                   if (inp) inp.value = "";
                   updateUi(res);
                   deps.pushToast("success", (res && res.message) || "TMDB API Key cleared.");
@@ -10399,18 +10401,31 @@
           return Reliability.invokeGasWithRetry(fnName, args, label, { setSyncing, pushToast });
         }
 
+        function getEffectiveProxyConfig() {
+          if (state.proxyConfig?.proxyUrl && state.proxyConfig?.proxyToken) {
+            return state.proxyConfig;
+          }
+          try {
+            const mobileProxy = window.MobileApiClient?.getProxyConfig?.();
+            if (mobileProxy?.configured) return mobileProxy;
+          } catch {}
+          return state.proxyConfig || { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };
+        }
+
         function isProxyConfigured() {
-          return Boolean(state.proxyConfig?.proxyUrl && state.proxyConfig?.proxyToken);
+          const cfg = getEffectiveProxyConfig();
+          return Boolean(cfg?.proxyUrl && cfg?.proxyToken);
         }
 
         function buildProxiedUrl(targetUrl, referer, origin) {
-          if (!targetUrl || !isProxyConfigured()) return targetUrl;
-          const u = new URL(state.proxyConfig.proxyUrl);
+          const cfg = getEffectiveProxyConfig();
+          if (!targetUrl || !cfg?.proxyUrl || !cfg?.proxyToken) return targetUrl;
+          const u = new URL(cfg.proxyUrl);
           u.search = "";
           u.searchParams.set("url", targetUrl);
           if (referer) u.searchParams.set("referer", referer);
           if (origin) u.searchParams.set("origin", origin);
-          u.searchParams.set("token", state.proxyConfig.proxyToken);
+          u.searchParams.set("token", cfg.proxyToken);
           return u.toString();
         }
 
@@ -10718,8 +10733,20 @@
             }
             ClientCache.writeBootstrap(normalized, MoviesModule.getCacheKey(dom));
             if (boot.proxyConfig) {
-              state.proxyConfig = boot.proxyConfig;
-              state.proxyConfigLoaded = true;
+              if (boot.proxyConfig.proxyUrl && boot.proxyConfig.proxyToken) {
+                state.proxyConfig = boot.proxyConfig;
+                state.proxyConfigLoaded = true;
+                try { window.MobileApiClient?.saveProxyConfig?.(boot.proxyConfig.proxyUrl, boot.proxyConfig.proxyToken); } catch {}
+              } else {
+                const localProxy = window.MobileApiClient?.getProxyConfig?.();
+                if (localProxy?.configured) {
+                  state.proxyConfig = localProxy;
+                  state.proxyConfigLoaded = true;
+                } else {
+                  state.proxyConfig = boot.proxyConfig;
+                  state.proxyConfigLoaded = true;
+                }
+              }
             }
             if (boot.providerConfig) state.movieProviderConfig = boot.providerConfig;
             if (dom === state.domain) {
@@ -12865,6 +12892,7 @@
           onEl("proxy-clear-btn", "onclick", async () => {
             try {
               const res = await gasCall("saveWatchProxyConfig", ["", ""], "Clearing Watch Proxy Settings...");
+              try { window.MobileApiClient?.clearProxyConfig?.(); } catch {}
               state.proxyConfig = { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };
               state.proxyConfigLoaded = true;
               document.getElementById("proxy-url-input").value = "";
@@ -12888,6 +12916,7 @@
             const proxyToken = document.getElementById("proxy-token-input").value.trim();
             try {
               const res = await gasCall("saveWatchProxyConfig", [proxyUrl, proxyToken], "Saving Watch Proxy Settings...");
+              try { window.MobileApiClient?.saveProxyConfig?.(res.proxyUrl || proxyUrl, proxyToken); } catch {}
               state.proxyConfig = {
                 configured: Boolean(res.configured),
                 proxyUrl: res.proxyUrl || "",
@@ -13100,21 +13129,35 @@
             });
           } catch {}
           const cachedBoot = ClientCache.readBootstrap(MoviesModule.getCacheKey(state.domain));
-          if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !cachedBoot) {
-            state.loading = false;
-            state.loadError = "Connect your Google Apps Script /exec URL and optional MOBILE_API_KEY in ⚙ Settings to load your watchlist.";
-            render();
-            void openProxyModal();
-          } else if (cachedBoot) {
-            state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });
-            if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;
-            state.loading = false;
-            render();
-            if (state.tab === "health" && state.domain === "anime") void loadHealth();
-            void loadBootstrap(true, state.domain);
+          const startMobileBootstrap = () => {
+            try {
+              const savedProxy = window.MobileApiClient?.getProxyConfig?.();
+              if (savedProxy?.configured && !state.proxyConfig?.proxyUrl) {
+                state.proxyConfig = savedProxy;
+                state.proxyConfigLoaded = true;
+              }
+            } catch {}
+            if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !cachedBoot) {
+              state.loading = false;
+              state.loadError = "Connect your Google Apps Script /exec URL and optional MOBILE_API_KEY in ⚙ Settings to load your watchlist.";
+              render();
+              void openProxyModal();
+            } else if (cachedBoot) {
+              state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });
+              if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;
+              state.loading = false;
+              render();
+              if (state.tab === "health" && state.domain === "anime") void loadHealth();
+              void loadBootstrap(true, state.domain);
+            } else {
+              if (state.tab === "health" && state.domain === "anime") void loadHealth();
+              void loadBootstrap(false, state.domain);
+            }
+          };
+          if (window.MobileApiClient && typeof window.MobileApiClient.ready === "function") {
+            void window.MobileApiClient.ready().then(startMobileBootstrap, startMobileBootstrap);
           } else {
-            if (state.tab === "health" && state.domain === "anime") void loadHealth();
-            void loadBootstrap(false, state.domain);
+            startMobileBootstrap();
           }
         }
 
@@ -15916,11 +15959,24 @@
             };
 
             if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {
+              const effectiveProxy = getEffectiveProxyConfig();
+              const mobileHlsCfg =
+                window.MobileApiClient && typeof window.MobileApiClient.createHlsConfig === "function"
+                  ? window.MobileApiClient.createHlsConfig({
+                      sourceUrl: rawUrl,
+                      proxyUrl: effectiveProxy?.proxyUrl || "",
+                      proxyToken: effectiveProxy?.proxyToken || "",
+                      referer: activeSrv.referer || "",
+                      origin: activeSrv.origin || "",
+                      BaseLoader: window.Hls.DefaultConfig && window.Hls.DefaultConfig.loader,
+                    })
+                  : {};
               const hls = new window.Hls({
                 enableWorker: true,
                 startLevel: -1,
                 maxBufferLength: 30,
                 maxMaxBufferLength: 60,
+                ...mobileHlsCfg,
               });
               state.player.hlsInstance = hls;
               hls.loadSource(mediaUrl);

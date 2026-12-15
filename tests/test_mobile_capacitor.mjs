@@ -228,6 +228,8 @@ function loadMobileBridgeContext({ plugins = {}, storage = {}, fetchImpl = null 
   const lsStore = new Map(Object.entries(storage));
   const win = {
     URL,
+    setTimeout,
+    clearTimeout,
     localStorage: {
       getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
       setItem: (k, v) => lsStore.set(k, String(v)),
@@ -589,4 +591,166 @@ test('Capacitor Android project, Manifest, WebChromeClient, Asta icons, and GitH
   assert.ok(workflow.includes('npx cap sync android'));
   assert.ok(workflow.includes('./gradlew assembleDebug'));
   assert.ok(workflow.includes('lucifer-omniverse.apk'));
+
+  // OTA GitHub Pages workflow + Capacitor server.url + MainActivity WebView media compatibility
+  assert.equal(capCfg.server.url, 'https://lucifertheking9420.github.io/lucifer_omniverse/');
+  assert.ok(Array.isArray(capCfg.server.allowNavigation));
+  assert.ok(capCfg.server.allowNavigation.includes('script.google.com'));
+  assert.ok(capCfg.server.allowNavigation.includes('*.googleusercontent.com'));
+  assert.ok(capCfg.server.allowNavigation.includes('*.workers.dev'));
+  assert.ok(capCfg.server.allowNavigation.includes('megaplay.buzz'));
+
+  assert.ok(mainActivity.includes('setMediaPlaybackRequiresUserGesture(false)'));
+  assert.ok(mainActivity.includes('MIXED_CONTENT_ALWAYS_ALLOW'));
+  assert.ok(mainActivity.includes('setAcceptThirdPartyCookies'));
+  assert.ok(mainActivity.includes('shouldOverrideUrlLoading'));
+  assert.ok(mainActivity.includes('"; wv)"'));
+
+  const pagesWorkflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'deploy-web.yml'), 'utf8');
+  assert.ok(pagesWorkflow.includes('apps_script/Index.html'));
+  assert.ok(pagesWorkflow.includes('mobile/www/**'));
+  assert.ok(pagesWorkflow.includes('node scripts/sync-web.mjs'));
+  assert.ok(pagesWorkflow.includes('actions/deploy-pages@v4'));
+
+  const mobilePkg = JSON.parse(fs.readFileSync(path.join(MOBILE_DIR, 'package.json'), 'utf8'));
+  assert.ok(mobilePkg.dependencies['@capacitor/preferences']);
+});
+
+test('MobileApiClient persists all settings to @capacitor/preferences and restores across origin changes', async () => {
+  const prefStore = new Map();
+  const prefsMock = {
+    get: async ({ key }) => ({ value: prefStore.has(key) ? prefStore.get(key) : null }),
+    set: async ({ key, value }) => {
+      prefStore.set(key, String(value));
+    },
+    remove: async ({ key }) => {
+      prefStore.delete(key);
+    },
+  };
+
+  const { win, lsStore } = loadMobileBridgeContext({
+    plugins: {
+      Capacitor: { isNativePlatform: () => true, Plugins: { Preferences: prefsMock } },
+      Preferences: prefsMock,
+    },
+  });
+
+  win.MobileApiClient.saveConfig('https://script.google.com/macros/s/AKfycbTest123/exec', 'mob-key-123');
+  win.MobileApiClient.saveProxyConfig('https://lucifer-hls-proxy.lucifertheking9420.workers.dev', 'proxy-tok-999');
+  win.MobileApiClient.saveTmdbKey('tmdb-abc-777');
+
+  // Allow async Preferences.set promises to flush
+  await new Promise((r) => setTimeout(r, 10));
+
+  assert.equal(prefStore.get('lucifer_mobile_exec_url'), 'https://script.google.com/macros/s/AKfycbTest123/exec');
+  assert.equal(prefStore.get('lucifer_mobile_api_key'), 'mob-key-123');
+  assert.equal(prefStore.get('lucifer_mobile_proxy_url'), 'https://lucifer-hls-proxy.lucifertheking9420.workers.dev');
+  assert.equal(prefStore.get('lucifer_mobile_proxy_token'), 'proxy-tok-999');
+  assert.equal(prefStore.get('lucifer_mobile_tmdb_api_key'), 'tmdb-abc-777');
+
+  // Simulate origin change (fresh WebView with empty localStorage, same native SharedPreferences)
+  lsStore.clear();
+  win.__OmniverseMobileTestHooks.resetStateForTests();
+  assert.equal(win.MobileApiClient.isConfigured(), false);
+
+  const restored = await win.MobileApiClient.ready();
+  assert.equal(restored.configured, true);
+  assert.equal(restored.execUrl, 'https://script.google.com/macros/s/AKfycbTest123/exec');
+  assert.equal(restored.apiKey, 'mob-key-123');
+  assert.equal(restored.proxyUrl, 'https://lucifer-hls-proxy.lucifertheking9420.workers.dev');
+  assert.equal(restored.proxyToken, 'proxy-tok-999');
+  assert.equal(restored.tmdbApiKey, 'tmdb-abc-777');
+  assert.equal(lsStore.get('lucifer_mobile_exec_url'), 'https://script.google.com/macros/s/AKfycbTest123/exec');
+  assert.equal(lsStore.get('lucifer_mobile_proxy_token'), 'proxy-tok-999');
+  assert.equal(lsStore.get('lucifer_mobile_tmdb_api_key'), 'tmdb-abc-777');
+});
+
+test('MobileApiClient HLS loader & fetch bypass prevent localhost URL rewrites and preserve Worker proxy', async () => {
+  const fetchLogs = [];
+  const capPatchedFetch = async (url) => {
+    fetchLogs.push({ kind: 'capacitor', url: String(url) });
+    return { status: 200, url: String(url), text: async () => '' };
+  };
+  const nativeWebFetch = async (url) => {
+    fetchLogs.push({ kind: 'native', url: String(url) });
+    return { status: 200, url: String(url), text: async () => '' };
+  };
+
+  function FakeNativeXhr() {}
+  function FakePatchedXhr() {}
+  const loaderCalls = [];
+  function FakeBaseLoader() {}
+  FakeBaseLoader.prototype.load = function (ctx, _cfg, cbs) {
+    loaderCalls.push({
+      url: ctx.url,
+      usedNativeXhr: globalThis.XMLHttpRequest === FakeNativeXhr,
+    });
+    cbs.onSuccess({ url: 'https://localhost/fake-response', data: '#EXTM3U' }, {}, ctx, {});
+  };
+  FakeBaseLoader.prototype.destroy = function () {};
+  FakeBaseLoader.prototype.abort = function () {};
+
+  const lsStore = new Map();
+  const win = {
+    URL,
+    location: { origin: 'https://lucifertheking9420.github.io', pathname: '/lucifer_omniverse/' },
+    localStorage: {
+      getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+      setItem: (k, v) => lsStore.set(k, String(v)),
+      removeItem: (k) => lsStore.delete(k),
+    },
+    fetch: capPatchedFetch,
+    CapacitorWebFetch: nativeWebFetch,
+    XMLHttpRequest: FakePatchedXhr,
+    CapacitorWebXMLHttpRequest: { constructor: FakeNativeXhr },
+  };
+  win.window = win;
+  win.globalThis = win;
+  vm.runInNewContext(fs.readFileSync(MOBILE_BRIDGE_PATH, 'utf8'), win, {
+    filename: 'mobile/www/mobile-bridge.js',
+  });
+
+  // 1. Media URLs bypass CapacitorHttp fetch patch, non-media still uses normal fetch
+  await win.fetch('https://localhost/_capacitor_http_interceptor_?u=https%3A%2F%2Fcdn.test%2Fep1%2Fseg001.ts');
+  await win.fetch('https://api.example.com/data.json');
+  assert.equal(fetchLogs[0].kind, 'native');
+  assert.equal(fetchLogs[0].url, 'https://cdn.test/ep1/seg001.ts');
+  assert.equal(fetchLogs[1].kind, 'capacitor');
+
+  // 2. resolveHlsRequestUrl rebases localhost / GitHub Pages relative paths to upstream & routes through Worker
+  const resolvedSeg = win.MobileApiClient.resolveHlsRequestUrl(
+    'https://localhost/seg-002.ts',
+    {
+      sourceUrl: 'https://cdn.example.com/streams/ep1/master.m3u8',
+      proxyUrl: 'https://lucifer-hls-proxy.lucifertheking9420.workers.dev',
+      proxyToken: 'tok-abc',
+      referer: 'https://megaplay.buzz/',
+      origin: 'https://megaplay.buzz',
+      appOrigin: 'https://lucifertheking9420.github.io',
+      appPathname: '/lucifer_omniverse/',
+    }
+  );
+  const parsed = new URL(resolvedSeg);
+  assert.equal(parsed.origin, 'https://lucifer-hls-proxy.lucifertheking9420.workers.dev');
+  assert.equal(parsed.searchParams.get('url'), 'https://cdn.example.com/streams/ep1/seg-002.ts');
+  assert.equal(parsed.searchParams.get('token'), 'tok-abc');
+  assert.equal(parsed.searchParams.get('referer'), 'https://megaplay.buzz/');
+
+  // 3. createHlsConfig loader restores response.url (never localhost) and uses FakeBaseLoader
+  const hlsCfg = win.MobileApiClient.createHlsConfig({
+    sourceUrl: 'https://cdn.example.com/streams/ep1/master.m3u8',
+    proxyUrl: 'https://lucifer-hls-proxy.lucifertheking9420.workers.dev',
+    proxyToken: 'tok-abc',
+    BaseLoader: FakeBaseLoader,
+  });
+  const loader = new hlsCfg.loader({});
+  let capturedRespUrl = null;
+  loader.load(
+    { url: 'https://lucifertheking9420.github.io/lucifer_omniverse/720p/index.m3u8', type: 'level' },
+    {},
+    { onSuccess: (resp) => { capturedRespUrl = resp.url; } }
+  );
+  assert.equal(loaderCalls.length, 1);
+  assert.ok(loaderCalls[0].url.startsWith('https://lucifer-hls-proxy.lucifertheking9420.workers.dev/'));
+  assert.ok(capturedRespUrl.startsWith('https://lucifer-hls-proxy.lucifertheking9420.workers.dev/'));
 });

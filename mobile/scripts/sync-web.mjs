@@ -128,7 +128,7 @@ export function buildMobileHtml(rawHtml) {
       '          </div>\n' +
       '          <div id="mobile-connection-box" class="form-stack" style="border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:14px;">\n' +
       '            <div style="font-size:13px;font-weight:800;color:var(--cyan);">Apps Script Backend (/exec)</div>\n' +
-      '            <p class="muted-note" style="margin:0;">Stored locally on this device • Connects via native CapacitorHttp</p>\n' +
+      '            <p class="muted-note" style="margin:0;">Persisted natively on this device • Survives OTA UI updates</p>\n' +
       '            <div id="mobile-conn-feedback" class="hidden"></div>\n' +
       '            <label class="field">\n' +
       '              <span>Apps Script Web App URL (/exec)</span>\n' +
@@ -526,23 +526,215 @@ export function buildMobileHtml(rawHtml) {
       '            if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
       '            void loadBootstrap(false, state.domain);\n' +
       '          }',
-    '          if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !cachedBoot) {\n' +
-      '            state.loading = false;\n' +
-      '            state.loadError = "Connect your Google Apps Script /exec URL and optional MOBILE_API_KEY in ⚙ Settings to load your watchlist.";\n' +
-      '            render();\n' +
-      '            void openProxyModal();\n' +
-      '          } else if (cachedBoot) {\n' +
-      '            state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });\n' +
-      '            if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;\n' +
-      '            state.loading = false;\n' +
-      '            render();\n' +
-      '            if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
-      '            void loadBootstrap(true, state.domain);\n' +
+    '          const startMobileBootstrap = () => {\n' +
+      '            try {\n' +
+      '              const savedProxy = window.MobileApiClient?.getProxyConfig?.();\n' +
+      '              if (savedProxy?.configured && !state.proxyConfig?.proxyUrl) {\n' +
+      '                state.proxyConfig = savedProxy;\n' +
+      '                state.proxyConfigLoaded = true;\n' +
+      '              }\n' +
+      '            } catch {}\n' +
+      '            if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !cachedBoot) {\n' +
+      '              state.loading = false;\n' +
+      '              state.loadError = "Connect your Google Apps Script /exec URL and optional MOBILE_API_KEY in ⚙ Settings to load your watchlist.";\n' +
+      '              render();\n' +
+      '              void openProxyModal();\n' +
+      '            } else if (cachedBoot) {\n' +
+      '              state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });\n' +
+      '              if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;\n' +
+      '              state.loading = false;\n' +
+      '              render();\n' +
+      '              if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
+      '              void loadBootstrap(true, state.domain);\n' +
+      '            } else {\n' +
+      '              if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
+      '              void loadBootstrap(false, state.domain);\n' +
+      '            }\n' +
+      '          };\n' +
+      '          if (window.MobileApiClient && typeof window.MobileApiClient.ready === "function") {\n' +
+      '            void window.MobileApiClient.ready().then(startMobileBootstrap, startMobileBootstrap);\n' +
       '          } else {\n' +
-      '            if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
-      '            void loadBootstrap(false, state.domain);\n' +
+      '            startMobileBootstrap();\n' +
       '          }',
     'init first-launch mobile setup prompt'
+  );
+
+  // 10. Persist Cloudflare Worker URL, PROXY_TOKEN & TMDB_API_KEY via @capacitor/preferences and wire safe hls.js loader
+  html = replaceOnce(
+    html,
+    '                deps.gasCall("saveMovieProviderConfig", [keyVal], "Saving TMDB API Key...").then(function (res) {\n' +
+      '                  if (inp) inp.value = "";\n' +
+      '                  updateUi(res);\n' +
+      '                  deps.pushToast("success", (res && res.message) || "TMDB API Key saved.");\n' +
+      '                }).catch(function (err) {\n' +
+      '                  deps.pushToast("error", err && err.message ? err.message : "Failed to save TMDB key.");\n' +
+      '                });\n' +
+      '              };\n' +
+      '            }\n' +
+      '            if (clearBtn) {\n' +
+      '              clearBtn.onclick = function () {\n' +
+      '                deps.gasCall("saveMovieProviderConfig", [""], "Clearing TMDB API Key...").then(function (res) {\n' +
+      '                  if (inp) inp.value = "";\n' +
+      '                  updateUi(res);\n' +
+      '                  deps.pushToast("success", (res && res.message) || "TMDB API Key cleared.");\n' +
+      '                }).catch(function (err) {\n' +
+      '                  deps.pushToast("error", err && err.message ? err.message : "Failed to clear TMDB key.");\n' +
+      '                });\n' +
+      '              };\n' +
+      '            }',
+    '                deps.gasCall("saveMovieProviderConfig", [keyVal], "Saving TMDB API Key...").then(function (res) {\n' +
+      '                  try { window.MobileApiClient?.saveTmdbKey?.(keyVal); } catch (_e) {}\n' +
+      '                  if (inp) inp.value = "";\n' +
+      '                  updateUi(res);\n' +
+      '                  deps.pushToast("success", (res && res.message) || "TMDB API Key saved.");\n' +
+      '                }).catch(function (err) {\n' +
+      '                  deps.pushToast("error", err && err.message ? err.message : "Failed to save TMDB key.");\n' +
+      '                });\n' +
+      '              };\n' +
+      '            }\n' +
+      '            if (clearBtn) {\n' +
+      '              clearBtn.onclick = function () {\n' +
+      '                deps.gasCall("saveMovieProviderConfig", [""], "Clearing TMDB API Key...").then(function (res) {\n' +
+      '                  try { window.MobileApiClient?.clearTmdbKey?.(); } catch (_e) {}\n' +
+      '                  if (inp) inp.value = "";\n' +
+      '                  updateUi(res);\n' +
+      '                  deps.pushToast("success", (res && res.message) || "TMDB API Key cleared.");\n' +
+      '                }).catch(function (err) {\n' +
+      '                  deps.pushToast("error", err && err.message ? err.message : "Failed to clear TMDB key.");\n' +
+      '                });\n' +
+      '              };\n' +
+      '            }',
+    'Mobile TMDB key native persistence'
+  );
+
+  html = replaceOnce(
+    html,
+    '        function isProxyConfigured() {\n' +
+      '          return Boolean(state.proxyConfig?.proxyUrl && state.proxyConfig?.proxyToken);\n' +
+      '        }\n\n' +
+      '        function buildProxiedUrl(targetUrl, referer, origin) {\n' +
+      '          if (!targetUrl || !isProxyConfigured()) return targetUrl;\n' +
+      '          const u = new URL(state.proxyConfig.proxyUrl);\n' +
+      '          u.search = "";\n' +
+      '          u.searchParams.set("url", targetUrl);\n' +
+      '          if (referer) u.searchParams.set("referer", referer);\n' +
+      '          if (origin) u.searchParams.set("origin", origin);\n' +
+      '          u.searchParams.set("token", state.proxyConfig.proxyToken);\n' +
+      '          return u.toString();\n' +
+      '        }',
+    '        function getEffectiveProxyConfig() {\n' +
+      '          if (state.proxyConfig?.proxyUrl && state.proxyConfig?.proxyToken) {\n' +
+      '            return state.proxyConfig;\n' +
+      '          }\n' +
+      '          try {\n' +
+      '            const mobileProxy = window.MobileApiClient?.getProxyConfig?.();\n' +
+      '            if (mobileProxy?.configured) return mobileProxy;\n' +
+      '          } catch {}\n' +
+      '          return state.proxyConfig || { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };\n' +
+      '        }\n\n' +
+      '        function isProxyConfigured() {\n' +
+      '          const cfg = getEffectiveProxyConfig();\n' +
+      '          return Boolean(cfg?.proxyUrl && cfg?.proxyToken);\n' +
+      '        }\n\n' +
+      '        function buildProxiedUrl(targetUrl, referer, origin) {\n' +
+      '          const cfg = getEffectiveProxyConfig();\n' +
+      '          if (!targetUrl || !cfg?.proxyUrl || !cfg?.proxyToken) return targetUrl;\n' +
+      '          const u = new URL(cfg.proxyUrl);\n' +
+      '          u.search = "";\n' +
+      '          u.searchParams.set("url", targetUrl);\n' +
+      '          if (referer) u.searchParams.set("referer", referer);\n' +
+      '          if (origin) u.searchParams.set("origin", origin);\n' +
+      '          u.searchParams.set("token", cfg.proxyToken);\n' +
+      '          return u.toString();\n' +
+      '        }',
+    'Mobile proxy config fallback helper'
+  );
+
+  html = replaceOnce(
+    html,
+    '            if (boot.proxyConfig) {\n' +
+      '              state.proxyConfig = boot.proxyConfig;\n' +
+      '              state.proxyConfigLoaded = true;\n' +
+      '            }',
+    '            if (boot.proxyConfig) {\n' +
+      '              if (boot.proxyConfig.proxyUrl && boot.proxyConfig.proxyToken) {\n' +
+      '                state.proxyConfig = boot.proxyConfig;\n' +
+      '                state.proxyConfigLoaded = true;\n' +
+      '                try { window.MobileApiClient?.saveProxyConfig?.(boot.proxyConfig.proxyUrl, boot.proxyConfig.proxyToken); } catch {}\n' +
+      '              } else {\n' +
+      '                const localProxy = window.MobileApiClient?.getProxyConfig?.();\n' +
+      '                if (localProxy?.configured) {\n' +
+      '                  state.proxyConfig = localProxy;\n' +
+      '                  state.proxyConfigLoaded = true;\n' +
+      '                } else {\n' +
+      '                  state.proxyConfig = boot.proxyConfig;\n' +
+      '                  state.proxyConfigLoaded = true;\n' +
+      '                }\n' +
+      '              }\n' +
+      '            }',
+    'loadBootstrap proxy native sync'
+  );
+
+  html = replaceOnce(
+    html,
+    '              const res = await gasCall("saveWatchProxyConfig", ["", ""], "Clearing Watch Proxy Settings...");\n' +
+      '              state.proxyConfig = { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };',
+    '              const res = await gasCall("saveWatchProxyConfig", ["", ""], "Clearing Watch Proxy Settings...");\n' +
+      '              try { window.MobileApiClient?.clearProxyConfig?.(); } catch {}\n' +
+      '              state.proxyConfig = { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };',
+    'proxy-clear-btn native persistence'
+  );
+
+  html = replaceOnce(
+    html,
+    '              const res = await gasCall("saveWatchProxyConfig", [proxyUrl, proxyToken], "Saving Watch Proxy Settings...");\n' +
+      '              state.proxyConfig = {\n' +
+      '                configured: Boolean(res.configured),\n' +
+      '                proxyUrl: res.proxyUrl || "",\n' +
+      '                proxyToken: proxyToken,\n' +
+      '                hasToken: Boolean(res.hasToken),\n' +
+      '              };',
+    '              const res = await gasCall("saveWatchProxyConfig", [proxyUrl, proxyToken], "Saving Watch Proxy Settings...");\n' +
+      '              try { window.MobileApiClient?.saveProxyConfig?.(res.proxyUrl || proxyUrl, proxyToken); } catch {}\n' +
+      '              state.proxyConfig = {\n' +
+      '                configured: Boolean(res.configured),\n' +
+      '                proxyUrl: res.proxyUrl || "",\n' +
+      '                proxyToken: proxyToken,\n' +
+      '                hasToken: Boolean(res.hasToken),\n' +
+      '              };',
+    'proxy-form native persistence'
+  );
+
+  html = replaceOnce(
+    html,
+    '            if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {\n' +
+      '              const hls = new window.Hls({\n' +
+      '                enableWorker: true,\n' +
+      '                startLevel: -1,\n' +
+      '                maxBufferLength: 30,\n' +
+      '                maxMaxBufferLength: 60,\n' +
+      '              });',
+    '            if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {\n' +
+      '              const effectiveProxy = getEffectiveProxyConfig();\n' +
+      '              const mobileHlsCfg =\n' +
+      '                window.MobileApiClient && typeof window.MobileApiClient.createHlsConfig === "function"\n' +
+      '                  ? window.MobileApiClient.createHlsConfig({\n' +
+      '                      sourceUrl: rawUrl,\n' +
+      '                      proxyUrl: effectiveProxy?.proxyUrl || "",\n' +
+      '                      proxyToken: effectiveProxy?.proxyToken || "",\n' +
+      '                      referer: activeSrv.referer || "",\n' +
+      '                      origin: activeSrv.origin || "",\n' +
+      '                      BaseLoader: window.Hls.DefaultConfig && window.Hls.DefaultConfig.loader,\n' +
+      '                    })\n' +
+      '                  : {};\n' +
+      '              const hls = new window.Hls({\n' +
+      '                enableWorker: true,\n' +
+      '                startLevel: -1,\n' +
+      '                maxBufferLength: 30,\n' +
+      '                maxMaxBufferLength: 60,\n' +
+      '                ...mobileHlsCfg,\n' +
+      '              });',
+    'PlayerEngine safe HLS loader & proxy URL resolution'
   );
 
   return html;

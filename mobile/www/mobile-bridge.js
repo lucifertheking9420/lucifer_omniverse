@@ -1,6 +1,8 @@
 /* ============================================================================
  * Lucifer Omniverse — Capacitor Mobile Bridge
  * - MobileApiClient: replaces google.script.run using CapacitorHttp (with fetch fallback)
+ * - Dual-persists settings to localStorage + @capacitor/preferences (SharedPreferences)
+ * - HLS media bypass & safe URL resolution so .m3u8/.ts never resolve to localhost
  * - MobileNativeUX: YouTube-style Landscape Fullscreen + StatusBar + Hardware Back Button
  * ============================================================================ */
 (function (global) {
@@ -9,12 +11,30 @@
   var STORAGE_KEYS = {
     EXEC_URL: 'lucifer_mobile_exec_url',
     API_KEY: 'lucifer_mobile_api_key',
+    PROXY_URL: 'lucifer_mobile_proxy_url',
+    PROXY_TOKEN: 'lucifer_mobile_proxy_token',
+    TMDB_API_KEY: 'lucifer_mobile_tmdb_api_key',
   };
 
+  var ALL_SETTING_KEYS = [
+    STORAGE_KEYS.EXEC_URL,
+    STORAGE_KEYS.API_KEY,
+    STORAGE_KEYS.PROXY_URL,
+    STORAGE_KEYS.PROXY_TOKEN,
+    STORAGE_KEYS.TMDB_API_KEY,
+  ];
+
   var _pluginOverrides = null;
+  var _memCache = Object.create(null);
+  var _readyPromise = null;
 
   function setPluginOverrides(overrides) {
     _pluginOverrides = overrides || null;
+  }
+
+  function resetStateForTests() {
+    _memCache = Object.create(null);
+    _readyPromise = null;
   }
 
   function getCapacitor() {
@@ -29,12 +49,129 @@
     return null;
   }
 
+  function getPreferencesPlugin() {
+    var p = getPlugin('Preferences');
+    if (p && typeof p.get === 'function' && typeof p.set === 'function') {
+      return p;
+    }
+    return null;
+  }
+
   function getStorage() {
     try {
       return global && global.localStorage ? global.localStorage : null;
     } catch (_err) {
       return null;
     }
+  }
+
+  function readSetting(key) {
+    if (Object.prototype.hasOwnProperty.call(_memCache, key) && _memCache[key]) {
+      return String(_memCache[key]).trim();
+    }
+    var ls = getStorage();
+    if (ls && typeof ls.getItem === 'function') {
+      try {
+        var val = String(ls.getItem(key) || '').trim();
+        if (val) {
+          _memCache[key] = val;
+          return val;
+        }
+      } catch (_err) {}
+    }
+    return '';
+  }
+
+  function syncSettingToPreferences(key, cleanVal) {
+    var prefs = getPreferencesPlugin();
+    if (!prefs) return Promise.resolve();
+    try {
+      if (cleanVal) {
+        return Promise.resolve(prefs.set({ key: key, value: cleanVal })).catch(function () {});
+      }
+      if (typeof prefs.remove === 'function') {
+        return Promise.resolve(prefs.remove({ key: key })).catch(function () {});
+      }
+      return Promise.resolve(prefs.set({ key: key, value: '' })).catch(function () {});
+    } catch (_err) {
+      return Promise.resolve();
+    }
+  }
+
+  function writeSetting(key, value) {
+    var clean = value === null || value === undefined ? '' : String(value).trim();
+    if (clean) {
+      _memCache[key] = clean;
+    } else {
+      delete _memCache[key];
+    }
+    var ls = getStorage();
+    if (ls) {
+      try {
+        if (clean && typeof ls.setItem === 'function') ls.setItem(key, clean);
+        else if (!clean && typeof ls.removeItem === 'function') ls.removeItem(key);
+      } catch (_err) {}
+    }
+    void syncSettingToPreferences(key, clean);
+    return clean;
+  }
+
+  function hydratePreferences(force) {
+    if (_readyPromise && !force) return _readyPromise;
+    var prefs = getPreferencesPlugin();
+    var ls = getStorage();
+
+    var work = Promise.resolve().then(function () {
+      if (!prefs) return getAllSettings();
+      return Promise.all(
+        ALL_SETTING_KEYS.map(function (key) {
+          return Promise.resolve(prefs.get({ key: key }))
+            .then(function (res) {
+              var prefVal = res && res.value !== null && res.value !== undefined ? String(res.value).trim() : '';
+              var lsVal = '';
+              if (ls && typeof ls.getItem === 'function') {
+                try {
+                  lsVal = String(ls.getItem(key) || '').trim();
+                } catch (_err) {}
+              }
+              if (prefVal) {
+                _memCache[key] = prefVal;
+                if (ls && typeof ls.setItem === 'function' && lsVal !== prefVal) {
+                  try {
+                    ls.setItem(key, prefVal);
+                  } catch (_err) {}
+                }
+              } else if (lsVal) {
+                _memCache[key] = lsVal;
+                return syncSettingToPreferences(key, lsVal);
+              }
+            })
+            .catch(function () {});
+        })
+      ).then(function () {
+        return getAllSettings();
+      });
+    });
+
+    // Never let Preferences hydration hang app boot
+    var guarded =
+      typeof setTimeout === 'function'
+        ? Promise.race([
+            work,
+            new Promise(function (resolve) {
+              setTimeout(function () {
+                resolve(getAllSettings());
+              }, 1800);
+            }),
+          ]).catch(function () {
+            return getAllSettings();
+          })
+        : work.catch(function () {
+            return getAllSettings();
+          });
+
+    _readyPromise = guarded;
+    return guarded;
   }
 
   function isValidExecUrl(raw) {
@@ -46,16 +183,18 @@
     }
   }
 
-  function getConfig() {
-    var ls = getStorage();
-    var execUrl = '';
-    var apiKey = '';
+  function isValidHttpsUrl(raw) {
     try {
-      if (ls && typeof ls.getItem === 'function') {
-        execUrl = String(ls.getItem(STORAGE_KEYS.EXEC_URL) || '').trim();
-        apiKey = String(ls.getItem(STORAGE_KEYS.API_KEY) || '').trim();
-      }
-    } catch (_err) {}
+      var u = new URL(String(raw || '').trim());
+      return u.protocol === 'https:' && Boolean(u.hostname);
+    } catch (_err) {
+      return false;
+    }
+  }
+
+  function getConfig() {
+    var execUrl = readSetting(STORAGE_KEYS.EXEC_URL);
+    var apiKey = readSetting(STORAGE_KEYS.API_KEY);
     return {
       execUrl: execUrl,
       apiKey: apiKey,
@@ -69,25 +208,69 @@
     if (cleanUrl && !isValidExecUrl(cleanUrl)) {
       throw new Error('Enter a valid https://script.google.com/macros/s/.../exec URL.');
     }
-    var ls = getStorage();
-    if (ls) {
-      if (cleanUrl) ls.setItem(STORAGE_KEYS.EXEC_URL, cleanUrl);
-      else ls.removeItem(STORAGE_KEYS.EXEC_URL);
-      if (cleanKey) ls.setItem(STORAGE_KEYS.API_KEY, cleanKey);
-      else ls.removeItem(STORAGE_KEYS.API_KEY);
-    }
+    writeSetting(STORAGE_KEYS.EXEC_URL, cleanUrl);
+    writeSetting(STORAGE_KEYS.API_KEY, cleanKey);
     return getConfig();
   }
 
   function clearConfig() {
-    var ls = getStorage();
-    if (ls) {
-      try {
-        ls.removeItem(STORAGE_KEYS.EXEC_URL);
-        ls.removeItem(STORAGE_KEYS.API_KEY);
-      } catch (_err) {}
-    }
+    writeSetting(STORAGE_KEYS.EXEC_URL, '');
+    writeSetting(STORAGE_KEYS.API_KEY, '');
     return getConfig();
+  }
+
+  function getProxyConfig() {
+    var proxyUrl = readSetting(STORAGE_KEYS.PROXY_URL).replace(/\/+$/, '');
+    var proxyToken = readSetting(STORAGE_KEYS.PROXY_TOKEN);
+    return {
+      proxyUrl: proxyUrl,
+      proxyToken: proxyToken,
+      hasToken: Boolean(proxyToken),
+      configured: Boolean(isValidHttpsUrl(proxyUrl) && proxyToken),
+    };
+  }
+
+  function saveProxyConfig(proxyUrl, proxyToken) {
+    var cleanUrl = String(proxyUrl || '').trim().replace(/\/+$/, '');
+    var cleanToken = proxyToken === null || proxyToken === undefined ? '' : String(proxyToken).trim();
+    if (cleanUrl && !isValidHttpsUrl(cleanUrl)) {
+      throw new Error('Enter a valid HTTPS Cloudflare Worker URL.');
+    }
+    writeSetting(STORAGE_KEYS.PROXY_URL, cleanUrl);
+    writeSetting(STORAGE_KEYS.PROXY_TOKEN, cleanToken);
+    return getProxyConfig();
+  }
+
+  function clearProxyConfig() {
+    writeSetting(STORAGE_KEYS.PROXY_URL, '');
+    writeSetting(STORAGE_KEYS.PROXY_TOKEN, '');
+    return getProxyConfig();
+  }
+
+  function getTmdbKey() {
+    return readSetting(STORAGE_KEYS.TMDB_API_KEY);
+  }
+
+  function saveTmdbKey(tmdbKey) {
+    return writeSetting(STORAGE_KEYS.TMDB_API_KEY, tmdbKey);
+  }
+
+  function clearTmdbKey() {
+    return writeSetting(STORAGE_KEYS.TMDB_API_KEY, '');
+  }
+
+  function getAllSettings() {
+    var cfg = getConfig();
+    var proxy = getProxyConfig();
+    return {
+      execUrl: cfg.execUrl,
+      apiKey: cfg.apiKey,
+      configured: cfg.configured,
+      proxyUrl: proxy.proxyUrl,
+      proxyToken: proxy.proxyToken,
+      proxyConfigured: proxy.configured,
+      tmdbApiKey: getTmdbKey(),
+    };
   }
 
   function isNativeAndroid() {
@@ -205,9 +388,18 @@
       });
   }
 
+  function getUnpatchedFetch(explicitFetchFn) {
+    if (explicitFetchFn) return explicitFetchFn;
+    if (global && typeof global.CapacitorWebFetch === 'function') {
+      return global.CapacitorWebFetch.bind(global);
+    }
+    if (global && typeof global.fetch === 'function') {
+      return global.fetch.bind(global);
+    }
+    return null;
+  }
+
   function requestViaFetch(fetchFn, url, headers, bodyObj) {
-    // Use text/plain for cross-origin browser fetch fallback to avoid CORS preflight failures on GAS,
-    // while keeping X-Api-Key in headers when explicitly provided or tested.
     var fetchHeaders = Object.assign({}, headers);
     return fetchFn(url, {
       method: 'POST',
@@ -225,15 +417,296 @@
     });
   }
 
+  /* ============================================================================
+   * HLS & Media Request Resolution + CapacitorHttp Bypass
+   * ============================================================================ */
+  function unwrapCapacitorInterceptorUrl(rawUrl) {
+    var s = String(rawUrl || '').trim();
+    if (!s) return s;
+    try {
+      var u = new URL(s);
+      if (u.pathname.indexOf('/_capacitor_http_interceptor_') !== -1) {
+        var inner = u.searchParams.get('u');
+        if (inner) return inner;
+      }
+    } catch (_err) {}
+    return s;
+  }
+
+  function isMediaRequestUrl(rawUrl) {
+    var unwrapped = unwrapCapacitorInterceptorUrl(rawUrl);
+    if (!unwrapped) return false;
+    var lower = unwrapped.toLowerCase();
+    if (/\.(m3u8|ts|m4s|m4a|mp4|webm|vtt|srt|key)(\?|#|$)/i.test(lower)) return true;
+    try {
+      var u = new URL(unwrapped);
+      var proxy = getProxyConfig();
+      if (proxy.proxyUrl) {
+        var pu = new URL(proxy.proxyUrl);
+        if (u.origin === pu.origin) return true;
+      }
+      if (/\.workers\.dev$/i.test(u.hostname) && u.searchParams.has('url')) return true;
+    } catch (_err) {}
+    return false;
+  }
+
+  function installMediaFetchBypass() {
+    if (!global || typeof global.CapacitorWebFetch !== 'function' || typeof global.fetch !== 'function') {
+      return false;
+    }
+    if (global.fetch.__omniverseMediaBypass) return true;
+    var patchedFetch = global.fetch;
+    var nativeWebFetch = global.CapacitorWebFetch.bind(global);
+    var wrappedFetch = function (resource, options) {
+      var rawUrl =
+        typeof resource === 'string'
+          ? resource
+          : resource && typeof resource.url === 'string'
+          ? resource.url
+          : '';
+      if (rawUrl && isMediaRequestUrl(rawUrl)) {
+        var cleanUrl = unwrapCapacitorInterceptorUrl(rawUrl);
+        if (typeof resource === 'string') {
+          return nativeWebFetch(cleanUrl, options);
+        }
+        return nativeWebFetch(cleanUrl || resource, options);
+      }
+      return patchedFetch(resource, options);
+    };
+    wrappedFetch.__omniverseMediaBypass = true;
+    global.fetch = wrappedFetch;
+    return true;
+  }
+
+  function buildWorkerProxyUrl(targetUrl, opts) {
+    var cleanTarget = String(targetUrl || '').trim();
+    var proxyUrl = String((opts && opts.proxyUrl) || '').trim().replace(/\/+$/, '');
+    var proxyToken = String((opts && opts.proxyToken) || '').trim();
+    if (!cleanTarget || !isValidHttpsUrl(proxyUrl) || !proxyToken) {
+      return cleanTarget;
+    }
+    try {
+      var targetParsed = new URL(cleanTarget);
+      var workerParsed = new URL(proxyUrl);
+      if (targetParsed.origin === workerParsed.origin && targetParsed.pathname === workerParsed.pathname) {
+        if (!targetParsed.searchParams.get('token')) {
+          targetParsed.searchParams.set('token', proxyToken);
+        }
+        return targetParsed.toString();
+      }
+      workerParsed.search = '';
+      workerParsed.searchParams.set('url', cleanTarget);
+      if (opts && opts.referer) workerParsed.searchParams.set('referer', opts.referer);
+      if (opts && opts.origin) workerParsed.searchParams.set('origin', opts.origin);
+      workerParsed.searchParams.set('token', proxyToken);
+      return workerParsed.toString();
+    } catch (_err) {
+      return cleanTarget;
+    }
+  }
+
+  function resolveHlsRequestUrl(reqUrl, opts) {
+    var o = opts || {};
+    var clean = unwrapCapacitorInterceptorUrl(reqUrl);
+    if (!clean) return clean;
+
+    var storedProxy = getProxyConfig();
+    var proxyUrl = String(o.proxyUrl !== undefined ? o.proxyUrl : storedProxy.proxyUrl || '').trim().replace(/\/+$/, '');
+    var proxyToken = String(o.proxyToken !== undefined ? o.proxyToken : storedProxy.proxyToken || '').trim();
+    var upstreamBase = String(o.upstreamBaseUrl || o.sourceUrl || '').trim();
+
+    var loc = global && global.location ? global.location : null;
+    var locOrigin = String(o.appOrigin || (loc && loc.origin) || '').trim();
+    var locPathname = String(o.appPathname || (loc && loc.pathname) || '/').trim();
+    var locBaseDir = locOrigin
+      ? locOrigin + (locPathname.endsWith('/') ? locPathname : locPathname.replace(/[^/]*$/, ''))
+      : '';
+
+    var resolved = clean;
+    if (upstreamBase && isValidHttpsUrl(upstreamBase)) {
+      var parsedReq = null;
+      try {
+        parsedReq = new URL(clean, upstreamBase);
+      } catch (_err) {}
+
+      if (parsedReq) {
+        var reqIsLocalAppOrigin =
+          parsedReq.hostname === 'localhost' ||
+          parsedReq.hostname === '127.0.0.1' ||
+          (locOrigin && parsedReq.origin === locOrigin);
+
+        if (reqIsLocalAppOrigin) {
+          var relRef = '';
+          if (locBaseDir && clean.indexOf(locBaseDir) === 0) {
+            relRef = clean.slice(locBaseDir.length);
+          } else if (clean.indexOf(parsedReq.origin + '/') === 0) {
+            relRef = clean.slice(parsedReq.origin.length + 1);
+          } else {
+            relRef = parsedReq.pathname.replace(/^\/+/, '') + parsedReq.search + parsedReq.hash;
+          }
+          try {
+            resolved = new URL(relRef || '.', upstreamBase).toString();
+          } catch (_e2) {
+            resolved = parsedReq.toString();
+          }
+        } else {
+          resolved = parsedReq.toString();
+        }
+      }
+    }
+
+    if (proxyUrl && proxyToken && /^https:\/\//i.test(resolved)) {
+      return buildWorkerProxyUrl(resolved, {
+        proxyUrl: proxyUrl,
+        proxyToken: proxyToken,
+        referer: o.referer || '',
+        origin: o.origin || '',
+      });
+    }
+    return resolved;
+  }
+
+  function extractUpstreamFromProxyUrl(maybeProxyUrl) {
+    try {
+      var u = new URL(String(maybeProxyUrl || '').trim());
+      var inner = u.searchParams.get('url');
+      if (inner && /^https:\/\//i.test(inner)) return inner;
+    } catch (_err) {}
+    return '';
+  }
+
+  function createHlsConfig(opts) {
+    var o = opts || {};
+    var storedProxy = getProxyConfig();
+    var proxyUrl = String(o.proxyUrl !== undefined ? o.proxyUrl : storedProxy.proxyUrl || '').trim().replace(/\/+$/, '');
+    var proxyToken = String(o.proxyToken !== undefined ? o.proxyToken : storedProxy.proxyToken || '').trim();
+    var stateTracker = {
+      sourceUrl: String(o.sourceUrl || '').trim(),
+      upstreamBaseUrl: String(o.sourceUrl || '').trim(),
+      proxyUrl: proxyUrl,
+      proxyToken: proxyToken,
+      referer: String(o.referer || '').trim(),
+      origin: String(o.origin || '').trim(),
+      appOrigin: o.appOrigin,
+      appPathname: o.appPathname,
+    };
+
+    var config = {
+      xhrSetup: function (xhr) {
+        try {
+          xhr.withCredentials = false;
+        } catch (_err) {}
+      },
+    };
+
+    var BaseLoader = o.BaseLoader || (global && global.Hls && global.Hls.DefaultConfig && global.Hls.DefaultConfig.loader);
+    if (typeof BaseLoader === 'function') {
+      var SafeHlsLoader = function (hlsConfig) {
+        BaseLoader.call(this, hlsConfig);
+        this._baseLoaderInstance = new BaseLoader(hlsConfig);
+      };
+      SafeHlsLoader.prototype = Object.create(BaseLoader.prototype);
+      SafeHlsLoader.prototype.constructor = SafeHlsLoader;
+      SafeHlsLoader.prototype.destroy = function () {
+        if (this._baseLoaderInstance && typeof this._baseLoaderInstance.destroy === 'function') {
+          this._baseLoaderInstance.destroy();
+        }
+        if (typeof BaseLoader.prototype.destroy === 'function') {
+          BaseLoader.prototype.destroy.call(this);
+        }
+      };
+      SafeHlsLoader.prototype.abort = function () {
+        if (this._baseLoaderInstance && typeof this._baseLoaderInstance.abort === 'function') {
+          this._baseLoaderInstance.abort();
+        }
+      };
+      SafeHlsLoader.prototype.load = function (context, loaderConfig, callbacks) {
+        var ctx = context || {};
+        var rewrittenUrl = resolveHlsRequestUrl(ctx.url, stateTracker);
+        ctx.url = rewrittenUrl;
+
+        // If CapacitorHttp patched window.XMLHttpRequest, temporarily run loader using unpatched XHR
+        var patchedXhr = global ? global.XMLHttpRequest : null;
+        var capWebXhrCtor =
+          global && global.CapacitorWebXMLHttpRequest && typeof global.CapacitorWebXMLHttpRequest.constructor === 'function'
+            ? global.CapacitorWebXMLHttpRequest.constructor
+            : null;
+
+        var wrappedCallbacks = Object.assign({}, callbacks || {}, {
+          onSuccess: function (response, stats, successCtx, networkDetails) {
+            if (response && typeof response === 'object') {
+              var respUrl = unwrapCapacitorInterceptorUrl(response.url || '');
+              var isLocalResp = false;
+              try {
+                if (respUrl) {
+                  var ru = new URL(respUrl);
+                  isLocalResp =
+                    ru.hostname === 'localhost' ||
+                    ru.hostname === '127.0.0.1' ||
+                    Boolean(global && global.location && ru.origin === global.location.origin && !isMediaRequestUrl(respUrl));
+                }
+              } catch (_err) {}
+              if (!respUrl || isLocalResp) {
+                response.url = rewrittenUrl;
+              } else {
+                response.url = respUrl;
+              }
+              if (successCtx && (successCtx.type === 'manifest' || successCtx.type === 'level')) {
+                var extracted = extractUpstreamFromProxyUrl(response.url) || response.url;
+                if (/^https:\/\//i.test(extracted)) {
+                  stateTracker.upstreamBaseUrl = extracted;
+                }
+              }
+            }
+            if (callbacks && typeof callbacks.onSuccess === 'function') {
+              return callbacks.onSuccess(response, stats, successCtx, networkDetails);
+            }
+          },
+        });
+
+        var runner = this._baseLoaderInstance || BaseLoader.prototype;
+        if (capWebXhrCtor && patchedXhr && patchedXhr !== capWebXhrCtor) {
+          global.XMLHttpRequest = capWebXhrCtor;
+          try {
+            return runner.load.call(this._baseLoaderInstance, ctx, loaderConfig, wrappedCallbacks);
+          } finally {
+            global.XMLHttpRequest = patchedXhr;
+          }
+        }
+        return runner.load.call(this._baseLoaderInstance, ctx, loaderConfig, wrappedCallbacks);
+      };
+      config.loader = SafeHlsLoader;
+    }
+
+    return config;
+  }
+
+  installMediaFetchBypass();
+
   var MobileApiClient = {
     STORAGE_KEYS: STORAGE_KEYS,
     isValidExecUrl: isValidExecUrl,
+    ready: function () {
+      return hydratePreferences(false);
+    },
+    hydratePreferences: hydratePreferences,
     getConfig: getConfig,
     saveConfig: saveConfig,
     clearConfig: clearConfig,
+    getProxyConfig: getProxyConfig,
+    saveProxyConfig: saveProxyConfig,
+    clearProxyConfig: clearProxyConfig,
+    getTmdbKey: getTmdbKey,
+    saveTmdbKey: saveTmdbKey,
+    clearTmdbKey: clearTmdbKey,
+    getAllSettings: getAllSettings,
     isConfigured: function () {
       return getConfig().configured;
     },
+    isMediaRequestUrl: isMediaRequestUrl,
+    unwrapCapacitorInterceptorUrl: unwrapCapacitorInterceptorUrl,
+    resolveHlsRequestUrl: resolveHlsRequestUrl,
+    createHlsConfig: createHlsConfig,
     buildRequestPayload: buildRequestPayload,
     invoke: function (fnName, args, opts) {
       var o = opts || {};
@@ -264,7 +737,7 @@
         });
       }
 
-      var fetchFn = o.fetchFn || (typeof global.fetch === 'function' ? global.fetch.bind(global) : null);
+      var fetchFn = getUnpatchedFetch(o.fetchFn);
       if (!fetchFn) {
         return Promise.reject(new Error('No HTTP client (CapacitorHttp or fetch) available.'));
       }
@@ -294,6 +767,9 @@
       );
     },
   };
+
+  // Start hydrating native Preferences immediately on load
+  void hydratePreferences(false);
 
   var _backListenerHandle = null;
   var _backHandlers = null;
@@ -526,5 +1002,7 @@
   global.__OmniverseMobileTestHooks = {
     setPluginOverrides: setPluginOverrides,
     parseResponseData: parseResponseData,
+    resetStateForTests: resetStateForTests,
+    installMediaFetchBypass: installMediaFetchBypass,
   };
 })(typeof window !== 'undefined' ? window : globalThis);
