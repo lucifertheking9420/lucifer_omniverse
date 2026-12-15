@@ -45,6 +45,14 @@ export function buildMobileHtml(rawHtml) {
     'head icons & title'
   );
 
+  // 1b. Default Android status-bar CSS fallback in mobile bundle (overridden live by MainActivity/mobile-bridge.js)
+  html = replaceOnce(
+    html,
+    '        --status-bar-height: 0px;\n        --nav-bar-height: 0px;',
+    '        --status-bar-height: 28px;\n        --nav-bar-height: 0px;',
+    'mobile default status-bar-height CSS fallback'
+  );
+
   // 2. Inject mobile-bridge.js before hls.js & core modules
   html = replaceOnce(
     html,
@@ -78,7 +86,7 @@ export function buildMobileHtml(rawHtml) {
       '        left: 0;\n' +
       '        right: 0;\n' +
       '        top: 0;\n' +
-      '        padding: max(10px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right)) 14px max(14px, env(safe-area-inset-left));\n' +
+      '        padding: max(10px, var(--safe-top, 0px)) max(14px, env(safe-area-inset-right)) 14px max(14px, env(safe-area-inset-left));\n' +
       '        justify-content: space-between;\n' +
       '        background: linear-gradient(to bottom, rgba(2, 6, 23, 0.88), rgba(2, 6, 23, 0.45) 65%, transparent);\n' +
       '      }\n\n' +

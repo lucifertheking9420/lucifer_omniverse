@@ -822,3 +822,80 @@ test('MobileApiClient handles multi-hop 302 redirects, falls back to fetch on Ca
   assert.equal(win.MobileApiClient.getProxyConfig().proxyToken, 'keep-proxy-tok');
   assert.equal(lsStore.get('lucifer_mobile_exec_url'), 'https://script.google.com/macros/s/AKfycbTest123/exec');
 });
+
+test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, banners, modals & player drawer across portrait and fullscreen transitions', async () => {
+  const cssVars = new Map();
+  const docAttrs = new Map();
+  const docMock = {
+    documentElement: {
+      style: {
+        setProperty: (k, v) => cssVars.set(k, v),
+      },
+      setAttribute: (k, v) => docAttrs.set(k, v),
+      removeAttribute: (k) => docAttrs.delete(k),
+    },
+  };
+  const win = {
+    URL,
+    setTimeout,
+    clearTimeout,
+    document: docMock,
+    localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+    Capacitor: {
+      isNativePlatform: () => true,
+      Plugins: {
+        StatusBar: { hide: async () => {}, show: async () => {} },
+        ScreenOrientation: { lock: async () => {}, unlock: async () => {} },
+      },
+    },
+    OmniverseAndroid: {
+      hasMeasuredInsets: () => true,
+      isStatusBarVisible: () => true,
+      getStatusBarHeight: () => 38,
+      getBottomInsetHeight: () => 24,
+    },
+  };
+  win.window = win;
+  win.globalThis = win;
+  vm.runInNewContext(fs.readFileSync(MOBILE_BRIDGE_PATH, 'utf8'), win, {
+    filename: 'mobile/www/mobile-bridge.js',
+  });
+
+  // Initial load reads native 38dp status bar and 24dp nav bar
+  assert.equal(cssVars.get('--status-bar-height'), '38px');
+  assert.equal(cssVars.get('--nav-bar-height'), '24px');
+  assert.equal(docAttrs.has('data-status-bar-hidden'), false);
+
+  // Entering landscape fullscreen clears --status-bar-height to 0px
+  await win.MobileNativeUX.enterLandscapeFullscreen();
+  assert.equal(cssVars.get('--status-bar-height'), '0px');
+  assert.equal(docAttrs.get('data-status-bar-hidden'), 'true');
+
+  // Exiting landscape fullscreen restores native 38px clearance
+  await win.MobileNativeUX.exitLandscapeFullscreen();
+  assert.equal(cssVars.get('--status-bar-height'), '38px');
+  assert.equal(docAttrs.has('data-status-bar-hidden'), false);
+
+  // Verify MainActivity.java and mobile/www/index.html wire safe-top everywhere
+  const mainActivity = fs.readFileSync(
+    path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'lucifer', 'omniverse', 'MainActivity.java'),
+    'utf8'
+  );
+  assert.ok(mainActivity.includes('setOnApplyWindowInsetsListener'));
+  assert.ok(mainActivity.includes('OmniverseAndroid'));
+  assert.ok(mainActivity.includes('__omniverseApplyNativeInsets'));
+
+  const mobileHtml = fs.readFileSync(MOBILE_HTML_PATH, 'utf8');
+  [
+    '--status-bar-height: 28px;',
+    '--safe-top: max(env(safe-area-inset-top, 0px), var(--status-bar-height, 0px));',
+    'padding: calc(6px + var(--safe-top)) 12px 6px;',
+    'padding: calc(7px + var(--safe-top)) 14px 7px;',
+    'padding: calc(10px + var(--safe-top)) 14px 28px;',
+    'padding: calc(10px + var(--safe-top)) 12px 10px;',
+    'padding-top: var(--safe-top);',
+    'padding-top: max(12px, var(--safe-top));',
+  ].forEach((token) => {
+    assert.ok(mobileHtml.includes(token), `Expected safe-top CSS token in mobile/www/index.html: ${token}`);
+  });
+});

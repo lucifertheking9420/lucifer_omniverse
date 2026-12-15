@@ -815,10 +815,78 @@
 
   var _backListenerHandle = null;
   var _backHandlers = null;
+  var _lastKnownStatusBarDp = 32;
+  var _statusBarHiddenByFs = false;
+
+  function applyStatusBarCssVars(topDp, bottomDp, barVisible) {
+    var docEl = global && global.document && global.document.documentElement ? global.document.documentElement : null;
+    if (!docEl || !docEl.style || typeof docEl.style.setProperty !== 'function') {
+      return 0;
+    }
+    var visible = barVisible !== false && !_statusBarHiddenByFs;
+    var numericTop = Number(topDp);
+    if (visible && Number.isFinite(numericTop) && numericTop > 0) {
+      _lastKnownStatusBarDp = Math.round(numericTop);
+    }
+    var appliedTop = visible
+      ? Number.isFinite(numericTop) && numericTop >= 0
+        ? Math.round(numericTop)
+        : _lastKnownStatusBarDp
+      : 0;
+
+    if (visible) {
+      docEl.removeAttribute('data-status-bar-hidden');
+    } else {
+      docEl.setAttribute('data-status-bar-hidden', 'true');
+    }
+    docEl.style.setProperty('--status-bar-height', appliedTop + 'px');
+
+    var numericBottom = Number(bottomDp);
+    if (Number.isFinite(numericBottom) && numericBottom >= 0) {
+      docEl.style.setProperty('--nav-bar-height', Math.round(numericBottom) + 'px');
+    }
+    return appliedTop;
+  }
+
+  function syncStatusBarInset() {
+    var nativeBridge = global && global.OmniverseAndroid ? global.OmniverseAndroid : null;
+    if (nativeBridge && typeof nativeBridge.getStatusBarHeight === 'function') {
+      try {
+        var measured = typeof nativeBridge.hasMeasuredInsets === 'function' ? Boolean(nativeBridge.hasMeasuredInsets()) : true;
+        var visible = typeof nativeBridge.isStatusBarVisible === 'function' ? Boolean(nativeBridge.isStatusBarVisible()) : true;
+        var bottomDp = typeof nativeBridge.getBottomInsetHeight === 'function' ? Number(nativeBridge.getBottomInsetHeight()) : 0;
+        var topDp = Number(nativeBridge.getStatusBarHeight());
+        if (measured) {
+          return applyStatusBarCssVars(topDp, bottomDp, visible);
+        }
+      } catch (_err) {}
+    }
+    if (isNativeAndroid()) {
+      return applyStatusBarCssVars(_statusBarHiddenByFs ? 0 : _lastKnownStatusBarDp, 0, !_statusBarHiddenByFs);
+    }
+    return applyStatusBarCssVars(0, 0, true);
+  }
+
+  global.__omniverseApplyNativeInsets = function (topDp, bottomDp, barVisible) {
+    return applyStatusBarCssVars(topDp, bottomDp, barVisible);
+  };
+
+  syncStatusBarInset();
+  if (global && typeof global.addEventListener === 'function') {
+    global.addEventListener('DOMContentLoaded', syncStatusBarInset);
+    global.addEventListener('resize', syncStatusBarInset);
+    global.addEventListener('orientationchange', function () {
+      syncStatusBarInset();
+      if (typeof setTimeout === 'function') setTimeout(syncStatusBarInset, 120);
+    });
+  }
 
   var MobileNativeUX = {
     isNativeMobile: isNativeAndroid,
+    syncStatusBarInset: syncStatusBarInset,
     enterLandscapeFullscreen: function () {
+      _statusBarHiddenByFs = true;
+      applyStatusBarCssVars(0, 0, false);
       var orientationPlugin = getPlugin('ScreenOrientation');
       var statusBarPlugin = getPlugin('StatusBar');
       var orientPromise = Promise.resolve(false);
@@ -843,6 +911,7 @@
       return orientPromise;
     },
     exitLandscapeFullscreen: function () {
+      _statusBarHiddenByFs = false;
       var orientationPlugin = getPlugin('ScreenOrientation');
       var statusBarPlugin = getPlugin('StatusBar');
       var orientPromise = Promise.resolve();
@@ -871,9 +940,15 @@
       }
       if (statusBarPlugin && typeof statusBarPlugin.show === 'function') {
         try {
-          Promise.resolve(statusBarPlugin.show()).catch(function () {});
+          Promise.resolve(statusBarPlugin.show())
+            .then(function () {
+              syncStatusBarInset();
+            })
+            .catch(function () {});
         } catch (_err) {}
       }
+      syncStatusBarInset();
+      if (typeof setTimeout === 'function') setTimeout(syncStatusBarInset, 120);
       return orientPromise;
     },
     handleHardwareBack: function () {

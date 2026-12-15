@@ -8,10 +8,15 @@ import android.os.Bundle;
 import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
@@ -21,6 +26,11 @@ import java.util.Locale;
 public class MainActivity extends BridgeActivity {
 
     private static final String LIVE_APP_HOST = "lucifertheking9420.github.io";
+
+    private volatile int currentStatusBarDp = 0;
+    private volatile int currentBottomInsetDp = 0;
+    private volatile boolean statusBarVisible = true;
+    private volatile boolean insetsMeasured = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -52,8 +62,69 @@ public class MainActivity extends BridgeActivity {
             cookieManager.setAcceptCookie(true);
             cookieManager.setAcceptThirdPartyCookies(webView, true);
 
+            getWindow().setStatusBarColor(Color.parseColor("#0b0f17"));
+            getWindow().setNavigationBarColor(Color.parseColor("#0b0f17"));
+            WindowInsetsControllerCompat insetsController = new WindowInsetsControllerCompat(getWindow(), webView);
+            insetsController.setAppearanceLightStatusBars(false);
+            insetsController.setAppearanceLightNavigationBars(false);
+
+            webView.addJavascriptInterface(new OmniverseInsetsBridge(), "OmniverseAndroid");
             webView.setWebChromeClient(new FullscreenBridgeWebChromeClient(this.bridge, this));
             this.bridge.setWebViewClient(new OmniverseWebViewClient(this.bridge, this));
+
+            setupWindowInsetsSync(webView);
+        }
+    }
+
+    private void setupWindowInsetsSync(WebView webView) {
+        ViewCompat.setOnApplyWindowInsetsListener(webView, (v, windowInsets) -> {
+            boolean barVisible = windowInsets.isVisible(WindowInsetsCompat.Type.statusBars());
+            Insets topInsets = barVisible
+                ? windowInsets.getInsets(WindowInsetsCompat.Type.statusBars() | WindowInsetsCompat.Type.displayCutout())
+                : Insets.NONE;
+            Insets navInsets = windowInsets.getInsets(WindowInsetsCompat.Type.navigationBars());
+            float density = getResources().getDisplayMetrics().density;
+            int topDp = density > 0 ? Math.round(topInsets.top / density) : 0;
+            int bottomDp = density > 0 ? Math.round(navInsets.bottom / density) : 0;
+
+            currentStatusBarDp = Math.max(0, topDp);
+            currentBottomInsetDp = Math.max(0, bottomDp);
+            statusBarVisible = barVisible;
+            insetsMeasured = true;
+
+            pushInsetsToWebView(webView);
+            return ViewCompat.onApplyWindowInsets(v, windowInsets);
+        });
+        ViewCompat.requestApplyInsets(webView);
+    }
+
+    private void pushInsetsToWebView(WebView webView) {
+        if (webView == null) return;
+        final String js =
+            "window.__omniverseApplyNativeInsets && window.__omniverseApplyNativeInsets(" +
+            currentStatusBarDp + ", " + currentBottomInsetDp + ", " + statusBarVisible + ");";
+        webView.post(() -> webView.evaluateJavascript(js, null));
+    }
+
+    private class OmniverseInsetsBridge {
+        @JavascriptInterface
+        public int getStatusBarHeight() {
+            return currentStatusBarDp;
+        }
+
+        @JavascriptInterface
+        public int getBottomInsetHeight() {
+            return currentBottomInsetDp;
+        }
+
+        @JavascriptInterface
+        public boolean isStatusBarVisible() {
+            return statusBarVisible;
+        }
+
+        @JavascriptInterface
+        public boolean hasMeasuredInsets() {
+            return insetsMeasured;
         }
     }
 
@@ -80,13 +151,20 @@ public class MainActivity extends BridgeActivity {
         );
     }
 
-    private static class OmniverseWebViewClient extends BridgeWebViewClient {
+    private class OmniverseWebViewClient extends BridgeWebViewClient {
 
         private final Activity activity;
 
         OmniverseWebViewClient(Bridge bridge, Activity activity) {
             super(bridge);
             this.activity = activity;
+        }
+
+        @Override
+        public void onPageFinished(WebView view, String url) {
+            super.onPageFinished(view, url);
+            ViewCompat.requestApplyInsets(view);
+            pushInsetsToWebView(view);
         }
 
         @Override
@@ -188,6 +266,7 @@ public class MainActivity extends BridgeActivity {
             }
             this.customView = null;
             this.customViewCallback = null;
+            ViewCompat.requestApplyInsets(decorView);
         }
     }
 }
