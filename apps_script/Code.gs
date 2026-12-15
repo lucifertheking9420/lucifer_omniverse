@@ -79,6 +79,7 @@ const APP_CONFIG = {
   MOVIES_MIN_RECORD_ROW: 2,
   MOVIE_WATCH_STATE_PROP_KEY: 'OMNIVERSE_MOVIE_WATCH_STATE_V1',
   TMDB_API_KEY_PROP: 'TMDB_API_KEY',
+  MOBILE_API_KEY_PROP: 'MOBILE_API_KEY',
   NETMIRROR_BASE_URL: 'https://netmirror.live',
   WATCH_PROXY_PROPS: {
     URL_KEY: 'WATCH_PROXY_URL',
@@ -1745,6 +1746,114 @@ var ApiService = {
   },
 };
 
+function constantTimeEqualStr_(a, b) {
+  var strA = String(a === null || a === undefined ? '' : a);
+  var strB = String(b === null || b === undefined ? '' : b);
+  var len = Math.max(strA.length, strB.length);
+  var diff = strA.length ^ strB.length;
+  for (var i = 0; i < len; i++) {
+    var ca = i < strA.length ? strA.charCodeAt(i) : 0;
+    var cb = i < strB.length ? strB.charCodeAt(i) : 0;
+    diff |= (ca ^ cb);
+  }
+  return diff === 0;
+}
+
+function extractMobileApiKey_(e, payloadOrParams) {
+  if (e && e.headers && typeof e.headers === 'object') {
+    var headerKeys = Object.keys(e.headers);
+    for (var i = 0; i < headerKeys.length; i++) {
+      if (String(headerKeys[i]).toLowerCase() === 'x-api-key') {
+        var hv = String(e.headers[headerKeys[i]] || '').trim();
+        if (hv) return hv;
+      }
+    }
+  }
+  if (payloadOrParams && typeof payloadOrParams === 'object') {
+    var pv = payloadOrParams.apiKey !== undefined ? payloadOrParams.apiKey : payloadOrParams.api_key;
+    if (pv !== undefined && pv !== null && String(pv).trim()) {
+      return String(pv).trim();
+    }
+  }
+  if (e && e.parameter && typeof e.parameter === 'object') {
+    var qv = e.parameter.apiKey !== undefined ? e.parameter.apiKey : e.parameter.api_key;
+    if (qv !== undefined && qv !== null && String(qv).trim()) {
+      return String(qv).trim();
+    }
+  }
+  return '';
+}
+
+function verifyMobileApiKey_(e, payloadOrParams) {
+  if (typeof PropertiesService === 'undefined' || typeof PropertiesService.getScriptProperties !== 'function') {
+    return true;
+  }
+  var propKey = APP_CONFIG.MOBILE_API_KEY_PROP || 'MOBILE_API_KEY';
+  var configured = String(PropertiesService.getScriptProperties().getProperty(propKey) || '').trim();
+  if (!configured) {
+    return true;
+  }
+  var provided = extractMobileApiKey_(e, payloadOrParams);
+  if (!provided) {
+    throw makeError_('Unauthorized: missing X-Api-Key or apiKey.', 'unauthorized', 401);
+  }
+  if (!constantTimeEqualStr_(provided, configured)) {
+    throw makeError_('Forbidden: invalid API key.', 'forbidden', 403);
+  }
+  return true;
+}
+
+/**
+ * Stores MOBILE_API_KEY in Script Properties for the Capacitor mobile JSON bridge.
+ * Never logs or echoes the secret key.
+ */
+function setMobileApiKey(apiKey) {
+  try {
+    var cleanKey = apiKey === null || apiKey === undefined ? '' : String(apiKey).trim();
+    if (!cleanKey || cleanKey.length > 512 || /\s/.test(cleanKey)) {
+      throw new Error('Provide a non-empty MOBILE_API_KEY without spaces (max 512 chars).');
+    }
+    var propKey = APP_CONFIG.MOBILE_API_KEY_PROP || 'MOBILE_API_KEY';
+    PropertiesService.getScriptProperties().setProperty(propKey, cleanKey);
+    return {
+      ok: true,
+      success: true,
+      configured: true,
+      message: 'MOBILE_API_KEY saved in Script Properties.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      configured: false,
+      error: 'Failed to save MOBILE_API_KEY: ' + (err && err.message ? err.message : String(err)),
+    };
+  }
+}
+
+/**
+ * Clears MOBILE_API_KEY from Script Properties.
+ */
+function clearMobileApiKey() {
+  try {
+    var propKey = APP_CONFIG.MOBILE_API_KEY_PROP || 'MOBILE_API_KEY';
+    PropertiesService.getScriptProperties().deleteProperty(propKey);
+    return {
+      ok: true,
+      success: true,
+      configured: false,
+      message: 'MOBILE_API_KEY cleared from Script Properties.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      success: false,
+      configured: false,
+      error: 'Failed to clear MOBILE_API_KEY: ' + (err && err.message ? err.message : String(err)),
+    };
+  }
+}
+
 /**
  * Serves the existing HTML tracker when visited directly in a browser, OR
  * returns structured JSON when `?mode=json` or `?action=...` is provided.
@@ -1754,6 +1863,7 @@ function doGet(e) {
   var wantsJson = String(params.mode || '').toLowerCase() === 'json' || Boolean(params.action);
   if (wantsJson) {
     try {
+      verifyMobileApiKey_(e, params);
       var action = String(params.action || 'diagnostics').trim();
       return jsonOutput_(dispatchAction_(action, params));
     } catch (err) {
@@ -1764,11 +1874,12 @@ function doGet(e) {
 }
 
 /**
- * JSON/Form POST bridge consumed directly by the Python FastAPI backend (AppsScriptGateway).
+ * JSON/Form POST bridge consumed by Python FastAPI backend and Capacitor mobile app.
  */
 function doPost(e) {
   try {
     var payload = parsePostPayload_(e);
+    verifyMobileApiKey_(e, payload);
     var action = String(payload.action || '').trim();
     if (!action) {
       throw makeError_("Missing required 'action' field in POST payload.", 'validation_rule_error', 422);
@@ -1832,128 +1943,196 @@ function parsePostPayload_(e) {
 }
 
 function dispatchAction_(action, payload) {
+  var args = Array.isArray(payload && payload.args) ? payload.args : null;
+  var argObj = function () {
+    return (args && args[0] && typeof args[0] === 'object') ? args[0] : (payload || {});
+  };
   switch (action) {
+    case 'ping':
+    case 'mobilePing':
+      return {
+        ok: true,
+        success: true,
+        app: 'Lucifer Omniverse',
+        authenticated: true,
+        timestamp: new Date().toISOString(),
+      };
     case 'bootstrap':
     case 'getData':
-      return handleBootstrap_();
+    case 'getAppBootstrapData':
+      return handleBootstrap_(argObj());
+    case 'getOmniverseWebAppBootstrap':
+      return getOmniverseWebAppBootstrap();
     case 'getStats':
       return handleGetStats_();
     case 'getById':
-      return handleGetById_(payload);
+      return handleGetById_(argObj());
     case 'diagnostics':
       return handleDiagnostics_();
+    case 'runBackendDiagnostics':
+    case 'omniverseDiagnostics':
+      return omniverseDiagnostics();
     case 'searchKitsu':
-      return handleSearchKitsu_(payload);
+    case 'omniverseSearchKitsu':
+      return handleSearchKitsu_(args ? { q: args[0], limit: args[1] } : payload);
     case 'watchSearch':
-      return watchSearchAnime(payload.q || payload.query || '', payload.limit);
+    case 'watchSearchAnime':
+      return watchSearchAnime(
+        args ? args[0] : (payload.q || payload.query || ''),
+        args ? args[1] : payload.limit
+      );
     case 'watchEpisodes':
-      return watchGetEpisodes(payload.slug || '', payload.title || '', {
-        requestedEpisode: payload.requestedEpisode,
-        totalEpisodes: payload.totalEpisodes,
-        sourceUrl: payload.sourceUrl,
-      });
+    case 'watchGetEpisodes':
+      return watchGetEpisodes(
+        args ? args[0] : (payload.slug || ''),
+        args ? args[1] : (payload.title || ''),
+        args && args[2] && typeof args[2] === 'object' ? args[2] : {
+          requestedEpisode: payload.requestedEpisode,
+          totalEpisodes: payload.totalEpisodes,
+          sourceUrl: payload.sourceUrl,
+        }
+      );
     case 'watchResolve':
+    case 'watchResolveEpisode':
       return watchResolveEpisode(
-        payload.slug || '',
-        payload.episode || 1,
-        payload.audio || payload.audio_type || 'sub',
-        payload.title || '',
-        {
+        args ? args[0] : (payload.slug || ''),
+        args ? args[1] : (payload.episode || 1),
+        args ? args[2] : (payload.audio || payload.audio_type || 'sub'),
+        args ? args[3] : (payload.title || ''),
+        args && args[4] && typeof args[4] === 'object' ? args[4] : {
           totalEpisodes: payload.totalEpisodes,
           sourceUrl: payload.sourceUrl,
         }
       );
     case 'add':
+    case 'addAnime':
+    case 'omniverseAddAnime':
       return withScriptLock_(function () {
-        return handleAdd_(payload);
+        return handleAdd_(argObj());
       });
     case 'update':
+    case 'updateAnime':
+    case 'omniverseUpdateAnime':
       return withScriptLock_(function () {
-        return handleUpdate_(payload);
+        return handleUpdate_(argObj());
       });
     case 'delete':
+    case 'deleteAnime':
+    case 'omniverseDeleteAnime':
       return withScriptLock_(function () {
-        return handleDelete_(payload);
+        return handleDelete_(argObj());
       });
     case 'enrich':
+    case 'enrichAnimeMetadata':
+    case 'omniverseEnrichAnime':
       return withScriptLock_(function () {
-        return handleEnrich_(payload);
+        var enrichPayload = args
+          ? (typeof args[0] === 'object' ? args[0] : { rowNumber: args[0], expectedName: args[1] })
+          : (payload || {});
+        return handleEnrich_(enrichPayload);
       });
     case 'getCustomLists':
+    case 'omniverseGetCustomLists':
       return handleGetCustomLists_();
     case 'setCustomTags':
+    case 'omniverseSetCustomTags':
       return withScriptLock_(function () {
-        return handleSetCustomTags_(payload);
+        return handleSetCustomTags_(argObj());
       });
     case 'checkReleases':
-      return handleCheckReleases_(payload && payload.items ? payload.items : payload);
+    case 'omniverseCheckReleases':
+      return handleCheckReleases_(args ? args[0] : (payload && payload.items ? payload.items : payload));
     case 'importLibrary':
+    case 'omniverseImportLibrary':
       return withScriptLock_(function () {
-        return handleImportLibrary_(payload);
+        return handleImportLibrary_(argObj());
       });
     case 'getMetadataIds':
+    case 'omniverseGetMetadataIds':
       return handleGetMetadataIds_();
     case 'syncMetadataIds':
+    case 'omniverseSyncMetadataIds':
       return withScriptLock_(function () {
-        return handleSyncMetadataIds_(payload);
+        return handleSyncMetadataIds_(argObj());
       });
     case 'scanSheetHealth':
+    case 'omniverseScanSheetHealth':
       return handleDiagnostics_();
     case 'fixSafeSheetIssues':
+    case 'omniverseFixSafeSheetIssues':
       return withScriptLock_(function () {
-        return handleFixSafeSheetIssues_(payload);
+        return handleFixSafeSheetIssues_(argObj());
       });
     case 'getDriveBackupStatus':
+    case 'omniverseGetDriveBackupStatus':
       return getDriveBackupStatus_();
     case 'toggleDriveBackup':
-      return toggleDailyDriveBackup_(Boolean(payload && payload.enable));
+    case 'omniverseToggleDailyDriveBackup':
+      return toggleDailyDriveBackup_(Boolean(args ? args[0] : (payload && payload.enable)));
     case 'runDriveBackupNow':
+    case 'omniverseRunDriveBackupNow':
       return withScriptLock_(function () {
         return runDailyDriveBackup();
       });
     case 'getAnimeTrailer':
-      return handleGetAnimeTrailer_(payload && payload.title, payload && payload.malId);
+    case 'omniverseGetAnimeTrailer':
+      return handleGetAnimeTrailer_(
+        args ? args[0] : (payload && payload.title),
+        args ? args[1] : (payload && payload.malId)
+      );
     case 'getUserWatchState':
       return getUserWatchState();
     case 'saveUserWatchState':
-      return saveUserWatchState(payload && payload.state ? payload.state : payload);
+      return saveUserWatchState(args ? args[0] : (payload && payload.state ? payload.state : payload));
+    case 'getWatchProxyConfig':
+      return getWatchProxyConfig();
+    case 'saveWatchProxyConfig':
+      return saveWatchProxyConfig(
+        args ? args[0] : payload.proxyUrl,
+        args ? args[1] : payload.proxyToken
+      );
     case 'moviesBootstrap':
     case 'getMoviesBootstrapData':
-      return getMoviesBootstrapData(payload || {});
+      return getMoviesBootstrapData(argObj());
     case 'addMovie':
       return withScriptLock_(function () {
-        return addMovie_(payload || {});
+        return addMovie_(argObj());
       });
     case 'updateMovie':
       return withScriptLock_(function () {
-        return updateMovie_(payload || {});
+        return updateMovie_(argObj());
       });
     case 'deleteMovie':
       return withScriptLock_(function () {
-        return deleteMovie_(payload || {});
+        return deleteMovie_(argObj());
       });
     case 'getMovieUserWatchState':
       return getMovieUserWatchState();
     case 'saveMovieUserWatchState':
-      return saveMovieUserWatchState(payload && payload.state ? payload.state : payload);
+      return saveMovieUserWatchState(args ? args[0] : (payload && payload.state ? payload.state : payload));
     case 'getMovieProviderConfig':
       return getMovieProviderConfig();
     case 'saveMovieProviderConfig':
-      return saveMovieProviderConfig(payload && payload.tmdbApiKey !== undefined ? payload.tmdbApiKey : payload);
+      return saveMovieProviderConfig(
+        args ? args[0] : (payload && payload.tmdbApiKey !== undefined ? payload.tmdbApiKey : payload)
+      );
     case 'movieSearchCatalog':
-      return movieSearchCatalog(payload.q || payload.query || '', payload.limit);
+      return movieSearchCatalog(
+        args ? args[0] : (payload.q || payload.query || ''),
+        args ? args[1] : payload.limit
+      );
     case 'movieGetDetails':
       return movieGetDetails(
-        payload.tmdbId || payload.tmdb_id,
-        payload.mediaType || payload.media_type,
-        payload.season
+        args ? args[0] : (payload.tmdbId || payload.tmdb_id),
+        args ? args[1] : (payload.mediaType || payload.media_type),
+        args ? args[2] : payload.season
       );
     case 'movieResolveWatch':
       return movieResolveWatch(
-        payload.tmdbId || payload.tmdb_id,
-        payload.mediaType || payload.media_type,
-        payload.season,
-        payload.episode
+        args ? args[0] : (payload.tmdbId || payload.tmdb_id),
+        args ? args[1] : (payload.mediaType || payload.media_type),
+        args ? args[2] : payload.season,
+        args ? args[3] : payload.episode
       );
     default:
       throw makeError_("Unsupported action '" + action + "'.", 'validation_rule_error', 422);
@@ -2903,6 +3082,7 @@ function jsonOutput_(obj) {
 function jsonErrorOutput_(err) {
   return jsonOutput_({
     ok: false,
+    success: false,
     error: err && err.message ? err.message : String(err),
     error_code: (err && err.code) || 'apps_script_error',
     status_code: (err && err.statusCode) || 400,

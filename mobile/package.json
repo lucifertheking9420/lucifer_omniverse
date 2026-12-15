@@ -1,0 +1,23 @@
+{
+  "name": "lucifer-omniverse-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Capacitor Android native shell for Lucifer Omniverse Anime & Movies OTT Tracker",
+  "scripts": {
+    "build:web": "node scripts/sync-web.mjs",
+    "sync": "npm run build:web && npx cap sync android",
+    "cap:sync": "npx cap sync android",
+    "android:build": "cd android && ./gradlew assembleDebug",
+    "test": "node --test ../tests/test_mobile_capacitor.mjs"
+  },
+  "dependencies": {
+    "@capacitor/android": "^7.2.0",
+    "@capacitor/app": "^7.0.1",
+    "@capacitor/core": "^7.2.0",
+    "@capacitor/screen-orientation": "^7.0.1",
+    "@capacitor/status-bar": "^7.0.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^7.2.0"
+  }
+}

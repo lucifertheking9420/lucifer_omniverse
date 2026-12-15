@@ -1,0 +1,18 @@
+{
+  "appId": "com.lucifer.omniverse",
+  "appName": "Lucifer Omniverse",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "plugins": {
+    "CapacitorHttp": {
+      "enabled": false
+    },
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "DARK",
+      "backgroundColor": "#0b0f17"
+    }
+  }
+}

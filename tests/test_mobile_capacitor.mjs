@@ -1,0 +1,566 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+
+const ROOT = path.resolve(import.meta.dirname, '..');
+const CODE_GS_PATH = path.join(ROOT, 'apps_script', 'Code.gs');
+const MOBILE_DIR = path.join(ROOT, 'mobile');
+const MOBILE_HTML_PATH = path.join(MOBILE_DIR, 'www', 'index.html');
+const MOBILE_BRIDGE_PATH = path.join(MOBILE_DIR, 'www', 'mobile-bridge.js');
+
+function createAppsScriptBridgeSandbox({ scriptProps = {}, userProps = {}, sheetRows = null } = {}) {
+  const logs = [];
+  const propsStore = { ...scriptProps };
+  const userPropsStore = { ...userProps };
+  const cacheStore = new Map();
+
+  const grid =
+    sheetRows ||
+    (() => {
+      const rows = Array.from({ length: 78 }, () => Array(16).fill(''));
+      rows[4] = ['1', '0', '', '5', '', '2.0', '', '1', '', '9.0'];
+      rows[7] = [
+        'Name',
+        'Cover',
+        'Status',
+        'Ep Now',
+        'Ep Total',
+        'Progress',
+        'Spark',
+        'Genre',
+        'Platform',
+        'Rating',
+        'Notes',
+        'Franchise',
+        'Poster',
+        'Synopsis',
+        'Year',
+        'Source',
+      ];
+      rows[8] = [
+        'Black Clover',
+        '=MAP(A9:A77)',
+        'Ongoing',
+        '5',
+        '170',
+        '=IFERROR(D9/E9,0)',
+        '=SPARKLINE(D9)',
+        'Action, Fantasy',
+        'Crunchyroll',
+        '8.9',
+        'Elf Arc',
+        'Black Clover',
+        'https://img.test/asta.jpg',
+        'Asta seeks the Wizard King title.',
+        '2017',
+        'https://anikoto.cz/watch/black-clover',
+      ];
+      return rows;
+    })();
+
+  const makeRange = (row, col, numRows = 1, numCols = 1) => {
+    if (typeof row === 'string') {
+      const m = row.match(/^([A-Z]+)(\d+)$/i);
+      if (m) {
+        const c = m[1].toUpperCase().charCodeAt(0) - 64;
+        const r = Number(m[2]);
+        return {
+          getFormula: () => String((grid[r - 1] && grid[r - 1][c - 1]) || ''),
+          getDisplayValue: () => String((grid[r - 1] && grid[r - 1][c - 1]) || ''),
+          getValue: () => (grid[r - 1] && grid[r - 1][c - 1]) ?? '',
+        };
+      }
+      return { getFormula: () => '', getDisplayValue: () => '', getValue: () => '' };
+    }
+    return {
+      getFormula: () => String((grid[row - 1] && grid[row - 1][col - 1]) || ''),
+      getFormulas: () =>
+        Array.from({ length: numRows }, (_, r) =>
+          Array.from({ length: numCols }, (_, c) => String((grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) || ''))
+        ),
+      getValues: () =>
+        Array.from({ length: numRows }, (_, r) =>
+          Array.from({ length: numCols }, (_, c) => (grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) ?? '')
+        ),
+      getDisplayValues: () =>
+        Array.from({ length: numRows }, (_, r) =>
+          Array.from({ length: numCols }, (_, c) => String((grid[row - 1 + r] && grid[row - 1 + r][col - 1 + c]) ?? ''))
+        ),
+      setValue: (v) => {
+        if (grid[row - 1]) grid[row - 1][col - 1] = v;
+      },
+      setFormula: (f) => {
+        if (grid[row - 1]) grid[row - 1][col - 1] = f;
+      },
+      setValues: (vals) => {
+        vals.forEach((rVals, rOff) => {
+          rVals.forEach((v, cOff) => {
+            if (grid[row - 1 + rOff]) grid[row - 1 + rOff][col - 1 + cOff] = v;
+          });
+        });
+      },
+      clearContent: () => {
+        for (let r = 0; r < numRows; r++) {
+          for (let c = 0; c < numCols; c++) {
+            if (grid[row - 1 + r]) grid[row - 1 + r][col - 1 + c] = '';
+          }
+        }
+      },
+    };
+  };
+
+  const sheetMock = {
+    getName: () => 'Anime Watchlist',
+    getLastRow: () => grid.length,
+    getRange: makeRange,
+  };
+
+  const makePropsApi = (store) => ({
+    getProperty: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+    setProperty: (k, v) => {
+      store[k] = String(v);
+    },
+    setProperties: (obj) => {
+      Object.entries(obj).forEach(([k, v]) => {
+        store[k] = String(v);
+      });
+    },
+    deleteProperty: (k) => {
+      delete store[k];
+    },
+  });
+
+  const sandbox = {
+    console,
+    Buffer,
+    TextDecoder,
+    TextEncoder,
+    Logger: { log: (msg) => logs.push(String(msg)) },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'SHA_256' },
+      computeDigest: () => [],
+      base64EncodeWebSafe: (s) => Buffer.from(String(s)).toString('base64url'),
+      base64Decode: (b) => Array.from(Buffer.from(b, 'base64')),
+      newBlob: (bytes) => ({ getDataAsString: () => Buffer.from(bytes).toString('utf8') }),
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (cacheStore.has(k) ? cacheStore.get(k) : null),
+        put: (k, v) => cacheStore.set(k, v),
+        remove: (k) => cacheStore.delete(k),
+      }),
+    },
+    PropertiesService: {
+      getScriptProperties: () => makePropsApi(propsStore),
+      getUserProperties: () => makePropsApi(userPropsStore),
+    },
+    UrlFetchApp: {
+      fetch: () => ({ getResponseCode: () => 404, getContentText: () => '', getHeaders: () => ({}) }),
+      fetchAll: () => [],
+    },
+    HtmlService: {
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+      createHtmlOutputFromFile: (name) => ({
+        _file: name,
+        setTitle() {
+          return this;
+        },
+        setFaviconUrl() {
+          return this;
+        },
+        setXFrameOptionsMode() {
+          return this;
+        },
+        addMetaTag() {
+          return this;
+        },
+      }),
+      createHtmlOutput: (html) => ({
+        _html: html,
+        setTitle() {
+          return this;
+        },
+        setFaviconUrl() {
+          return this;
+        },
+        setXFrameOptionsMode() {
+          return this;
+        },
+      }),
+    },
+    ContentService: {
+      MimeType: { JSON: 'JSON' },
+      createTextOutput: (txt) => ({
+        _txt: txt,
+        _mime: null,
+        setMimeType(m) {
+          this._mime = m;
+          return this;
+        },
+        getMimeType() {
+          return this._mime;
+        },
+        getContent: () => txt,
+      }),
+    },
+    LockService: {
+      getScriptLock: () => ({
+        tryLock: () => true,
+        releaseLock: () => {},
+      }),
+    },
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ({
+        getId: () => 'sheet-mobile-test',
+        getSheetByName: (name) => (name === 'Anime Watchlist' ? sheetMock : null),
+      }),
+      flush: () => {},
+    },
+  };
+
+  vm.runInNewContext(fs.readFileSync(CODE_GS_PATH, 'utf8'), sandbox, { filename: 'apps_script/Code.gs' });
+  return { sandbox, logs, propsStore, userPropsStore, grid };
+}
+
+function loadMobileBridgeContext({ plugins = {}, storage = {}, fetchImpl = null } = {}) {
+  const lsStore = new Map(Object.entries(storage));
+  const win = {
+    URL,
+    localStorage: {
+      getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+      setItem: (k, v) => lsStore.set(k, String(v)),
+      removeItem: (k) => lsStore.delete(k),
+    },
+    fetch: fetchImpl,
+    Capacitor: plugins.Capacitor || null,
+  };
+  win.window = win;
+  win.globalThis = win;
+  vm.runInNewContext(fs.readFileSync(MOBILE_BRIDGE_PATH, 'utf8'), win, {
+    filename: 'mobile/www/mobile-bridge.js',
+  });
+  if (Object.keys(plugins).length) {
+    win.__OmniverseMobileTestHooks.setPluginOverrides(plugins);
+  }
+  return { win, lsStore };
+}
+
+test('Mobile web bundle JS and Code.gs pass syntax checks cleanly', () => {
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  new vm.Script(codeGs, { filename: 'apps_script/Code.gs' });
+
+  const bridgeJs = fs.readFileSync(MOBILE_BRIDGE_PATH, 'utf8');
+  new vm.Script(bridgeJs, { filename: 'mobile/www/mobile-bridge.js' });
+
+  const mobileHtml = fs.readFileSync(MOBILE_HTML_PATH, 'utf8');
+  const scripts = [...mobileHtml.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi)];
+  assert.ok(scripts.length >= 2, 'Expected inline scripts in mobile/www/index.html');
+  scripts.forEach((m, idx) => {
+    new vm.Script(m[1], { filename: `mobile_www_script_${idx + 1}.js` });
+  });
+});
+
+test('Code.gs JSON API bridge enforces MOBILE_API_KEY auth while keeping HTML doGet intact', () => {
+  const { sandbox, logs, propsStore } = createAppsScriptBridgeSandbox();
+  const secret = 'astra-grimoire-5-leaf-999';
+
+  // 1. Set MOBILE_API_KEY without logging or exposing secret
+  const setRes = sandbox.setMobileApiKey(secret);
+  assert.equal(setRes.ok, true);
+  assert.equal(setRes.configured, true);
+  assert.equal(propsStore.MOBILE_API_KEY, secret);
+  assert.equal(JSON.stringify(setRes).includes(secret), false);
+  assert.equal(logs.join('\n').includes(secret), false);
+
+  // 2. HTML doGet() still works normally without API key
+  const htmlOut = sandbox.doGet({});
+  assert.equal(htmlOut._file, 'Index');
+
+  // 3. Missing API key on JSON doGet & doPost -> 401
+  const missingGet = JSON.parse(sandbox.doGet({ parameter: { mode: 'json', action: 'diagnostics' } }).getContent());
+  assert.equal(missingGet.ok, false);
+  assert.equal(missingGet.status_code, 401);
+
+  const missingPost = JSON.parse(
+    sandbox.doPost({ postData: { contents: JSON.stringify({ action: 'bootstrap' }) } }).getContent()
+  );
+  assert.equal(missingPost.ok, false);
+  assert.equal(missingPost.status_code, 401);
+
+  // 4. Invalid API key -> 403
+  const badKeyPost = JSON.parse(
+    sandbox
+      .doPost({
+        headers: { 'X-Api-Key': 'wrong-secret' },
+        postData: { contents: JSON.stringify({ action: 'bootstrap' }) },
+      })
+      .getContent()
+  );
+  assert.equal(badKeyPost.ok, false);
+  assert.equal(badKeyPost.status_code, 403);
+
+  // 5. Valid X-Api-Key header unlocks JSON endpoints and never leaks secret in diagnostics
+  const diagOut = sandbox.doGet({
+    headers: { 'X-Api-Key': secret },
+    parameter: { mode: 'json', action: 'runBackendDiagnostics' },
+  });
+  assert.equal(diagOut.getMimeType(), 'JSON');
+  const diagJson = JSON.parse(diagOut.getContent());
+  assert.equal(diagJson.ok, true);
+  assert.equal(JSON.stringify(diagJson).includes(secret), false);
+
+  // 6. Valid apiKey body param works for bootstrap, proxy config, and userWatchState
+  const bootJson = JSON.parse(
+    sandbox
+      .doPost({
+        postData: { contents: JSON.stringify({ action: 'getAppBootstrapData', apiKey: secret }) },
+      })
+      .getContent()
+  );
+  assert.equal(bootJson.ok, true);
+  assert.equal(bootJson.records[0].name, 'Black Clover');
+
+  const saveProxyJson = JSON.parse(
+    sandbox
+      .doPost({
+        postData: {
+          contents: JSON.stringify({
+            action: 'saveWatchProxyConfig',
+            args: ['https://omniverse-proxy.workers.dev', 'tok-123456'],
+            apiKey: secret,
+          }),
+        },
+      })
+      .getContent()
+  );
+  assert.equal(saveProxyJson.ok, true);
+  assert.equal(saveProxyJson.configured, true);
+
+  const getProxyJson = JSON.parse(
+    sandbox
+      .doPost({
+        headers: { 'x-api-key': secret },
+        postData: { contents: JSON.stringify({ action: 'getWatchProxyConfig' }) },
+      })
+      .getContent()
+  );
+  assert.equal(getProxyJson.proxyUrl, 'https://omniverse-proxy.workers.dev');
+
+  const saveWsJson = JSON.parse(
+    sandbox
+      .doPost({
+        postData: {
+          contents: JSON.stringify({
+            action: 'saveUserWatchState',
+            args: [{ playerPrefs: { audio: 'dub', captionsEnabled: true, playbackSpeed: 1.25 } }],
+            apiKey: secret,
+          }),
+        },
+      })
+      .getContent()
+  );
+  assert.equal(saveWsJson.ok, true);
+
+  const getWsJson = JSON.parse(
+    sandbox.doGet({ parameter: { mode: 'json', action: 'getUserWatchState', apiKey: secret } }).getContent()
+  );
+  assert.equal(getWsJson.playerPrefs.audio, 'dub');
+  assert.equal(getWsJson.playerPrefs.playbackSpeed, 1.25);
+
+  // 7. CRUD add / update / delete via JSON bridge (respects Col B/F/G protection & Row 9-77)
+  const addJson = JSON.parse(
+    sandbox
+      .doPost({
+        headers: { 'X-Api-Key': secret },
+        postData: {
+          contents: JSON.stringify({
+            action: 'addAnime',
+            args: [{ name: 'Frieren', status: 'Completed', episode_watching_now: 28, episodes_in_season: 28 }],
+          }),
+        },
+      })
+      .getContent()
+  );
+  assert.equal(addJson.ok, true);
+  assert.equal(addJson.record.name, 'Frieren');
+
+  // 8. clearMobileApiKey removes protection cleanly
+  const clearRes = sandbox.clearMobileApiKey();
+  assert.equal(clearRes.ok, true);
+  assert.equal(clearRes.configured, false);
+  const openBoot = JSON.parse(
+    sandbox.doPost({ postData: { contents: JSON.stringify({ action: 'bootstrap' }) } }).getContent()
+  );
+  assert.equal(openBoot.ok, true);
+});
+
+test('MobileApiClient routes payloads via CapacitorHttp (with 302 redirect) and fetch fallback', async () => {
+  const capCalls = [];
+  const capHttpMock = {
+    request: async (req) => {
+      capCalls.push(req);
+      if (req.method === 'POST') {
+        return {
+          status: 302,
+          headers: { Location: 'https://script.googleusercontent.com/macros/echo?lib=test' },
+          data: '',
+        };
+      }
+      return {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+        data: { ok: true, status: 'healthy', sheet: { tab_name: 'Anime Watchlist' }, capacity: { used_slots: 12, total_slots: 69 } },
+      };
+    },
+  };
+
+  const { win } = loadMobileBridgeContext({
+    plugins: {
+      Capacitor: { isNativePlatform: () => true, Plugins: { CapacitorHttp: capHttpMock } },
+      CapacitorHttp: capHttpMock,
+    },
+  });
+
+  win.MobileApiClient.saveConfig('https://script.google.com/macros/s/AKfycbTest123/exec', 'mob-secret-1');
+  const diag = await win.MobileApiClient.testConnection();
+  assert.equal(diag.ok, true);
+  assert.equal(diag.sheetName, 'Anime Watchlist');
+  assert.equal(capCalls.length, 2);
+  assert.equal(capCalls[0].method, 'POST');
+  assert.equal(capCalls[0].headers['X-Api-Key'], 'mob-secret-1');
+  assert.equal(capCalls[0].data.action, 'runBackendDiagnostics');
+  assert.equal(capCalls[0].data.apiKey, 'mob-secret-1');
+  assert.equal(capCalls[1].method, 'GET');
+
+  // Desktop/browser fetch fallback
+  const fetchCalls = [];
+  const { win: webWin } = loadMobileBridgeContext({
+    storage: {
+      lucifer_mobile_exec_url: 'https://script.google.com/macros/s/AKfycbTest123/exec',
+      lucifer_mobile_api_key: 'web-secret-2',
+    },
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return {
+        status: 200,
+        url,
+        text: async () => JSON.stringify({ ok: true, servers: [{ server_label: 'HD-1', hls_url: 'https://cdn.test/m.m3u8' }] }),
+      };
+    },
+  });
+
+  const resolved = await webWin.MobileApiClient.invoke('watchResolveEpisode', ['black-clover', 1, 'sub', 'Black Clover', {}]);
+  assert.equal(resolved.ok, true);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].init.headers['X-Api-Key'], 'web-secret-2');
+  const sentBody = JSON.parse(fetchCalls[0].init.body);
+  assert.equal(sentBody.action, 'watchResolveEpisode');
+  assert.deepEqual(sentBody.args, ['black-clover', 1, 'sub', 'Black Clover', {}]);
+  assert.equal(sentBody.apiKey, 'web-secret-2');
+});
+
+test('MobileNativeUX wires ScreenOrientation + StatusBar fullscreen and hardware Back button priority', async () => {
+  const events = [];
+  let registeredBackCb = null;
+
+  const plugins = {
+    ScreenOrientation: {
+      lock: async (opts) => events.push(`orient:lock:${opts.orientation}`),
+      unlock: async () => events.push('orient:unlock'),
+    },
+    StatusBar: {
+      hide: async () => events.push('statusbar:hide'),
+      show: async () => events.push('statusbar:show'),
+    },
+    App: {
+      addListener: async (ev, cb) => {
+        events.push(`app:listen:${ev}`);
+        if (ev === 'backButton') registeredBackCb = cb;
+        return { remove: () => events.push('app:remove') };
+      },
+      exitApp: () => events.push('app:exit'),
+    },
+  };
+
+  const { win } = loadMobileBridgeContext({ plugins });
+
+  const locked = await win.MobileNativeUX.enterLandscapeFullscreen();
+  assert.equal(locked, true);
+  await win.MobileNativeUX.exitLandscapeFullscreen();
+  assert.deepEqual(events, ['orient:lock:landscape', 'statusbar:hide', 'orient:unlock', 'statusbar:show']);
+
+  // Back button priority chain: Fullscreen -> Player -> Detail -> Search -> Sub-view -> Exit
+  const uiState = { fullscreen: true, player: true, detail: true, search: true, subview: true };
+  await win.MobileNativeUX.bindBackButton({
+    isFullscreen: () => uiState.fullscreen,
+    exitFullscreen: () => {
+      uiState.fullscreen = false;
+      events.push('back:exitFullscreen');
+    },
+    isPlayerOpen: () => uiState.player,
+    closePlayer: () => {
+      uiState.player = false;
+      events.push('back:closePlayer');
+    },
+    isDetailOpen: () => uiState.detail,
+    closeDetail: () => {
+      uiState.detail = false;
+      events.push('back:closeDetail');
+    },
+    isSearchOpen: () => uiState.search,
+    closeSearch: () => {
+      uiState.search = false;
+      events.push('back:closeSearch');
+    },
+    canGoBack: () => uiState.subview,
+    applyBack: () => {
+      uiState.subview = false;
+      events.push('back:home');
+    },
+  });
+
+  assert.equal(typeof registeredBackCb, 'function');
+  for (let i = 0; i < 6; i++) registeredBackCb();
+
+  assert.deepEqual(events.slice(4), [
+    'app:listen:backButton',
+    'back:exitFullscreen',
+    'back:closePlayer',
+    'back:closeDetail',
+    'back:closeSearch',
+    'back:home',
+    'app:exit',
+  ]);
+});
+
+test('Capacitor Android project, Manifest, WebChromeClient, Asta icons, and GitHub Actions APK workflow are configured', () => {
+  const capCfg = JSON.parse(fs.readFileSync(path.join(MOBILE_DIR, 'capacitor.config.json'), 'utf8'));
+  assert.equal(capCfg.appId, 'com.lucifer.omniverse');
+  assert.equal(capCfg.appName, 'Lucifer Omniverse');
+
+  const manifest = fs.readFileSync(
+    path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'AndroidManifest.xml'),
+    'utf8'
+  );
+  assert.ok(manifest.includes('android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|uiMode"'));
+  assert.ok(manifest.includes('android:hardwareAccelerated="true"'));
+
+  const mainActivity = fs.readFileSync(
+    path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'lucifer', 'omniverse', 'MainActivity.java'),
+    'utf8'
+  );
+  assert.ok(mainActivity.includes('onShowCustomView'));
+  assert.ok(mainActivity.includes('onHideCustomView'));
+
+  assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'mipmap-xxxhdpi', 'ic_launcher.png')));
+  assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'drawable', 'splash.png')));
+  assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'www', 'assets', 'asta-192.png')));
+
+  const workflow = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'build-android-apk.yml'), 'utf8');
+  assert.ok(workflow.includes('npm ci'));
+  assert.ok(workflow.includes('npx cap sync android'));
+  assert.ok(workflow.includes('./gradlew assembleDebug'));
+  assert.ok(workflow.includes('lucifer-omniverse.apk'));
+});

@@ -39,9 +39,12 @@ yarn-debug.log*
 pnpm-debug.log*
 
 # Mobile / Capacitor / TWA artifacts
-android/
+/android/
 ios/
 .capacitor/
+*.apk
+*.aab
+mobile/android/local.properties
 
 # IDE & OS
 .vscode/

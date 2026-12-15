@@ -1,0 +1,417 @@
+#!/usr/bin/env node
+/**
+ * Builds mobile/www/index.html from apps_script/Index.html with Capacitor native hooks:
+ * - MobileApiClient transport (CapacitorHttp + fetch fallback) instead of google.script.run
+ * - Editable Apps Script /exec URL + MOBILE_API_KEY in ⚙ Settings modal + Settings page
+ * - True YouTube-style Landscape Fullscreen via @capacitor/screen-orientation & @capacitor/status-bar
+ * - Hardware/gesture Back button routing via @capacitor/app
+ * - Local bundled Asta icon assets
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import vm from 'node:vm';
+import { fileURLToPath } from 'node:url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const MOBILE_DIR = path.resolve(__dirname, '..');
+const ROOT_DIR = path.resolve(MOBILE_DIR, '..');
+const SRC_HTML = path.join(ROOT_DIR, 'apps_script', 'Index.html');
+const OUT_HTML = path.join(MOBILE_DIR, 'www', 'index.html');
+const SRC_ICON_192 = path.join(ROOT_DIR, 'pwa', 'icons', 'asta-192.png');
+const SRC_ICON_512 = path.join(ROOT_DIR, 'pwa', 'icons', 'asta-512.png');
+const OUT_ASSETS_DIR = path.join(MOBILE_DIR, 'www', 'assets');
+
+function replaceOnce(src, target, replacement, label) {
+  const idx = src.indexOf(target);
+  if (idx === -1) {
+    throw new Error(`sync-web.mjs: Anchor not found for "${label}"`);
+  }
+  return src.slice(0, idx) + replacement + src.slice(idx + target.length);
+}
+
+export function buildMobileHtml(rawHtml) {
+  let html = rawHtml;
+
+  // 1. Local icon assets + title
+  html = replaceOnce(
+    html,
+    '    <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/lucifertheking9420/lucifer_omniverse/main/pwa/icons/asta-192.png" />\n' +
+      '    <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/lucifertheking9420/lucifer_omniverse/main/pwa/icons/asta-192.png" />\n' +
+      '    <title>Anime Tracker — Lucifer Omniverse</title>',
+    '    <link rel="icon" type="image/png" href="./assets/asta-192.png" />\n' +
+      '    <link rel="apple-touch-icon" href="./assets/asta-192.png" />\n' +
+      '    <title>Lucifer Omniverse</title>',
+    'head icons & title'
+  );
+
+  // 2. Inject mobile-bridge.js before hls.js & core modules
+  html = replaceOnce(
+    html,
+    '    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>',
+    '    <script src="./mobile-bridge.js"></script>\n    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>',
+    'mobile-bridge script tag'
+  );
+
+  // 3. Inject Mobile Apps Script Connection UI inside ⚙ Settings modal (#proxy-modal)
+  html = replaceOnce(
+    html,
+    '          <div class="modal-header">\n' +
+      '            <div>\n' +
+      '              <h2>Ad-Free HLS Proxy Settings</h2>\n' +
+      '              <p>Saved in Apps Script PropertiesService • Enables Mode A (hls.js)</p>\n' +
+      '            </div>\n' +
+      '            <button id="proxy-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>\n' +
+      '          </div>',
+    '          <div class="modal-header">\n' +
+      '            <div>\n' +
+      '              <h2>Settings &amp; Backend Connection</h2>\n' +
+      '              <p>Apps Script JSON Bridge + Cloudflare HLS Proxy</p>\n' +
+      '            </div>\n' +
+      '            <button id="proxy-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>\n' +
+      '          </div>\n' +
+      '          <div id="mobile-connection-box" class="form-stack" style="border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:14px;">\n' +
+      '            <div style="font-size:13px;font-weight:800;color:var(--cyan);">Apps Script Backend (/exec)</div>\n' +
+      '            <p class="muted-note" style="margin:0;">Stored locally on this device • Connects via native CapacitorHttp</p>\n' +
+      '            <div id="mobile-conn-feedback" class="hidden"></div>\n' +
+      '            <label class="field">\n' +
+      '              <span>Apps Script Web App URL (/exec)</span>\n' +
+      '              <input id="mobile-exec-url-input" type="url" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" />\n' +
+      '            </label>\n' +
+      '            <label class="field">\n' +
+      '              <span>Mobile API Key (MOBILE_API_KEY)</span>\n' +
+      '              <input id="mobile-api-key-input" type="password" placeholder="Optional unless MOBILE_API_KEY is set in Script Properties" autocomplete="off" />\n' +
+      '            </label>\n' +
+      '            <div class="modal-footer">\n' +
+      '              <button id="mobile-test-conn-btn" type="button" class="btn-secondary">Test Connection</button>\n' +
+      '              <div class="footer-right">\n' +
+      '                <button id="mobile-clear-conn-btn" type="button" class="btn-ghost">Clear</button>\n' +
+      '                <button id="mobile-save-conn-btn" type="button" class="btn-primary">Save Connection</button>\n' +
+      '              </div>\n' +
+      '            </div>\n' +
+      '          </div>',
+    'proxy modal mobile connection section'
+  );
+
+  // 4. Wire Reliability.invokeGasWithRetry to MobileApiClient when google.script.run is unavailable
+  html = replaceOnce(
+    html,
+    '                var g = (win && win.google) || (typeof google !== "undefined" ? google : null);\n' +
+      '                if (!g || !g.script || !g.script.run) {\n' +
+      '                  reject(new Error("google.script.run is unavailable outside Google Apps Script."));\n' +
+      '                  return;\n' +
+      '                }',
+    '                var g = (win && win.google) || (typeof google !== "undefined" ? google : null);\n' +
+      '                if (!g || !g.script || !g.script.run) {\n' +
+      '                  if (win && win.MobileApiClient && typeof win.MobileApiClient.invoke === "function") {\n' +
+      '                    win.MobileApiClient.invoke(fnName, args).then(resolve, reject);\n' +
+      '                    return;\n' +
+      '                  }\n' +
+      '                  reject(new Error("google.script.run is unavailable outside Google Apps Script."));\n' +
+      '                  return;\n' +
+      '                }',
+    'Reliability MobileApiClient invoke'
+  );
+
+  // 5. Add Backend Connection card in UserSettings page as well
+  html = replaceOnce(
+    html,
+    "              '<div class=\"panel-card\"><h3>Cache &amp; Proxy</h3>' +",
+    "              '<div class=\"panel-card\"><h3>Mobile Backend &amp; Proxy</h3>' +\n" +
+      "              '<div class=\"settings-row\" style=\"margin-bottom:10px;\">' +\n" +
+      "              '<div><div style=\"font-size:13px;font-weight:700;\">Apps Script /exec Connection</div><div class=\"hero-sub\">' +\n" +
+      "              (win && win.MobileApiClient && win.MobileApiClient.isConfigured() ? 'Connected /exec URL configured' : 'Not configured — tap to enter /exec URL &amp; MOBILE_API_KEY') +\n" +
+      "              '</div></div>' +\n" +
+      "              '<button id=\"settings-open-mobile-conn-btn\" type=\"button\" class=\"btn-chip btn-chip-cyan\">Backend ⚙</button>' +\n" +
+      "              '</div>' +",
+    'UserSettings mobile connection row'
+  );
+  html = replaceOnce(
+    html,
+    '            var proxyBtn = doc.getElementById("settings-open-proxy-btn");\n' +
+      '            if (proxyBtn && typeof deps.openProxyModal === "function") {\n' +
+      '              proxyBtn.onclick = function () { void deps.openProxyModal(); };\n' +
+      '            }',
+    '            var proxyBtn = doc.getElementById("settings-open-proxy-btn");\n' +
+      '            if (proxyBtn && typeof deps.openProxyModal === "function") {\n' +
+      '              proxyBtn.onclick = function () { void deps.openProxyModal(); };\n' +
+      '            }\n' +
+      '            var mobileConnBtn = doc.getElementById("settings-open-mobile-conn-btn");\n' +
+      '            if (mobileConnBtn && typeof deps.openProxyModal === "function") {\n' +
+      '              mobileConnBtn.onclick = function () { void deps.openProxyModal(); };\n' +
+      '            }',
+    'UserSettings bindPage mobile conn button'
+  );
+
+  // 6. Wire Capacitor ScreenOrientation + StatusBar inside PlayerFullscreen & PlayerHelpers
+  html = replaceOnce(
+    html,
+    '          async _lockLandscape() {\n' +
+      '            try {\n' +
+      '              const orientation = window.screen?.orientation;\n' +
+      '              const lockFn = orientation?.lock;\n' +
+      '              if (typeof lockFn === "function") {\n' +
+      '                try {\n' +
+      '                  await lockFn.call(orientation, "landscape");\n' +
+      '                  return true;\n' +
+      '                } catch {\n' +
+      '                  try {\n' +
+      '                    await lockFn.call(orientation, "landscape-primary");\n' +
+      '                    return true;\n' +
+      '                  } catch {}\n' +
+      '                }\n' +
+      '              }\n' +
+      '            } catch {}\n' +
+      '            return false;\n' +
+      '          },\n' +
+      '          _unlockOrientation() {\n' +
+      '            try {\n' +
+      '              window.screen?.orientation?.unlock?.();\n' +
+      '            } catch {}\n' +
+      '          },',
+    '          async _lockLandscape() {\n' +
+      '            try {\n' +
+      '              if (window.MobileNativeUX && typeof window.MobileNativeUX.enterLandscapeFullscreen === "function") {\n' +
+      '                const nativeLocked = await window.MobileNativeUX.enterLandscapeFullscreen();\n' +
+      '                if (nativeLocked) return true;\n' +
+      '              }\n' +
+      '            } catch {}\n' +
+      '            try {\n' +
+      '              const orientation = window.screen?.orientation;\n' +
+      '              const lockFn = orientation?.lock;\n' +
+      '              if (typeof lockFn === "function") {\n' +
+      '                try {\n' +
+      '                  await lockFn.call(orientation, "landscape");\n' +
+      '                  return true;\n' +
+      '                } catch {\n' +
+      '                  try {\n' +
+      '                    await lockFn.call(orientation, "landscape-primary");\n' +
+      '                    return true;\n' +
+      '                  } catch {}\n' +
+      '                }\n' +
+      '              }\n' +
+      '            } catch {}\n' +
+      '            return false;\n' +
+      '          },\n' +
+      '          _unlockOrientation() {\n' +
+      '            try {\n' +
+      '              if (window.MobileNativeUX && typeof window.MobileNativeUX.exitLandscapeFullscreen === "function") {\n' +
+      '                void window.MobileNativeUX.exitLandscapeFullscreen();\n' +
+      '              }\n' +
+      '            } catch {}\n' +
+      '            try {\n' +
+      '              window.screen?.orientation?.unlock?.();\n' +
+      '            } catch {}\n' +
+      '          },',
+    'PlayerFullscreen Capacitor orientation & status bar'
+  );
+
+  // Ensure enterStageFullscreenWithLock triggers Capacitor ScreenOrientation + StatusBar immediately
+  // and expands edge-to-edge without portrait-box clipping when system rotates to landscape
+  html = replaceOnce(
+    html,
+    '              var lockPromise = (nativeOk || hasNativeEl) && fsCtrl._wantsLandscape\n' +
+      '                ? fsCtrl._lockLandscape()\n' +
+      '                : Promise.resolve(false);\n' +
+      '              return lockPromise.then(function (locked) {\n' +
+      '                if (!stateObj.player.open || !fsCtrl._pendingFsEnter) return;\n' +
+      '                if (fsCtrl.getNativeElement()) fsCtrl._hadNativeFs = true;\n' +
+      '                if (!fsCtrl.isPortraitViewport()) {\n' +
+      '                  fsCtrl._pendingFsEnter = false;\n' +
+      '                  stateObj.player.cssLandscape = false;\n' +
+      '                  stateObj.player.cssFullscreen = !(nativeOk && fsCtrl.getNativeElement());\n' +
+      '                  fsCtrl.syncUi();\n' +
+      '                  return;\n' +
+      '                }\n' +
+      '                if (!fsCtrl._wantsLandscape) {\n' +
+      '                  fsCtrl._pendingFsEnter = false;\n' +
+      '                  if (!nativeOk && !fsCtrl.getNativeElement()) fsCtrl.enterCssFallback(false);\n' +
+      '                  else fsCtrl.syncUi();\n' +
+      '                  return;\n' +
+      '                }\n' +
+      '                if (nativeOk && locked) {\n' +
+      '                  fsCtrl._pendingFsEnter = false;\n' +
+      '                  stateObj.player.cssLandscape = false;\n' +
+      '                  stateObj.player.cssFullscreen = false;\n' +
+      '                  fsCtrl.syncUi();\n' +
+      '                  return;\n' +
+      '                }\n' +
+      '                fsCtrl._schedulePortraitLandscapeFallback(250);\n' +
+      '              });',
+    '              var lockPromise = fsCtrl._wantsLandscape\n' +
+      '                ? fsCtrl._lockLandscape()\n' +
+      '                : Promise.resolve(false);\n' +
+      '              return lockPromise.then(function (locked) {\n' +
+      '                if (!stateObj.player.open || !fsCtrl._pendingFsEnter) return;\n' +
+      '                if (fsCtrl.getNativeElement()) fsCtrl._hadNativeFs = true;\n' +
+      '                if (!fsCtrl.isPortraitViewport() || locked) {\n' +
+      '                  fsCtrl._pendingFsEnter = false;\n' +
+      '                  stateObj.player.cssLandscape = false;\n' +
+      '                  stateObj.player.cssFullscreen = !(nativeOk && fsCtrl.getNativeElement());\n' +
+      '                  fsCtrl.syncUi();\n' +
+      '                  return;\n' +
+      '                }\n' +
+      '                if (!fsCtrl._wantsLandscape) {\n' +
+      '                  fsCtrl._pendingFsEnter = false;\n' +
+      '                  if (!nativeOk && !fsCtrl.getNativeElement()) fsCtrl.enterCssFallback(false);\n' +
+      '                  else fsCtrl.syncUi();\n' +
+      '                  return;\n' +
+      '                }\n' +
+      '                fsCtrl._schedulePortraitLandscapeFallback(250);\n' +
+      '              });',
+    'PlayerHelpers native landscape fullscreen lock'
+  );
+
+  // 7. Bind Mobile connection controls inside openProxyModal()
+  html = replaceOnce(
+    html,
+    '          const proxyModal = document.getElementById("proxy-modal");\n' +
+      '          if (proxyModal) proxyModal.classList.remove("hidden");\n' +
+      '          updateHeaderAndNavChrome();\n' +
+      '          MoviesModule.bindProxyModalTmdb(document, { state, gasCall, pushToast });\n' +
+      '          if (!state.proxyConfigLoaded) {',
+    '          const proxyModal = document.getElementById("proxy-modal");\n' +
+      '          if (proxyModal) proxyModal.classList.remove("hidden");\n' +
+      '          updateHeaderAndNavChrome();\n' +
+      '          try {\n' +
+      '            window.MobileNativeUX?.bindMobileConnectionModal(document, {\n' +
+      '              pushToast,\n' +
+      '              onConnected: () => {\n' +
+      '                closeProxyModal();\n' +
+      '                void loadBootstrap(true, state.domain);\n' +
+      '              },\n' +
+      '            });\n' +
+      '          } catch {}\n' +
+      '          MoviesModule.bindProxyModalTmdb(document, { state, gasCall, pushToast });\n' +
+      '          if (!state.proxyConfigLoaded && (!window.MobileApiClient || window.MobileApiClient.isConfigured())) {',
+    'openProxyModal bind mobile connection'
+  );
+
+  // 8. Add Connection Settings button to initial loadError card
+  html = replaceOnce(
+    html,
+    '                  <div class="btn-group" style="justify-content:center;">\n' +
+      '                    <button id="retry-boot-btn" type="button" class="btn-primary">Retry</button>\n' +
+      '                    <button id="open-diag-btn" type="button" class="btn-ghost">Open Diagnostics</button>\n' +
+      '                  </div>',
+    '                  <div class="btn-group" style="justify-content:center;">\n' +
+      '                    <button id="open-mobile-settings-btn" type="button" class="btn-primary">⚙ Connection Settings</button>\n' +
+      '                    <button id="retry-boot-btn" type="button" class="btn-secondary">Retry</button>\n' +
+      '                    <button id="open-diag-btn" type="button" class="btn-ghost">Open Diagnostics</button>\n' +
+      '                  </div>',
+    'loadError connection settings button'
+  );
+  html = replaceOnce(
+    html,
+    '          document.getElementById("retry-boot-btn")?.addEventListener("click", () => void loadBootstrap(true));',
+    '          document.getElementById("open-mobile-settings-btn")?.addEventListener("click", () => void openProxyModal());\n' +
+      '          document.getElementById("retry-boot-btn")?.addEventListener("click", () => void loadBootstrap(true));',
+    'bind open-mobile-settings-btn'
+  );
+
+  // 9. Hook Capacitor hardware/gesture Back button & skip initial network bootstrap if URL not set yet
+  html = replaceOnce(
+    html,
+    '          try {\n' +
+      '            setupWatchKeyboardShortcuts();\n' +
+      '          } catch (err) {\n' +
+      '            console.error("Keyboard init error:", err);\n' +
+      '          }',
+    '          try {\n' +
+      '            setupWatchKeyboardShortcuts();\n' +
+      '          } catch (err) {\n' +
+      '            console.error("Keyboard init error:", err);\n' +
+      '          }\n' +
+      '          try {\n' +
+      '            window.MobileNativeUX?.bindBackButton({\n' +
+      '              isFullscreen: () => state.player.open && PlayerFullscreen.isActive(),\n' +
+      '              exitFullscreen: () => PlayerFullscreen.exit(),\n' +
+      '              isPlayerOpen: () => state.player.open,\n' +
+      '              closePlayer: () => closeWatchPlayer(false),\n' +
+      '              isProxyModalOpen: () => state.proxyModalOpen,\n' +
+      '              closeProxyModal: () => closeProxyModal(),\n' +
+      '              isFormOpen: () => state.formOpen,\n' +
+      '              closeForm: () => closeAnimeModal(),\n' +
+      '              isDetailOpen: () => state.detail.open,\n' +
+      '              closeDetail: () => DetailModal.close(false),\n' +
+      '              isSearchOpen: () => state.search.open,\n' +
+      '              closeSearch: () => SearchOverlay.close(false),\n' +
+      '              canGoBack: () => canGoBack(),\n' +
+      '              applyBack: () => applyBack(false),\n' +
+      '              goHome: () => goHome(),\n' +
+      '            });\n' +
+      '          } catch (err) {\n' +
+      '            console.error("Mobile back button bind error:", err);\n' +
+      '          }',
+    'init bindBackButton'
+  );
+
+  html = replaceOnce(
+    html,
+    '          if (cachedBoot) {\n' +
+      '            state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });\n' +
+      '            if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;\n' +
+      '            state.loading = false;\n' +
+      '            render();\n' +
+      '            if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
+      '            void loadBootstrap(true, state.domain);\n' +
+      '          } else {\n' +
+      '            if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
+      '            void loadBootstrap(false, state.domain);\n' +
+      '          }',
+    '          if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !cachedBoot) {\n' +
+      '            state.loading = false;\n' +
+      '            state.loadError = "Connect your Google Apps Script /exec URL and optional MOBILE_API_KEY in ⚙ Settings to load your watchlist.";\n' +
+      '            render();\n' +
+      '            void openProxyModal();\n' +
+      '          } else if (cachedBoot) {\n' +
+      '            state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });\n' +
+      '            if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;\n' +
+      '            state.loading = false;\n' +
+      '            render();\n' +
+      '            if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
+      '            void loadBootstrap(true, state.domain);\n' +
+      '          } else {\n' +
+      '            if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
+      '            void loadBootstrap(false, state.domain);\n' +
+      '          }',
+    'init first-launch mobile setup prompt'
+  );
+
+  return html;
+}
+
+export function extractScriptsSyntaxCheck(html) {
+  const scriptRe = /<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script>/gi;
+  let match;
+  let count = 0;
+  while ((match = scriptRe.exec(html)) !== null) {
+    count += 1;
+    const body = match[1];
+    new vm.Script(body, { filename: `mobile_www_inline_${count}.js` });
+  }
+  return count;
+}
+
+function main() {
+  const rawHtml = fs.readFileSync(SRC_HTML, 'utf8');
+  const mobileHtml = buildMobileHtml(rawHtml);
+  const inlineScriptCount = extractScriptsSyntaxCheck(mobileHtml);
+
+  fs.mkdirSync(path.dirname(OUT_HTML), { recursive: true });
+  fs.writeFileSync(OUT_HTML, mobileHtml, 'utf8');
+
+  fs.mkdirSync(OUT_ASSETS_DIR, { recursive: true });
+  if (fs.existsSync(SRC_ICON_192)) {
+    fs.copyFileSync(SRC_ICON_192, path.join(OUT_ASSETS_DIR, 'asta-192.png'));
+  }
+  if (fs.existsSync(SRC_ICON_512)) {
+    fs.copyFileSync(SRC_ICON_512, path.join(OUT_ASSETS_DIR, 'asta-512.png'));
+  }
+
+  console.log(`Synced mobile/www/index.html (${inlineScriptCount} inline scripts syntax-checked)`);
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
+  main();
+}
