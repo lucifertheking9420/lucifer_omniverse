@@ -8,6 +8,7 @@
     "sync": "npm run build:web && npx cap sync android",
     "cap:sync": "npx cap sync android",
     "android:build": "cd android && ./gradlew assembleDebug",
+    "phone:push": "bash scripts/push-and-sync-phone.sh",
     "test": "node --test ../tests/test_mobile_capacitor.mjs"
   },
   "dependencies": {

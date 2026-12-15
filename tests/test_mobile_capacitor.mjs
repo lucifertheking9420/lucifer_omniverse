@@ -898,4 +898,16 @@ test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, b
   ].forEach((token) => {
     assert.ok(mobileHtml.includes(token), `Expected safe-top CSS token in mobile/www/index.html: ${token}`);
   });
+
+  // Verify consistent debug keystore step in APK workflow & direct-to-phone script
+  const apkWf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'build-android-apk.yml'), 'utf8');
+  assert.ok(apkWf.includes('ANDROID_DEBUG_KEYSTORE_BASE64'));
+  assert.ok(apkWf.includes('debug.keystore'));
+
+  const phoneScript = fs.readFileSync(path.join(MOBILE_DIR, 'scripts', 'push-and-sync-phone.sh'), 'utf8');
+  assert.ok(phoneScript.includes('install -r'));
+  assert.ok(phoneScript.includes('INSTALL_FAILED_UPDATE_INCOMPATIBLE'));
+  assert.ok(phoneScript.includes('am force-stop'));
+  assert.ok(phoneScript.includes('clasp'));
+  assert.ok(phoneScript.includes('Deploy Live Web UI (GitHub Pages)'));
 });
