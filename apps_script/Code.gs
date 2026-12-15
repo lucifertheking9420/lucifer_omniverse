@@ -2172,9 +2172,10 @@ function handleBootstrap_(options) {
   if (!bypassCache) {
     var cachedBoot = SheetCacheService.getBootstrap();
     if (cachedBoot && Array.isArray(cachedBoot.records)) {
+      var cachedUws = reconcileUserWatchStateWithRecords_(getUserWatchState(), cachedBoot.records, USER_WATCH_STATE_KEY);
       return Object.assign({}, cachedBoot, {
         cached: true,
-        userWatchState: getUserWatchState(),
+        userWatchState: cachedUws,
       });
     }
   }
@@ -2221,6 +2222,7 @@ function handleBootstrap_(options) {
     metadataIdsByKey = {};
   }
 
+  var reconciledUws = reconcileUserWatchStateWithRecords_(getUserWatchState(), records, USER_WATCH_STATE_KEY);
   var result = {
     ok: true,
     domain: 'anime',
@@ -2229,7 +2231,7 @@ function handleBootstrap_(options) {
     capacity: computeCapacity_(populatedRows),
     custom_lists: customListsByKey,
     metadata_ids: metadataIdsByKey,
-    userWatchState: getUserWatchState(),
+    userWatchState: reconciledUws,
     row_warnings: skippedBadRows,
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),
@@ -3377,6 +3379,103 @@ function writeUserWatchState_(propKey, state, options) {
       error: 'Failed to save user watch state: ' + (err && err.message ? err.message : String(err)),
     };
   }
+}
+
+function extractSlugForWatchState_(rawUrlOrSlug) {
+  var s = String(rawUrlOrSlug || '').trim();
+  if (!s) return '';
+  var m = s.match(/\/watch\/([^/?#]+)/i);
+  return (m ? m[1] : s).toLowerCase();
+}
+
+/**
+ * Reconciles userWatchState.lastWatched against authoritative Sheet records (Col D)
+ * so stale/regressed lastWatched episodes (e.g. Ep 37 when Col D is 89) never mask
+ * higher progress on Ongoing/active rows, and persists the healed state.
+ */
+function reconcileUserWatchStateWithRecords_(uws, records, propKey) {
+  if (!uws || !uws.lastWatched || !Array.isArray(records) || !records.length) {
+    return uws;
+  }
+  var lw = uws.lastWatched;
+  var lwName = String(lw.name || '').trim().toLowerCase();
+  var lwSlug = extractSlugForWatchState_(lw.slug || lw.sourceUrl);
+  var matched = null;
+
+  if (lw.rowNumber) {
+    for (var i = 0; i < records.length; i++) {
+      var r = records[i];
+      if (Number(r.row_number) === Number(lw.rowNumber)) {
+        var rName = String(r.name || '').trim().toLowerCase();
+        var rSlug = extractSlugForWatchState_(r.catalogue_source_url);
+        if ((lwName && rName === lwName) || (lwSlug && rSlug && rSlug === lwSlug)) {
+          matched = r;
+          break;
+        }
+      }
+    }
+  }
+  if (!matched && lwName) {
+    for (var j = 0; j < records.length; j++) {
+      if (String(records[j].name || '').trim().toLowerCase() === lwName) {
+        matched = records[j];
+        break;
+      }
+    }
+  }
+  if (!matched && lwSlug) {
+    // Prefer non-Completed (e.g. Ongoing) rows when multiple rows share a series slug
+    for (var k = 0; k < records.length; k++) {
+      if (records[k].status !== 'Completed' && extractSlugForWatchState_(records[k].catalogue_source_url) === lwSlug) {
+        matched = records[k];
+        break;
+      }
+    }
+    if (!matched) {
+      for (var m = 0; m < records.length; m++) {
+        if (extractSlugForWatchState_(records[m].catalogue_source_url) === lwSlug) {
+          matched = records[m];
+          break;
+        }
+      }
+    }
+  }
+
+  if (!matched) return uws;
+
+  var sheetEp = Math.floor(Number(matched.episode_watching_now) || 0);
+  var sheetTotal = Math.floor(Number(matched.episodes_in_season) || 0);
+  var lwEp = Math.floor(Number(lw.episode) || 1);
+  var changed = false;
+
+  if (matched.status !== 'Completed' && sheetEp > 0 && lwEp < sheetEp) {
+    lw.episode = sheetEp;
+    changed = true;
+  }
+  if (Number(lw.rowNumber) !== Number(matched.row_number)) {
+    lw.rowNumber = matched.row_number;
+    changed = true;
+  }
+  if (matched.name && lw.name !== matched.name) {
+    lw.name = matched.name;
+    changed = true;
+  }
+  if (sheetTotal > 0 && Number(lw.totalEpisodes) !== sheetTotal) {
+    lw.totalEpisodes = sheetTotal;
+    changed = true;
+  }
+
+  if (changed) {
+    uws.updatedAt = Date.now();
+    lw.updatedAt = uws.updatedAt;
+    if (propKey && typeof PropertiesService !== 'undefined' && typeof PropertiesService.getUserProperties === 'function') {
+      try {
+        var toStore = normalizeUserWatchState_(uws, { isMovie: propKey === MOVIE_WATCH_STATE_KEY });
+        PropertiesService.getUserProperties().setProperty(propKey, JSON.stringify(toStore));
+      } catch (_err) {}
+    }
+  }
+  return uws;
 }
 
 /**

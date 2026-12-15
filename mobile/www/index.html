@@ -4911,8 +4911,13 @@
               if (ls && typeof ls.removeItem === "function") ls.removeItem(AppConfig.CACHE.DEBUG_LOG_KEY);
             } catch (_err) {}
           },
+          _syncError: null,
+          setSyncError: function (msg, doc, winObj) {
+            this._syncError = msg ? String(msg).trim().slice(0, 220) : null;
+            this.updateOfflineBanner(doc, winObj);
+          },
           isTransientGasError: function (msg) {
-            return /quota|rate limit|service invoked too many times|exceeded maximum execution|timed out|timeout|network|unavailable|try again|429|503|504|script error|optimistic_lock_conflict|sheet is busy/i.test(
+            return /quota|rate limit|service invoked too many times|exceeded maximum execution|timed out|timeout|network|failed to fetch|load failed|socket|connect|unable to resolve|unknownhost|econn|err_connection|http 5\d\d|502|empty or invalid response|unavailable|try again|429|503|504|script error|optimistic_lock_conflict|sheet is busy/i.test(
               String(msg || "")
             );
           },
@@ -4938,6 +4943,11 @@
             var delays = (AppConfig.RELIABILITY && AppConfig.RELIABILITY.RETRY_DELAYS_MS) || [900, 2200];
             var readOnlyFns = (AppConfig.RELIABILITY && AppConfig.RELIABILITY.READ_ONLY_FNS) || [];
             var isReadOnly = readOnlyFns.indexOf(fnName) !== -1;
+            var isIdempotentWrite =
+              fnName === "saveUserWatchState" ||
+              fnName === "saveMovieUserWatchState" ||
+              ((fnName === "omniverseUpdateAnime" || fnName === "updateAnime" || fnName === "movieUpdateRecord") &&
+                !(Array.isArray(args) && args[0] && args[0].episode_delta));
 
             var attemptOnce = function () {
               return new Promise(function (resolve, reject) {
@@ -4978,11 +4988,18 @@
             };
 
             var runAttempt = function (attemptIdx) {
-              return attemptOnce().catch(function (err) {
+              return attemptOnce().then(function (res) {
+                if (isReadOnly || fnName.indexOf("Update") !== -1 || fnName.indexOf("Add") !== -1 || fnName.indexOf("save") === 0) {
+                  self.setSyncError(null);
+                }
+                return res;
+              }).catch(function (err) {
                 var msg = err && err.message ? err.message : String(err || "");
                 var canRetry =
                   attemptIdx < delays.length &&
-                  (isReadOnly ? self.isTransientGasError(msg) : /sheet is busy|optimistic_lock_conflict|service invoked too many times|rate limit|429/i.test(msg));
+                  (isReadOnly || isIdempotentWrite
+                    ? self.isTransientGasError(msg)
+                    : /sheet is busy|optimistic_lock_conflict|service invoked too many times|rate limit|429/i.test(msg));
                 if (canRetry) {
                   var waitMs = delays[attemptIdx];
                   self.logEvent("warn", "gasCall:" + fnName, "Transient error, retrying (" + (attemptIdx + 1) + "/" + delays.length + "): " + msg);
@@ -5044,8 +5061,24 @@
             var w = winObj || win;
             var nav = w && w.navigator ? w.navigator : typeof navigator !== "undefined" ? navigator : null;
             var isOffline = Boolean(AppConfig.FEATURES.OFFLINE_BANNER && nav && nav.onLine === false);
-            el.classList.toggle("hidden", !isOffline);
-            return isOffline;
+            var hasSyncErr = Boolean(!isOffline && this._syncError);
+            el.classList.toggle("hidden", !isOffline && !hasSyncErr);
+            if (hasSyncErr) {
+              el.innerHTML =
+                '<span>⚠ Sync failed (showing cached data): ' +
+                esc(this._syncError) +
+                '</span> <button id="sync-banner-retry-btn" type="button" class="btn-chip btn-chip-cyan" style="margin-left:8px;">↻ Retry Sync</button>';
+              var retryBtn = d.getElementById("sync-banner-retry-btn");
+              if (retryBtn) {
+                retryBtn.onclick = function () {
+                  var refBtn = d.getElementById("refresh-btn");
+                  if (refBtn && typeof refBtn.click === "function") refBtn.click();
+                };
+              }
+            } else if (isOffline) {
+              el.innerHTML = "<span>📡 You're offline — showing cached library. Live streaming &amp; Sheet edits require internet.</span>";
+            }
+            return isOffline || hasSyncErr;
           },
           bindOfflineListener: function (doc, winObj) {
             var self = this;
@@ -5500,6 +5533,67 @@
               },
               updatedAt: Math.max(localAt, remoteAt) || null,
             }, storageKey);
+          },
+          reconcileUserWatchStateWithRecords: function (records, userWatchState, storageKey) {
+            var uws = userWatchState ? this._normalizeUserWatchState(userWatchState) : this.readUserWatchState(storageKey);
+            if (!uws || !uws.lastWatched || !Array.isArray(records) || !records.length) return uws;
+            var lw = uws.lastWatched;
+            var matched = this.findMatchingRecordForLastWatched(records, lw);
+            if (!matched) return uws;
+            var sheetEp = Math.floor(Number(matched.episode_watching_now) || 0);
+            var sheetTotal = Math.floor(Number(matched.episodes_in_season) || 0);
+            var lwEp = Math.floor(Number(lw.episode) || 1);
+            var changed = false;
+            if (matched.status !== "Completed" && sheetEp > 0 && lwEp < sheetEp) {
+              lw.episode = sheetEp;
+              changed = true;
+            }
+            if (Number(lw.rowNumber) !== Number(matched.row_number)) {
+              lw.rowNumber = matched.row_number;
+              changed = true;
+            }
+            if (matched.name && lw.name !== matched.name) {
+              lw.name = matched.name;
+              changed = true;
+            }
+            if (sheetTotal > 0 && Number(lw.totalEpisodes) !== sheetTotal) {
+              lw.totalEpisodes = sheetTotal;
+              changed = true;
+            }
+            if (changed) {
+              lw.updatedAt = Date.now();
+              return this.writeUserWatchState(Object.assign({}, uws, { lastWatched: lw, updatedAt: lw.updatedAt }), storageKey);
+            }
+            return uws;
+          },
+          findMatchingRecordForLastWatched: function (records, lastWatched) {
+            var recs = Array.isArray(records) ? records : [];
+            if (!recs.length || !lastWatched) return null;
+            var lwSlug = extractAnikotoSlugFromUrl(lastWatched.slug || lastWatched.sourceUrl).toLowerCase();
+            var lwKey = normalizeTitle(lastWatched.name).replace(/[^a-z0-9]+/g, " ").trim();
+            if (lastWatched.rowNumber) {
+              for (var i = 0; i < recs.length; i++) {
+                var r = recs[i];
+                if (Number(r.row_number) === Number(lastWatched.rowNumber)) {
+                  var rSlug = extractAnikotoSlugFromUrl(r.catalogue_source_url).toLowerCase();
+                  var rKey = normalizeTitle(r.name).replace(/[^a-z0-9]+/g, " ").trim();
+                  if ((lwKey && rKey === lwKey) || (lwSlug && rSlug && rSlug === lwSlug)) {
+                    return r;
+                  }
+                }
+              }
+            }
+            for (var j = 0; j < recs.length; j++) {
+              if (this.isRecordLastWatched(recs[j], lastWatched) && recs[j].status !== "Completed") {
+                return recs[j];
+              }
+            }
+            for (var k = 0; k < recs.length; k++) {
+              if (this.isRecordLastWatched(recs[k], lastWatched)) {
+                return recs[k];
+              }
+            }
+            return null;
           },
           getEffectivePlayerPrefs: function (opts, overrideState) {
             var st = overrideState ? this._normalizeUserWatchState(overrideState) : this.readUserWatchState();
@@ -8092,24 +8186,22 @@
               out.push(r);
             };
             if (lw) {
-              var matched = null;
-              for (var i = 0; i < recs.length; i++) {
-                if (ClientCache.isRecordLastWatched(recs[i], lw)) {
-                  matched = recs[i];
-                  break;
-                }
-              }
+              var matched = ClientCache.findMatchingRecordForLastWatched(recs, lw);
               var lwSlug = extractAnikotoSlugFromUrl(lw.slug || lw.sourceUrl || (matched && matched.catalogue_source_url));
               var lwPrefs = ClientCache.getEffectivePlayerPrefs(
                 {
-                  title: lw.name || (matched && matched.name),
+                  title: (matched && matched.name) || lw.name,
                   slug: lwSlug,
                   sourceUrl: lw.sourceUrl || (matched && matched.catalogue_source_url),
                 },
                 uws
               );
-              var lwEp = Math.max(1, Number(lw.episode) || Number(matched && matched.episode_watching_now) || 1);
-              var lwTotal = Math.max(0, Number(lw.totalEpisodes) || Number(matched && matched.episodes_in_season) || 0);
+              var sheetEp = matched ? Number(matched.episode_watching_now || 0) : 0;
+              var rawLwEp = Number(lw.episode || 0);
+              var lwEp = matched && matched.status !== "Completed" && sheetEp > 0
+                ? Math.max(1, sheetEp, rawLwEp)
+                : Math.max(1, rawLwEp || sheetEp || 1);
+              var lwTotal = Math.max(0, Number(matched && matched.episodes_in_season) || Number(lw.totalEpisodes) || 0);
               var lwPoster = (matched && (matched.resolved_poster_url || matched.catalogue_poster_url)) || lw.posterUrl || "";
               var lwSourceUrl = (matched && matched.catalogue_source_url) || lw.sourceUrl || (lw.tmdbId ? "https://netmirror.live/watch-tmdb/" + lw.tmdbId + "?type=" + (lw.mediaType === "tv" ? "tv" : "movie") : buildAnikotoWatchUrl(lwSlug)) || "";
               var lwPct = lwTotal > 0 ? Math.min(100, Math.max(0, (lwEp / lwTotal) * 100)) : (matched ? matched.progress_percent : 0);
@@ -9268,7 +9360,9 @@
               playerPrefs: stateObj.userWatchState.playerPrefs,
             };
             var sendNow = function () {
-              Reliability.invokeGasWithRetry(rpcName, [payload], "", {}).catch(function () {});
+              Reliability.invokeGasWithRetry(rpcName, [payload], "", {}).catch(function (err) {
+                Reliability.logEvent("warn", "watchState:" + rpcName, err && err.message ? err.message : String(err || "Watch state sync failed."));
+              });
             };
             if (this._watchStateSyncTimer !== null) {
               clearTimeout(this._watchStateSyncTimer);
@@ -9342,12 +9436,14 @@
               },
             };
             if (includeLastWatched && (animeOpts.title || animeOpts.slug || pTmdbId)) {
+              var pEp = Math.max(1, Number(p.episode) || 1);
+              var sheetEpNow = rec && rec.status !== "Completed" ? Math.max(0, Number(rec.episode_watching_now) || 0) : 0;
               patch.lastWatched = {
-                name: animeOpts.title || animeOpts.slug || ("TMDB #" + pTmdbId),
+                name: (rec && rec.name) || animeOpts.title || animeOpts.slug || ("TMDB #" + pTmdbId),
                 rowNumber: (rec && rec.row_number) || null,
                 slug: animeOpts.slug || "",
                 sourceUrl: sourceUrl,
-                episode: Math.max(1, Number(p.episode) || 1),
+                episode: sheetEpNow > 0 ? Math.max(pEp, sheetEpNow) : pEp,
                 totalEpisodes: totalEp,
                 posterUrl: posterUrl,
                 updatedAt: Date.now(),
@@ -10723,9 +10819,10 @@
             }
             const normalized = normalizeBootstrapPayload({ ...boot, domain: dom });
             const wsKey = MoviesModule.getWatchStateKey(dom);
-            const mergedWs = boot.userWatchState
+            const rawWs = boot.userWatchState
               ? ClientCache.mergeRemoteUserWatchState(boot.userWatchState, wsKey)
               : ClientCache.readUserWatchState(wsKey);
+            const mergedWs = ClientCache.reconcileUserWatchStateWithRecords(normalized.records, rawWs, wsKey);
             if (bucket) {
               bucket.bootstrap = normalized;
               bucket.userWatchState = mergedWs;
@@ -10752,6 +10849,7 @@
             if (dom === state.domain) {
               state.bootstrap = normalized;
               state.userWatchState = mergedWs;
+              Reliability.setSyncError(null);
               state.lastSyncAt = SheetHealthScanner.recordLastSync(boot.fetched_at || new Date().toISOString());
               if (dom === "anime") {
                 void ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast, renderDetail: () => DetailModal.render() }, false);
@@ -10760,8 +10858,13 @@
           } catch (err) {
             const msg = err instanceof Error ? err.message : "Failed to load watchlist.";
             if (dom === state.domain) {
-              if (hadBootstrap) pushToast("error", `Sync refresh failed (showing cached data): ${msg}`);
-              else { state.loadError = msg; pushToast("error", msg); }
+              if (hadBootstrap) {
+                Reliability.setSyncError(msg);
+                pushToast("error", `Sync refresh failed (showing cached data): ${msg}`);
+              } else {
+                state.loadError = msg;
+                pushToast("error", msg);
+              }
             }
           } finally {
             if (dom === state.domain) {
@@ -12619,7 +12722,10 @@
               if (!rec) return;
               const isLwBtn = btn.getAttribute("data-watch-last-watched") === "1";
               const lw = state.userWatchState?.lastWatched;
-              const resumeEp = isLwBtn && lw && Number(lw.episode) >= 1 ? Math.max(1, Number(lw.episode)) : resolveResumeEpisode(rec);
+              const sheetEp = resolveResumeEpisode(rec);
+              const resumeEp = isLwBtn && lw && Number(lw.episode) >= 1
+                ? (rec && rec.status !== "Completed" ? Math.max(sheetEp, Number(lw.episode)) : Math.max(1, Number(lw.episode)))
+                : sheetEp;
               const savedSlug = (isLwBtn && lw?.slug) || extractAnikotoSlugFromUrl(rec.catalogue_source_url);
               const isMovBtn = Boolean(rec.tmdb_id || rec.media_type === "movie" || rec.media_type === "tv" || state.domain === "movies");
               void openWatchPlayer({
@@ -13144,7 +13250,17 @@
               void openProxyModal();
             } else if (cachedBoot) {
               state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });
-              if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;
+              if (typeof ClientCache.reconcileUserWatchStateWithRecords === "function") {
+                state.userWatchState = ClientCache.reconcileUserWatchStateWithRecords(
+                  state.bootstrap.records,
+                  state.userWatchState,
+                  MoviesModule.getWatchStateKey(state.domain)
+                );
+              }
+              if (state.domainData?.[state.domain]) {
+                state.domainData[state.domain].bootstrap = state.bootstrap;
+                state.domainData[state.domain].userWatchState = state.userWatchState;
+              }
               state.loading = false;
               render();
               if (state.tab === "health" && state.domain === "anime") void loadHealth();

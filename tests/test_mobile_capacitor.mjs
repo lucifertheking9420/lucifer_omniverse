@@ -754,3 +754,71 @@ test('MobileApiClient HLS loader & fetch bypass prevent localhost URL rewrites a
   assert.ok(loaderCalls[0].url.startsWith('https://lucifer-hls-proxy.lucifertheking9420.workers.dev/'));
   assert.ok(capturedRespUrl.startsWith('https://lucifer-hls-proxy.lucifertheking9420.workers.dev/'));
 });
+
+test('MobileApiClient handles multi-hop 302 redirects, falls back to fetch on CapacitorHttp transport errors, and preserves credentials on failure', async () => {
+  const prefStore = new Map();
+  const prefsMock = {
+    get: async ({ key }) => ({ value: prefStore.has(key) ? prefStore.get(key) : null }),
+    set: async ({ key, value }) => { prefStore.set(key, String(value)); },
+    remove: async ({ key }) => { prefStore.delete(key); },
+  };
+  let capShouldFailTransport = false;
+  const capCalls = [];
+  const capHttpMock = {
+    request: async (req) => {
+      capCalls.push(req);
+      if (capShouldFailTransport) {
+        throw new Error('java.net.SocketTimeoutException: timeout');
+      }
+      if (req.method === 'POST') {
+        assert.equal(req.disableRedirects, true);
+        return { status: 302, headers: { Location: '/macros/echo?step=1' }, data: '' };
+      }
+      if (req.url.includes('step=1')) {
+        return { status: 302, headers: { Location: 'https://script.googleusercontent.com/macros/echo?final=1' }, data: '' };
+      }
+      return { status: 200, headers: { 'content-type': 'application/json' }, data: { ok: true, records: [{ name: 'Naruto' }] } };
+    },
+  };
+
+  let fetchCalls = 0;
+  let fetchShouldFail = false;
+  const { win, lsStore } = loadMobileBridgeContext({
+    plugins: {
+      Capacitor: { isNativePlatform: () => true, Plugins: { CapacitorHttp: capHttpMock, Preferences: prefsMock } },
+      CapacitorHttp: capHttpMock,
+      Preferences: prefsMock,
+    },
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      if (fetchShouldFail) {
+        return { status: 401, url: 'https://script.google.com/exec', text: async () => JSON.stringify({ ok: false, status_code: 401, error: 'bad key' }) };
+      }
+      return { status: 200, url: 'https://script.googleusercontent.com/echo', text: async () => JSON.stringify({ ok: true, fallback: true }) };
+    },
+  });
+
+  win.MobileApiClient.saveConfig('https://script.google.com/macros/s/AKfycbTest123/exec', 'keep-me-key');
+  win.MobileApiClient.saveProxyConfig('https://lucifer-hls-proxy.lucifertheking9420.workers.dev', 'keep-proxy-tok');
+
+  // 1. Multi-hop 302 chain resolves cleanly
+  const res1 = await win.MobileApiClient.invoke('bootstrap', []);
+  assert.equal(res1.ok, true);
+  assert.equal(capCalls.length, 3);
+  assert.equal(capCalls[2].url, 'https://script.googleusercontent.com/macros/echo?final=1');
+
+  // 2. CapacitorHttp SocketTimeoutException falls back to fetch
+  capShouldFailTransport = true;
+  const res2 = await win.MobileApiClient.invoke('bootstrap', []);
+  assert.equal(res2.ok, true);
+  assert.equal(res2.fallback, true);
+  assert.equal(fetchCalls, 1);
+
+  // 3. Even if both fail (e.g. 401), stored credentials are NEVER wiped
+  fetchShouldFail = true;
+  await assert.rejects(() => win.MobileApiClient.invoke('bootstrap', []), /Auth failed \(401\)/);
+  assert.equal(win.MobileApiClient.getConfig().execUrl, 'https://script.google.com/macros/s/AKfycbTest123/exec');
+  assert.equal(win.MobileApiClient.getConfig().apiKey, 'keep-me-key');
+  assert.equal(win.MobileApiClient.getProxyConfig().proxyToken, 'keep-proxy-tok');
+  assert.equal(lsStore.get('lucifer_mobile_exec_url'), 'https://script.google.com/macros/s/AKfycbTest123/exec');
+});

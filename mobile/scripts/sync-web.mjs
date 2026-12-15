@@ -541,7 +541,17 @@ export function buildMobileHtml(rawHtml) {
       '              void openProxyModal();\n' +
       '            } else if (cachedBoot) {\n' +
       '              state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });\n' +
-      '              if (state.domainData?.[state.domain]) state.domainData[state.domain].bootstrap = state.bootstrap;\n' +
+      '              if (typeof ClientCache.reconcileUserWatchStateWithRecords === "function") {\n' +
+      '                state.userWatchState = ClientCache.reconcileUserWatchStateWithRecords(\n' +
+      '                  state.bootstrap.records,\n' +
+      '                  state.userWatchState,\n' +
+      '                  MoviesModule.getWatchStateKey(state.domain)\n' +
+      '                );\n' +
+      '              }\n' +
+      '              if (state.domainData?.[state.domain]) {\n' +
+      '                state.domainData[state.domain].bootstrap = state.bootstrap;\n' +
+      '                state.domainData[state.domain].userWatchState = state.userWatchState;\n' +
+      '              }\n' +
       '              state.loading = false;\n' +
       '              render();\n' +
       '              if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +

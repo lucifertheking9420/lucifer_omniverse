@@ -363,28 +363,42 @@
   }
 
   function requestViaCapacitorHttp(httpPlugin, url, headers, bodyObj, timeoutMs) {
+    function followRedirect(res, currentUrl, hop) {
+      var status = Number(res && res.status ? res.status : 0);
+      var loc = getHeaderCaseInsensitive(res && res.headers, 'location');
+      if (status >= 300 && status < 400 && loc && hop < 5) {
+        var nextUrl = loc;
+        try {
+          nextUrl = new URL(loc, currentUrl).toString();
+        } catch (_e) {}
+        return httpPlugin
+          .request({
+            url: nextUrl,
+            method: 'GET',
+            headers: { Accept: 'application/json' },
+            disableRedirects: true,
+            connectTimeout: timeoutMs,
+            readTimeout: timeoutMs,
+          })
+          .then(function (nextRes) {
+            return followRedirect(nextRes, nextUrl, hop + 1);
+          });
+      }
+      return res;
+    }
+
     return httpPlugin
       .request({
         url: url,
         method: 'POST',
         headers: headers,
         data: bodyObj,
+        disableRedirects: true,
         connectTimeout: timeoutMs,
         readTimeout: timeoutMs,
       })
       .then(function (res) {
-        var status = Number(res && res.status ? res.status : 0);
-        var loc = getHeaderCaseInsensitive(res && res.headers, 'location');
-        if (status >= 300 && status < 400 && loc) {
-          return httpPlugin.request({
-            url: loc,
-            method: 'GET',
-            headers: { Accept: 'application/json' },
-            connectTimeout: timeoutMs,
-            readTimeout: timeoutMs,
-          });
-        }
-        return res;
+        return followRedirect(res, url, 0);
       });
   }
 
@@ -731,19 +745,47 @@
         headers['X-Api-Key'] = apiKey;
       }
 
-      if (useNativeHttp) {
-        return requestViaCapacitorHttp(httpPlugin, execUrl, headers, bodyObj, timeoutMs).then(function (res) {
+      var fetchFn = getUnpatchedFetch(o.fetchFn);
+      var runFetchFallback = function () {
+        if (!fetchFn) {
+          return Promise.reject(new Error('No HTTP client (CapacitorHttp or fetch) available.'));
+        }
+        var fetchHeaders = {
+          Accept: 'application/json',
+          'Content-Type': 'text/plain;charset=utf-8',
+        };
+        if (apiKey) {
+          fetchHeaders['X-Api-Key'] = apiKey;
+        }
+        return requestViaFetch(fetchFn, execUrl, fetchHeaders, bodyObj).then(function (res) {
           return parseResponseData(res.data, res.status, res.url || execUrl, execUrl);
         });
+      };
+
+      if (useNativeHttp) {
+        return requestViaCapacitorHttp(httpPlugin, execUrl, headers, bodyObj, timeoutMs)
+          .then(function (res) {
+            return parseResponseData(res.data, res.status, res.url || execUrl, execUrl);
+          })
+          .catch(function (nativeErr) {
+            var msg =
+              nativeErr instanceof Error
+                ? nativeErr.message
+                : String((nativeErr && (nativeErr.message || nativeErr.errorMessage)) || nativeErr || 'Native HTTP request failed.');
+            var isAuthOrAppErr = /^Auth failed \((401|403)\)|Apps Script returned a Google Sign-In page/i.test(msg);
+            var isTransportOrRedirectErr =
+              !isAuthOrAppErr &&
+              /timeout|timed out|socket|connect|unable to resolve|unknownhost|ssl|econn|network|empty or invalid response|apps script http 405|apps script http 5\d\d|invalid json|returned html/i.test(
+                msg
+              );
+            if (isTransportOrRedirectErr && fetchFn) {
+              return runFetchFallback();
+            }
+            throw nativeErr instanceof Error ? nativeErr : new Error(msg);
+          });
       }
 
-      var fetchFn = getUnpatchedFetch(o.fetchFn);
-      if (!fetchFn) {
-        return Promise.reject(new Error('No HTTP client (CapacitorHttp or fetch) available.'));
-      }
-      return requestViaFetch(fetchFn, execUrl, headers, bodyObj).then(function (res) {
-        return parseResponseData(res.data, res.status, res.url || execUrl, execUrl);
-      });
+      return runFetchFallback();
     },
     testConnection: function (execUrlOverride, apiKeyOverride, opts) {
       var cfg = getConfig();

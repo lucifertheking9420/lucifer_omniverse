@@ -6709,6 +6709,152 @@ test('MOVIES PLAYBACK & RANKING: featurette ranking, VidRift direct HLS + multi-
   assert.equal(postedToGas[postedToGas.length - 1].msg.type, 'OMNIVERSE_TOP_PLAYER_CLOSED');
 });
 
+test('NARUTO EPISODE RECONCILIATION & SYNC RESILIENCE: Col D overrides stale lastWatched.episode and sync errors surface clearly', async () => {
+  // 1. Code.gs: Row 54 (Ongoing Ep 89) vs Row 60 (Completed Ep 500) sharing slug with stale lastWatched Ep 37
+  const userProps = new Map();
+  userProps.set('OMNIVERSE_USER_WATCH_STATE_V1', JSON.stringify({
+    lastWatched: {
+      name: 'Naruto: Shippuden',
+      rowNumber: 54,
+      slug: 'naruto-shippuden-c8gov',
+      sourceUrl: 'https://anikoto.cz/watch/naruto-shippuden-c8gov',
+      episode: 37,
+      totalEpisodes: 500,
+      updatedAt: 1700000000000,
+    },
+    playerPrefs: { audio: 'dub', captionsEnabled: false, captionLang: 'English', playbackSpeed: 1, perAnime: {} },
+    updatedAt: 1700000000000,
+  }));
+
+  const gridRows = Array.from({ length: 78 }, () => Array(16).fill(''));
+  gridRows[4] = ['2', '1', '', '589', '', '235.6', '', '1', '', '9.0'];
+  gridRows[7] = ['Name', 'Cover', 'Status', 'Ep Now', 'Ep Total', 'Progress', 'Spark', 'Genre', 'Platform', 'Rating', 'Notes', 'Franchise', 'Poster', 'Synopsis', 'Year', 'Source'];
+  gridRows[53] = ['Naruto Shippuden Season 2 (Long-Awaited Reunion)', '', 'Ongoing', '89', '500', '17.8%', '', 'Action', 'Anikoto', '9.0', '', 'Naruto', 'https://img.test/n2.jpg', '', '2007', 'https://anikoto.cz/watch/naruto-shippuden-c8gov'];
+  gridRows[59] = ['Naruto: Shippuden', '', 'Completed', '500', '500', '100%', '', 'Action', 'Anikoto', '9.0', '', 'Naruto', 'https://img.test/n.jpg', '', '2007', 'https://anikoto.cz/watch/naruto-shippuden-c8gov'];
+
+  const gsSandbox = {
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ({
+        getSheetByName: (name) => (name === 'Anime Watchlist' ? {
+          getName: () => 'Anime Watchlist',
+          getRange: (row, col, numRows = 1, numCols = 1) => {
+            if (typeof row === 'string') {
+              const m = row.match(/^([A-Z]+)(\d+)$/i);
+              const c = m[1].toUpperCase().charCodeAt(0) - 64;
+              const r = Number(m[2]);
+              return { getFormula: () => '', getDisplayValue: () => String(gridRows[r - 1]?.[c - 1] ?? '') };
+            }
+            return {
+              getDisplayValues: () => Array.from({ length: numRows }, (_, r) => Array.from({ length: numCols }, (_, c) => String(gridRows[row - 1 + r]?.[col - 1 + c] ?? ''))),
+            };
+          },
+        } : null),
+      }),
+    },
+    PropertiesService: {
+      getUserProperties: () => ({
+        getProperty: (k) => (userProps.has(k) ? userProps.get(k) : null),
+        setProperty: (k, v) => userProps.set(k, String(v)),
+      }),
+      getScriptProperties: () => ({ getProperty: () => null }),
+    },
+    CacheService: { getScriptCache: () => ({ get: () => null, put: () => {}, remove: () => {} }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    Logger: { log: () => {} },
+    console, JSON, Math, Date, Object, Array, String, Number, Boolean,
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8'), gsSandbox, { filename: 'Code.gs' });
+
+  const boot = gsSandbox.handleBootstrap_();
+  assert.equal(boot.ok, true);
+  assert.equal(boot.userWatchState.lastWatched.rowNumber, 54);
+  assert.equal(boot.userWatchState.lastWatched.name, 'Naruto Shippuden Season 2 (Long-Awaited Reunion)');
+  assert.equal(boot.userWatchState.lastWatched.episode, 89);
+
+  // Persisted PropertiesService state is also healed from 37 -> 89
+  const healed = gsSandbox.getUserWatchState();
+  assert.equal(healed.lastWatched.episode, 89);
+
+  // 2. Frontend: Spotlight + ClientCache reconciliation never show 37 over Col D = 89, and Reliability retries mobile errors + updates offline banner
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  const coreMatch = html.match(/<script id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(coreMatch);
+  const bannerClasses = new Set(['offline-banner', 'hidden']);
+  const bannerEl = {
+    id: 'offline-status-banner',
+    innerHTML: '',
+    classList: {
+      toggle: (c, f) => { if (f) bannerClasses.add(c); else bannerClasses.delete(c); },
+      contains: (c) => bannerClasses.has(c),
+    },
+  };
+  const docMock = { getElementById: (id) => (id === 'offline-status-banner' ? bannerEl : null) };
+  const ls = new Map();
+  let attemptCount = 0;
+  const winMock = {
+    navigator: { onLine: true },
+    localStorage: {
+      getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+      setItem: (k, v) => ls.set(k, String(v)),
+      removeItem: (k) => ls.delete(k),
+    },
+    google: {
+      script: {
+        run: {
+          withSuccessHandler(ok) { return { ...this, _ok: ok }; },
+          withFailureHandler(fail) { return { ...this, _fail: fail }; },
+          saveUserWatchState() {
+            attemptCount += 1;
+            if (attemptCount === 1) this._fail({ message: 'Failed to fetch' });
+            else this._ok({ ok: true });
+          },
+        },
+      },
+    },
+  };
+  const sandbox = {
+    window: winMock,
+    document: docMock,
+    navigator: winMock.navigator,
+    console, setTimeout, clearTimeout, Date, Math, JSON, Object, Array, String, Number, Boolean, Promise, RegExp, URL,
+  };
+  winMock.window = winMock;
+  vm.runInNewContext(coreMatch[1], sandbox);
+  const { ClientCache, HomeFeedCore, Reliability, Config } = winMock.OmniverseModules;
+  Config.RELIABILITY.RETRY_DELAYS_MS = [5];
+  assert.equal(Reliability.isTransientGasError('Failed to fetch'), true);
+  assert.equal(Reliability.isTransientGasError('SocketTimeoutException'), true);
+
+  // Stale local userWatchState at Ep 37 reconciles up to Ep 89 on Row 54
+  const staleUws = {
+    lastWatched: { name: 'Naruto: Shippuden', rowNumber: 54, slug: 'naruto-shippuden-c8gov', episode: 37, totalEpisodes: 500, updatedAt: Date.now() },
+    playerPrefs: { audio: 'dub', captionsEnabled: false, captionLang: 'English', playbackSpeed: 1, perAnime: {} },
+  };
+  const recs = [
+    { row_number: 54, name: 'Naruto Shippuden Season 2 (Long-Awaited Reunion)', status: 'Ongoing', episode_watching_now: 89, episodes_in_season: 500, progress_percent: 17.8, catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-c8gov' },
+    { row_number: 60, name: 'Naruto: Shippuden', status: 'Completed', episode_watching_now: 500, episodes_in_season: 500, progress_percent: 100, catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-c8gov' },
+  ];
+  const reconciled = ClientCache.reconcileUserWatchStateWithRecords(recs, staleUws);
+  assert.equal(reconciled.lastWatched.episode, 89);
+  assert.equal(reconciled.lastWatched.rowNumber, 54);
+
+  const spotlight = HomeFeedCore.pickSpotlightCandidates(recs, 1, staleUws);
+  assert.equal(spotlight[0].row_number, 54);
+  assert.equal(spotlight[0].episode_watching_now, 89);
+
+  // Idempotent saveUserWatchState retries on transient 'Failed to fetch' and succeeds
+  const res = await Reliability.invokeGasWithRetry('saveUserWatchState', [{}], '', {});
+  assert.equal(res.ok, true);
+  assert.equal(attemptCount, 2);
+
+  // Sync error shows visible retry banner even while navigator.onLine is true, then clears on setSyncError(null)
+  Reliability.setSyncError('Apps Script HTTP 502', docMock, winMock);
+  assert.equal(bannerClasses.has('hidden'), false);
+  assert.ok(bannerEl.innerHTML.includes('sync-banner-retry-btn'));
+  Reliability.setSyncError(null, docMock, winMock);
+  assert.equal(bannerClasses.has('hidden'), true);
+});
+
 
 
 
