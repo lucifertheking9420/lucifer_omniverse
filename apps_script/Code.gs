@@ -2074,6 +2074,12 @@ function dispatchAction_(action, payload) {
       return withScriptLock_(function () {
         return runDailyDriveBackup();
       });
+    case 'consolidateSeries':
+    case 'consolidateMultiSeasonSeries':
+    case 'omniverseConsolidateMultiSeasonSeries':
+      return withScriptLock_(function () {
+        return handleConsolidateMultiSeason_(argObj());
+      });
     case 'getAnimeTrailer':
     case 'omniverseGetAnimeTrailer':
       return handleGetAnimeTrailer_(
@@ -2269,7 +2275,7 @@ function handleAdd_(payload) {
   var ctx = getAnimeSheet_();
   var sheet = ctx.sheet;
 
-  var name = String(payload.name || '').trim();
+  var name = SeriesConsolidator_.normalizeNewSeriesName(String(payload.name || '').trim());
   if (!name) {
     throw makeError_('Anime name cannot be blank.', 'validation_rule_error', 422);
   }
@@ -2291,6 +2297,7 @@ function handleAdd_(payload) {
   var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
   var colAVals = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 1).getDisplayValues();
   var normalizedNew = name.toLowerCase();
+  var canonicalNew = SeriesConsolidator_.resolveCanonicalMeta(name, payload.catalogue_source_url || '');
   var emptyReserved = null;
   var emptyPrimary = null;
 
@@ -2298,12 +2305,18 @@ function handleAdd_(payload) {
     var rowNum = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
     var existingName = String(colAVals[i][0] || '').trim();
     if (existingName) {
-      if (existingName.toLowerCase() === normalizedNew) {
+      var existingCanonical = SeriesConsolidator_.resolveCanonicalMeta(existingName, '');
+      var isSameUnifiedSeries =
+        existingName.toLowerCase() === normalizedNew ||
+        (canonicalNew.canonicalKey &&
+          existingCanonical.canonicalKey === canonicalNew.canonicalKey &&
+          SeriesConsolidator_.shouldPreventDuplicateSeasonAdd(String(payload.name || ''), existingName));
+      if (isSameUnifiedSeries) {
         throw makeError_(
-          "Anime '" + name + "' already exists at row " + rowNum + '.',
+          "Anime '" + existingName + "' already exists at row " + rowNum + '.',
           'duplicate_entry',
           409,
-          { existing_row: rowNum }
+          { existing_row: rowNum, existing_name: existingName }
         );
       }
     } else if (rowNum >= OMNIVERSE_CONFIG.RESERVED_START_ROW && emptyReserved === null) {
@@ -4613,6 +4626,608 @@ function omniverseRunDriveBackupNow() {
 }
 
 /* ============================================================================
+ * MULTI-SEASON SERIES CONSOLIDATION (ANIKOTO UNIFIED SERIES + SAFE BACKUP)
+ * ============================================================================ */
+
+var SeriesConsolidator_ = {
+  CURATED_SERIES: [
+    {
+      pattern: /^naruto[\s:]*shippuden\b/i,
+      canonicalTitle: 'Naruto Shippuden',
+      canonicalKey: 'naruto shippuden',
+      franchise: 'Naruto',
+      knownTotalFloor: 500,
+    },
+    {
+      pattern: /^naruto(?:\s*(?:seasons?|s\d+|\(\d{4}\)))?\b(?!.*shippuden)/i,
+      exactCheck: function (low) {
+        return low === 'naruto' || /^naruto\s+(?:seasons?\s*\d|s\d|\(\d{4})/i.test(low);
+      },
+      canonicalTitle: 'Naruto',
+      canonicalKey: 'naruto',
+      franchise: 'Naruto',
+      knownTotalFloor: 220,
+    },
+    {
+      pattern: /^dr\.?\s*stone\b/i,
+      canonicalTitle: 'Dr. Stone',
+      canonicalKey: 'dr stone',
+      franchise: 'Dr. Stone',
+    },
+    {
+      pattern: /^(?:my hero academia|boku no hero academia)\b/i,
+      canonicalTitle: 'My Hero Academia',
+      canonicalKey: 'my hero academia',
+      franchise: 'My Hero Academia',
+    },
+    {
+      pattern: /^bleach\b/i,
+      excludePattern: /\b(?:movie|memories in the rain|fade to black|hell verse|diamonddust|sealed sword|karaburi)\b/i,
+      canonicalTitle: 'Bleach',
+      canonicalKey: 'bleach',
+      franchise: 'Bleach',
+      knownTotalFloor: 366,
+    },
+    {
+      pattern: /^one piece\b/i,
+      excludePattern: /\b(?:movie|film|stampede|strong world)\b/i,
+      canonicalTitle: 'One Piece',
+      canonicalKey: 'one piece',
+      franchise: 'One Piece',
+    },
+    {
+      pattern: /^(?:demon slayer|kimetsu no yaiba)\b/i,
+      excludePattern: /\b(?:movie|hinokami|kimetsu gakuen)\b/i,
+      canonicalTitle: 'Demon Slayer',
+      canonicalKey: 'demon slayer',
+      franchise: 'Demon Slayer',
+    },
+    {
+      pattern: /^jujutsu kaisen\b/i,
+      excludePattern: /\b(?:movie|0)\b/i,
+      canonicalTitle: 'Jujutsu Kaisen',
+      canonicalKey: 'jujutsu kaisen',
+      franchise: 'Jujutsu Kaisen',
+    },
+    {
+      pattern: /^(?:attack on titan|shingeki no kyojin)\b/i,
+      excludePattern: /\b(?:junior high|movie|10-pun)\b/i,
+      canonicalTitle: 'Attack on Titan',
+      canonicalKey: 'attack on titan',
+      franchise: 'Attack on Titan',
+    },
+    {
+      pattern: /^code geass\b/i,
+      excludePattern: /\b(?:akito|recap|movie)\b/i,
+      canonicalTitle: 'Code Geass',
+      canonicalKey: 'code geass',
+      franchise: 'Code Geass',
+    },
+    {
+      pattern: /^(?:mobile suit\s+)?gundam[:\s]+(?:the\s+)?witch from mercury\b/i,
+      canonicalTitle: 'Gundam: Witch from Mercury',
+      canonicalKey: 'gundam witch from mercury',
+      franchise: 'Gundam: Witch from Mercury',
+    },
+    {
+      pattern: /^avatar(?:\s+book\b|\s*:\s*the last airbender)/i,
+      canonicalTitle: 'Avatar: The Last Airbender',
+      canonicalKey: 'avatar the last airbender',
+      franchise: 'Avatar',
+    },
+    {
+      pattern: /^hunter\s*[x×]\s*hunter\b/i,
+      canonicalTitle: 'Hunter x Hunter',
+      canonicalKey: 'hunter x hunter',
+      franchise: 'Hunter x Hunter',
+      knownTotalFloor: 148,
+    },
+    {
+      pattern: /^black clover\b/i,
+      excludePattern: /\b(?:movie|sword of the wizard king)\b/i,
+      canonicalTitle: 'Black Clover',
+      canonicalKey: 'black clover',
+      franchise: 'Black Clover',
+      knownTotalFloor: 170,
+    },
+  ],
+
+  normalizeKey: function (raw) {
+    return String(raw || '')
+      .toLowerCase()
+      .replace(/[’']/g, '')
+      .replace(/[–—]/g, '-')
+      .replace(/×/g, 'x')
+      .replace(/[^a-z0-9]+/g, ' ')
+      .trim();
+  },
+
+  extractSeasonOrder: function (name) {
+    var s = String(name || '');
+    var bookMatch = s.match(/\b(?:book|season|seasons|s|part|cour)\s*(\d+)/i);
+    if (bookMatch) return parseInt(bookMatch[1], 10) || 1;
+    var ordMatch = s.match(/\b(\d+)(?:st|nd|rd|th)\s+season\b/i);
+    if (ordMatch) return parseInt(ordMatch[1], 10) || 1;
+    if (/\bfinal\s+season\b/i.test(s)) return 90;
+    if (/\bspecial\b/i.test(s)) return 3;
+    var romanMatch = s.match(/\s+(II|III|IV|V|VI)$/i);
+    if (romanMatch) {
+      var map = { II: 2, III: 3, IV: 4, V: 5, VI: 6 };
+      return map[romanMatch[1].toUpperCase()] || 2;
+    }
+    return 1;
+  },
+
+  stripSeasonSuffix: function (rawTitle) {
+    var s = String(rawTitle || '').replace(/\s+/g, ' ').trim();
+    if (!s) return { clean: '', stripped: false };
+    // Never strip "(Movie)" or "(Film)" titles into TV series accidentally
+    if (/\((?:movie|film)\)\s*$/i.test(s)) {
+      return { clean: s, stripped: false };
+    }
+    var prev = s;
+    for (var pass = 0; pass < 3; pass++) {
+      var next = s
+        .replace(/\s*\((?:season\s*\d+[^)]*|\d{4}\s+series|tv\s+series)\)\s*$/i, '')
+        .replace(/\s*(?:[:\-–—]\s*)?(?:the\s+final\s+season|final\s+season)(?:\s+parts?\s*\d+[^()]*)?(?:\s*\([^)]*\))?\s*$/i, '')
+        .replace(/\s*(?:[:\-–—]\s*)?(?:seasons?\s*\d+(?:\s*[-–—&,]\s*\d+)*|s\d+|part\s*\d+|cour\s*\d+|\d+(?:st|nd|rd|th)\s+season)(?:\s*\([^)]*\))?\s*$/i, '')
+        .replace(/\s+(?:tv\s+series|book\s+\d+(?::.*)?)\s*$/i, '')
+        .replace(/\s+(?:II|III|IV|V|VI)\s*$/i, '')
+        .replace(/[:\-–—]+\s*$/, '')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!next || next === s || next.length < 3) break;
+      s = next;
+    }
+    return { clean: s, stripped: s.toLowerCase() !== prev.toLowerCase() };
+  },
+
+  resolveCanonicalMeta: function (name, sourceUrl) {
+    var cleanName = String(name || '').replace(/\s+/g, ' ').trim();
+    var low = cleanName.toLowerCase();
+    for (var i = 0; i < this.CURATED_SERIES.length; i++) {
+      var rule = this.CURATED_SERIES[i];
+      if (rule.excludePattern && rule.excludePattern.test(cleanName)) continue;
+      var matched = rule.exactCheck ? rule.exactCheck(low) : rule.pattern.test(cleanName);
+      if (matched) {
+        return {
+          canonicalTitle: rule.canonicalTitle,
+          canonicalKey: rule.canonicalKey,
+          franchise: rule.franchise,
+          knownTotalFloor: rule.knownTotalFloor || 0,
+          hasSeasonTag: cleanName.toLowerCase() !== rule.canonicalTitle.toLowerCase(),
+          seasonOrder: this.extractSeasonOrder(cleanName),
+        };
+      }
+    }
+    var strippedInfo = this.stripSeasonSuffix(cleanName);
+    var cTitle = strippedInfo.clean || cleanName;
+    return {
+      canonicalTitle: cTitle,
+      canonicalKey: this.normalizeKey(cTitle),
+      franchise: '',
+      knownTotalFloor: 0,
+      hasSeasonTag: strippedInfo.stripped,
+      seasonOrder: this.extractSeasonOrder(cleanName),
+    };
+  },
+
+  normalizeNewSeriesName: function (rawName) {
+    var clean = String(rawName || '').replace(/\s+/g, ' ').trim();
+    if (!clean) return '';
+    // Keep explicit non-S1 sequel names (e.g. "Dandadan Season 2") when adding standalone; strip "Season 1", "TV Series", "(2011 Series)"
+    var simplified = clean
+      .replace(/\s*\((?:2011\s+series|tv\s+series)\)\s*$/i, '')
+      .replace(/\s+(?:season\s*1|s1|part\s*1|1st\s+season|tv\s+series)(?:\s*\([^)]*\))?\s*$/i, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return simplified || clean;
+  },
+
+  shouldPreventDuplicateSeasonAdd: function (incomingName, existingName) {
+    var metaIn = this.resolveCanonicalMeta(incomingName, '');
+    var metaEx = this.resolveCanonicalMeta(existingName, '');
+    if (!metaIn.canonicalKey || metaIn.canonicalKey !== metaEx.canonicalKey) return false;
+    return metaIn.hasSeasonTag || this.normalizeKey(incomingName) === this.normalizeKey(existingName);
+  },
+
+  isRedundantPlaceholderRow: function (rec, allRowsInGroup) {
+    if (!rec || allRowsInGroup.length < 2) return false;
+    var recMeta = this.resolveCanonicalMeta(rec.name, rec.catalogue_source_url);
+    var seasonRows = allRowsInGroup.filter(function (other) {
+      if (!other || other.row_number === rec.row_number) return false;
+      var om = SeriesConsolidator_.resolveCanonicalMeta(other.name, other.catalogue_source_url);
+      return om.hasSeasonTag;
+    });
+    if (!seasonRows.length) return false;
+    if (!recMeta.hasSeasonTag && Number(rec.row_number) >= OMNIVERSE_CONFIG.RESERVED_START_ROW) {
+      return true;
+    }
+    if (rec.slot_tier === 'reserved' && Number(rec.episode_watching_now) === Number(rec.episodes_in_season)) {
+      var hasOngoingSibling = seasonRows.some(function (s) {
+        return s.status === 'Ongoing' && Number(s.episodes_in_season) === Number(rec.episodes_in_season);
+      });
+      if (hasOngoingSibling) return true;
+      var matchesSeasonOneTotal = seasonRows.some(function (s) {
+        return Number(s.episodes_in_season) === Number(rec.episodes_in_season) && Number(s.episode_watching_now) === Number(rec.episode_watching_now);
+      });
+      if (matchesSeasonOneTotal) return true;
+    }
+    return false;
+  },
+
+  isBadKitsuUrl: function (url) {
+    var s = String(url || '').toLowerCase();
+    return s.indexOf('ani-kuri15') !== -1 || s.indexOf('10-pun-de-oitsukeru') !== -1;
+  },
+
+  mergeGroup: function (groupRows, anikotoFloorResolver) {
+    var sorted = groupRows.slice().sort(function (a, b) {
+      var ma = SeriesConsolidator_.resolveCanonicalMeta(a.name, a.catalogue_source_url);
+      var mb = SeriesConsolidator_.resolveCanonicalMeta(b.name, b.catalogue_source_url);
+      return (ma.seasonOrder - mb.seasonOrder) || (Number(a.row_number) - Number(b.row_number));
+    });
+    var meta0 = this.resolveCanonicalMeta(sorted[0].name, sorted[0].catalogue_source_url);
+
+    // Prefer lowest primary-block row as the kept target row
+    var primarySorted = sorted.slice().sort(function (a, b) {
+      var pa = Number(a.row_number) < OMNIVERSE_CONFIG.RESERVED_START_ROW ? 0 : 1;
+      var pb = Number(b.row_number) < OMNIVERSE_CONFIG.RESERVED_START_ROW ? 0 : 1;
+      if (pa !== pb) return pa - pb;
+      return Number(a.row_number) - Number(b.row_number);
+    });
+    var keepRow = primarySorted[0];
+    var clearRows = sorted.filter(function (r) { return r.row_number !== keepRow.row_number; });
+
+    var included = sorted.filter(function (r) {
+      return !SeriesConsolidator_.isRedundantPlaceholderRow(r, sorted);
+    });
+    if (!included.length) included = [keepRow];
+
+    var watchedSum = 0;
+    var totalSum = 0;
+    var maxSingleTotal = 0;
+    included.forEach(function (r) {
+      var w = Math.max(0, Number(r.episode_watching_now) || 0);
+      var t = Math.max(0, Number(r.episodes_in_season) || 0);
+      watchedSum += w;
+      totalSum += t;
+      if (t > maxSingleTotal) maxSingleTotal = t;
+    });
+
+    var liveFloor = typeof anikotoFloorResolver === 'function' ? Number(anikotoFloorResolver(meta0, sorted) || 0) : 0;
+    var knownFloor = Math.max(meta0.knownTotalFloor || 0, liveFloor);
+
+    // If a single season row already stored the full Anikoto continuous series total (e.g. Naruto Shippuden 500),
+    // do not inflate total to 32 + 500 = 532; keep 500 cleanly.
+    var mergedTotal = totalSum;
+    if (knownFloor > 0 && maxSingleTotal >= knownFloor && totalSum > maxSingleTotal) {
+      mergedTotal = Math.max(knownFloor, maxSingleTotal);
+    } else if (knownFloor > mergedTotal && included.some(function (r) { return String(r.catalogue_source_url || '').indexOf('anikoto.cz') !== -1; })) {
+      mergedTotal = knownFloor;
+    }
+    if (mergedTotal < watchedSum) mergedTotal = watchedSum;
+
+    var hasOngoing = included.some(function (r) { return r.status === 'Ongoing'; });
+    var allCompleted = included.every(function (r) { return r.status === 'Completed'; });
+    var hasOnHold = included.some(function (r) { return r.status === 'On Hold'; });
+    var hasDropped = included.some(function (r) { return r.status === 'Dropped'; });
+
+    var mergedStatus = 'Plan to Watch';
+    if (hasOngoing || (watchedSum > 0 && watchedSum < mergedTotal)) {
+      mergedStatus = 'Ongoing';
+    } else if (allCompleted && mergedTotal > 0) {
+      mergedStatus = 'Completed';
+      watchedSum = mergedTotal;
+    } else if (hasOnHold) {
+      mergedStatus = 'On Hold';
+    } else if (hasDropped) {
+      mergedStatus = 'Dropped';
+    } else if (watchedSum >= mergedTotal && mergedTotal > 0) {
+      mergedStatus = 'Completed';
+      watchedSum = mergedTotal;
+    }
+    validateBusinessRules_(mergedStatus, watchedSum, mergedTotal);
+
+    var pickFirstText = function (field) {
+      for (var j = 0; j < sorted.length; j++) {
+        var val = String(sorted[j][field] || '').trim();
+        if (val) return val;
+      }
+      return '';
+    };
+
+    // Rating: average non-zero ratings
+    var ratingSum = 0;
+    var ratingCount = 0;
+    included.forEach(function (r) {
+      if (typeof r.rating === 'number' && r.rating > 0) {
+        ratingSum += r.rating;
+        ratingCount += 1;
+      }
+    });
+    var mergedRating = ratingCount > 0 ? Math.round((ratingSum / ratingCount) * 100) / 100 : '';
+
+    // Notes: deduplicate non-empty unique notes
+    var noteList = [];
+    included.forEach(function (r) {
+      var n = String(r.notes || '').trim();
+      if (n && noteList.indexOf(n) === -1) noteList.push(n);
+    });
+    var mergedNotes = noteList.join(' • ').slice(0, 400);
+
+    // Poster: preserve existing catalogue_poster_url OR resolved_poster_url before renaming Col A
+    var mergedPoster = '';
+    for (var pi = 0; pi < sorted.length; pi++) {
+      var candP = sanitizeHttps_(sorted[pi].catalogue_poster_url) || sanitizeHttps_(sorted[pi].resolved_poster_url);
+      if (candP && !this.isBadKitsuUrl(sorted[pi].catalogue_source_url)) {
+        mergedPoster = candP;
+        break;
+      }
+    }
+    if (!mergedPoster) {
+      for (var pj = 0; pj < sorted.length; pj++) {
+        var anyP = sanitizeHttps_(sorted[pj].resolved_poster_url) || sanitizeHttps_(sorted[pj].catalogue_poster_url);
+        if (anyP) { mergedPoster = anyP; break; }
+      }
+    }
+
+    // Release year: earliest valid year (ignore bad Kitsu match years if Anikoto match exists)
+    var minYear = null;
+    sorted.forEach(function (r) {
+      if (SeriesConsolidator_.isBadKitsuUrl(r.catalogue_source_url)) return;
+      var y = parseInt(r.catalogue_release_year, 10);
+      if (!isNaN(y) && y >= 1960 && y <= 2100 && (minYear === null || y < minYear)) {
+        minYear = y;
+      }
+    });
+
+    // Source URL: strictly prefer anikoto.cz watch URL, else non-bad Kitsu URL
+    var mergedSourceUrl = '';
+    for (var si = 0; si < sorted.length; si++) {
+      var u = sanitizeHttps_(sorted[si].catalogue_source_url);
+      if (u && u.indexOf('anikoto.cz/watch/') !== -1) {
+        mergedSourceUrl = u;
+        break;
+      }
+    }
+    if (!mergedSourceUrl) {
+      for (var sj = 0; sj < sorted.length; sj++) {
+        var u2 = sanitizeHttps_(sorted[sj].catalogue_source_url);
+        if (u2 && !this.isBadKitsuUrl(u2)) {
+          mergedSourceUrl = u2;
+          break;
+        }
+      }
+    }
+
+    var mergedFranchise = pickFirstText('franchise') || meta0.franchise || meta0.canonicalTitle;
+
+    return {
+      canonicalKey: meta0.canonicalKey,
+      canonicalTitle: meta0.canonicalTitle,
+      keepRowNumber: keepRow.row_number,
+      clearRowNumbers: clearRows.map(function (r) { return r.row_number; }),
+      sourceNames: sorted.map(function (r) { return r.name + ' (' + r.episode_watching_now + '/' + r.episodes_in_season + ')'; }),
+      mergedPayload: {
+        name: meta0.canonicalTitle,
+        status: mergedStatus,
+        episode_watching_now: watchedSum,
+        episodes_in_season: mergedTotal,
+        genre: pickFirstText('genre'),
+        platform: pickFirstText('platform'),
+        rating: mergedRating,
+        notes: mergedNotes,
+        franchise: mergedFranchise,
+        catalogue_poster_url: mergedPoster,
+        catalogue_synopsis: pickFirstText('catalogue_synopsis'),
+        catalogue_release_year: minYear !== null ? minYear : '',
+        catalogue_source_url: mergedSourceUrl,
+      },
+    };
+  },
+};
+
+function createPreConsolidationBackup_(ss, sheet) {
+  var now = new Date();
+  var pad = function (n) { return (n < 10 ? '0' : '') + n; };
+  var stamp =
+    now.getUTCFullYear() +
+    pad(now.getUTCMonth() + 1) +
+    pad(now.getUTCDate()) +
+    '-' +
+    pad(now.getUTCHours()) +
+    pad(now.getUTCMinutes()) +
+    pad(now.getUTCSeconds());
+  var backupTabName = 'Anime Watchlist Backup';
+  if (ss.getSheetByName(backupTabName)) {
+    backupTabName = 'Anime Watchlist Backup ' + stamp;
+  }
+  var backupSheet = ss.insertSheet(backupTabName);
+  var srcRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.HEADER_ROW + 1;
+  var vals = sheet.getRange(OMNIVERSE_CONFIG.HEADER_ROW, 1, srcRows, 16).getDisplayValues();
+  backupSheet.getRange(1, 1, srcRows, 16).setValues(vals);
+  if (typeof backupSheet.setFrozenRows === 'function') backupSheet.setFrozenRows(1);
+
+  var driveResult = null;
+  try {
+    driveResult = runDailyDriveBackup();
+  } catch (drvErr) {
+    driveResult = { ok: false, error: drvErr && drvErr.message ? drvErr.message : String(drvErr) };
+  }
+  return {
+    backup_sheet: backupTabName,
+    rows_snapshotted: srcRows,
+    drive_backup: driveResult,
+  };
+}
+
+function handleConsolidateMultiSeason_(options) {
+  var opts = options && typeof options === 'object' ? options : {};
+  var dryRun = Boolean(opts.dryRun);
+  var ctx = getAnimeSheet_();
+  var ss = ctx.ss;
+  var sheet = ctx.sheet;
+  var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
+
+  var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
+  var displayRows = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 16).getDisplayValues();
+  var currentRecords = [];
+  for (var i = 0; i < numRows; i++) {
+    var rowNum = OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i;
+    var rec = rowToRecord_(rowNum, displayRows[i], b9Rules);
+    if (rec) currentRecords.push(rec);
+  }
+
+  var groupsByKey = {};
+  var groupOrder = [];
+  currentRecords.forEach(function (rec) {
+    var meta = SeriesConsolidator_.resolveCanonicalMeta(rec.name, rec.catalogue_source_url);
+    var key = meta.canonicalKey || ('row:' + rec.row_number);
+    if (!groupsByKey[key]) {
+      groupsByKey[key] = [];
+      groupOrder.push(key);
+    }
+    groupsByKey[key].push(rec);
+  });
+
+  var planItems = [];
+  var clearedRowsTotal = [];
+  groupOrder.forEach(function (key) {
+    var grp = groupsByKey[key];
+    var merged = SeriesConsolidator_.mergeGroup(grp);
+    var needsRename = grp.length === 1 && grp[0].name !== merged.canonicalTitle;
+    if (grp.length > 1 || needsRename) {
+      planItems.push(merged);
+      clearedRowsTotal = clearedRowsTotal.concat(merged.clearRowNumbers);
+    }
+  });
+
+  if (dryRun) {
+    return {
+      ok: true,
+      success: true,
+      dry_run: true,
+      before_count: currentRecords.length,
+      after_count: currentRecords.length - clearedRowsTotal.length,
+      merged_groups: planItems,
+      cleared_rows: clearedRowsTotal,
+    };
+  }
+
+  var backupInfo = createPreConsolidationBackup_(ss, sheet);
+  if (!planItems.length) {
+    return {
+      ok: true,
+      success: true,
+      dry_run: false,
+      already_consolidated: true,
+      backup_sheet: backupInfo.backup_sheet,
+      drive_backup: backupInfo.drive_backup,
+      before_count: currentRecords.length,
+      after_count: currentRecords.length,
+      merged_groups: [],
+      cleared_rows: [],
+      records: currentRecords,
+      kpis: readKpis_(sheet).summary,
+    };
+  }
+
+  ensureBlankMetadataHeaders_(sheet);
+
+  planItems.forEach(function (plan) {
+    var targetRow = plan.keepRowNumber;
+    var p = plan.mergedPayload;
+    ensureFGFormulas_(sheet, targetRow);
+    writeCellSafe_(sheet, targetRow, 1, p.name);
+    SheetService.writeBlockSafe(sheet, targetRow, 3, [p.status, p.episode_watching_now, p.episodes_in_season]);
+    SheetService.writeBlockSafe(sheet, targetRow, 8, [
+      p.genre || '',
+      p.platform || '',
+      p.rating === '' ? '' : p.rating,
+      p.notes || '',
+      p.franchise || '',
+      p.catalogue_poster_url || '',
+      p.catalogue_synopsis || '',
+      p.catalogue_release_year === '' ? '' : p.catalogue_release_year,
+      p.catalogue_source_url || '',
+    ]);
+
+    plan.clearRowNumbers.forEach(function (clrRow) {
+      // Clear ONLY writable ranges A, C:E, H:P. NEVER clear B, F, or G formulas.
+      sheet.getRange(clrRow, 1, 1, 1).clearContent();
+      sheet.getRange(clrRow, 3, 1, 3).clearContent();
+      sheet.getRange(clrRow, 8, 1, 9).clearContent();
+    });
+  });
+
+  SpreadsheetApp.flush();
+  SheetCacheService.invalidateBootstrap();
+
+  var refreshedBoot = handleBootstrap_({ bypassCache: true });
+
+  // Update UserWatchState lastWatched if it pointed to any merged row
+  try {
+    var uws = getUserWatchState();
+    if (uws && uws.lastWatched && uws.lastWatched.name) {
+      var lwMeta = SeriesConsolidator_.resolveCanonicalMeta(uws.lastWatched.name, uws.lastWatched.sourceUrl || '');
+      var matchConsolidated = (refreshedBoot.records || []).filter(function (r) {
+        return SeriesConsolidator_.resolveCanonicalMeta(r.name, r.catalogue_source_url).canonicalKey === lwMeta.canonicalKey;
+      })[0];
+      if (matchConsolidated) {
+        var nextLw = Object.assign({}, uws.lastWatched, {
+          name: matchConsolidated.name,
+          rowNumber: matchConsolidated.row_number,
+          episode: matchConsolidated.episode_watching_now > 0 ? matchConsolidated.episode_watching_now : uws.lastWatched.episode,
+          totalEpisodes: matchConsolidated.episodes_in_season || uws.lastWatched.totalEpisodes,
+          sourceUrl: matchConsolidated.catalogue_source_url || uws.lastWatched.sourceUrl || '',
+        });
+        saveUserWatchState({ lastWatched: nextLw });
+      }
+    }
+  } catch (_uwsErr) {}
+
+  return {
+    ok: true,
+    success: true,
+    dry_run: false,
+    already_consolidated: false,
+    backup_sheet: backupInfo.backup_sheet,
+    drive_backup: backupInfo.drive_backup,
+    before_count: currentRecords.length,
+    after_count: (refreshedBoot.records || []).length,
+    merged_groups: planItems.map(function (p) {
+      return {
+        canonical_title: p.canonicalTitle,
+        kept_row: p.keepRowNumber,
+        cleared_rows: p.clearRowNumbers,
+        merged_from: p.sourceNames,
+        result_status: p.mergedPayload.status,
+        result_episode: p.mergedPayload.episode_watching_now,
+        result_total: p.mergedPayload.episodes_in_season,
+      };
+    }),
+    cleared_rows: clearedRowsTotal,
+    records: refreshedBoot.records,
+    kpis: refreshedBoot.kpis,
+  };
+}
+
+function consolidateMultiSeasonSeries(options) {
+  try {
+    return withScriptLock_(function () {
+      return handleConsolidateMultiSeason_(options || {});
+    });
+  } catch (err) {
+    return { ok: false, success: false, error: err && err.message ? err.message : String(err) };
+  }
+}
+
+function omniverseConsolidateMultiSeasonSeries(options) {
+  return consolidateMultiSeasonSeries(options);
+}
+
+/* ============================================================================
  * PHASE 4 (Tier 2): Official Trailer Lookup (Jikan v4 + CacheService)
  * ============================================================================ */
 
@@ -5493,6 +6108,182 @@ function resolveAnikotoSlugForTitle_(title, opts) {
  * Resolves the full episode list from anikoto.cz for a slug (or fallback title).
  * Cached 5 minutes in CacheService.getScriptCache().
  */
+function fetchAnikotoSingleSlugBundle_(resolvedSlug) {
+  var singleKey = watchCacheKey_('we1:', String(resolvedSlug || '').toLowerCase());
+  var singleCached = watchCacheGet_(singleKey);
+  if (singleCached) {
+    return Object.assign({}, singleCached, { cached: true });
+  }
+
+  var watchUrl = ANIKOTO_CONFIG.BASE_URL + '/watch/' + resolvedSlug;
+  var pageResp = UrlFetchApp.fetch(watchUrl, {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: watchHeaders_(false, null),
+  });
+  if (pageResp.getResponseCode() < 200 || pageResp.getResponseCode() >= 300) {
+    throw new Error('Anikoto returned HTTP ' + pageResp.getResponseCode() + ' for watch page.');
+  }
+  var pageHtml = pageResp.getContentText();
+
+  var idMatch = pageHtml.match(/id=["']watch-main["'][^>]*data-id=["']([^"']+)["']/i) ||
+                pageHtml.match(/data-id=["'](\d+)["']/i);
+  if (!idMatch) {
+    throw new Error("Could not resolve anime ID on Anikoto for slug '" + resolvedSlug + "'.");
+  }
+  var animeId = String(idMatch[1]).trim();
+
+  var titleMatch = pageHtml.match(/<h1[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i) ||
+                   pageHtml.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
+  var parsedTitle = titleMatch ? cleanHtmlText_(titleMatch[1].replace(/<[^>]+>/g, ' ')) : resolvedSlug;
+  parsedTitle = parsedTitle.replace(/^Watch Free!\s*/i, '').replace(/\s*Online in HD - Anikoto$/i, '').trim() || resolvedSlug;
+
+  var posterMatch = pageHtml.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
+  var posterUrl = posterMatch ? String(posterMatch[1]).trim() : null;
+
+  var epResp = UrlFetchApp.fetch(ANIKOTO_CONFIG.BASE_URL + '/ajax/episode/list/' + animeId, {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: watchHeaders_(true, watchUrl),
+  });
+  if (epResp.getResponseCode() < 200 || epResp.getResponseCode() >= 300) {
+    throw new Error('Anikoto AJAX episode list returned HTTP ' + epResp.getResponseCode() + '.');
+  }
+  var epJson = JSON.parse(epResp.getContentText());
+  var episodes = parseAnikotoEpisodesHtml_(epJson && epJson.result ? String(epJson.result) : '');
+  if (!episodes.length) {
+    throw new Error("No episodes returned by Anikoto for '" + parsedTitle + "'.");
+  }
+
+  var bundle = {
+    success: true,
+    ok: true,
+    slug: resolvedSlug,
+    title: parsedTitle,
+    anime_id: animeId,
+    poster_url: posterUrl,
+    total_episodes: episodes.length,
+    episodes: episodes,
+    cached: false,
+  };
+  watchCachePut_(singleKey, bundle, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
+  return bundle;
+}
+
+function anikotoSeasonSortRank_(title, slug) {
+  var t = String(title || '').toLowerCase();
+  var s = String(slug || '').toLowerCase();
+  var combined = t + ' ' + s;
+  var m = combined.match(/(?:season|cour)\s*[-:]?\s*(\d+)/i) || combined.match(/\b(\d+)(?:st|nd|rd|th)\s+season\b/i);
+  var rank = m ? parseInt(m[1], 10) * 10 : 10;
+  if (/\bstone wars\b/.test(combined)) rank = 20;
+  else if (/\bryuusui\b/.test(combined)) rank = 25;
+  else if (/\bnew world\b/.test(combined)) rank = 30;
+  else if (/\bscience future\b/.test(combined)) rank = 40;
+  else if (/\bentertainment district\b/.test(combined)) rank = 22;
+  else if (/\bswordsmith village\b/.test(combined)) rank = 30;
+  else if (/\bhashira training\b/.test(combined)) rank = 40;
+  else if (/\bshibuya incident\b/.test(combined)) rank = 20;
+  else if (/\bculling game\b/.test(combined)) rank = 30;
+  else if (/\bfinal season\b/.test(combined)) rank = 45;
+  else if (/\br2\b/.test(combined)) rank = 20;
+  var partMatch = combined.match(/\bpart\s*[-:]?\s*(\d+)/i);
+  if (partMatch) rank += parseInt(partMatch[1], 10) || 1;
+  return rank;
+}
+
+function maybeStitchAnikotoMultiSeasons_(primaryBundle, searchTitle, options) {
+  var reqEp = options && options.requestedEpisode ? Math.max(1, parseInt(options.requestedEpisode, 10) || 1) : 1;
+  var sheetTotal = options && options.totalEpisodes ? Math.max(0, parseInt(options.totalEpisodes, 10) || 0) : 0;
+  var primaryCount = (primaryBundle.episodes || []).length;
+  if (primaryCount >= reqEp && (!sheetTotal || primaryCount >= sheetTotal - 1)) {
+    return primaryBundle;
+  }
+
+  var baseTitle = searchTitle || primaryBundle.title || '';
+  var canonical = SeriesConsolidator_.resolveCanonicalMeta(baseTitle, '');
+  if (!canonical.canonicalKey) return primaryBundle;
+
+  var stitchedKey = watchCacheKey_('we_stitch:', canonical.canonicalKey + ':' + primaryBundle.slug.toLowerCase());
+  var stitchedCached = watchCacheGet_(stitchedKey);
+  if (stitchedCached && Array.isArray(stitchedCached.episodes) && stitchedCached.episodes.length >= primaryCount) {
+    return Object.assign({}, stitchedCached, { cached: true });
+  }
+
+  var searchRes = watchSearchAnime(canonical.canonicalTitle, 0);
+  var results = searchRes && Array.isArray(searchRes.results) ? searchRes.results : [];
+  var candidates = [{
+    slug: primaryBundle.slug,
+    title: primaryBundle.title,
+    episode_count: primaryCount,
+  }];
+  var seenSlugs = {};
+  seenSlugs[primaryBundle.slug] = true;
+
+  results.forEach(function (item) {
+    if (!item || !item.slug || seenSlugs[item.slug]) return;
+    if (/\b(?:movie|ova|ona|recap|film|preview|chibi)\b/i.test(item.title || '')) return;
+    var im = SeriesConsolidator_.resolveCanonicalMeta(item.title, item.watch_url || '');
+    if (im.canonicalKey !== canonical.canonicalKey) return;
+    var epCount = Number(item.episode_count || item.total_count || item.sub_count || item.dub_count || 0) || 0;
+    // Allow 1-ep TV bridge special like Ryusui, otherwise require TV multi-ep entries
+    if (epCount === 1 && !/\bryuusui\b/i.test(item.title || '')) return;
+    seenSlugs[item.slug] = true;
+    candidates.push({ slug: item.slug, title: item.title, episode_count: epCount });
+  });
+
+  if (candidates.length < 2) return primaryBundle;
+
+  candidates.sort(function (a, b) {
+    return (anikotoSeasonSortRank_(a.title, a.slug) - anikotoSeasonSortRank_(b.title, b.slug)) ||
+      String(a.title).localeCompare(String(b.title));
+  });
+
+  var stitchedEpisodes = [];
+  var targetNeed = Math.max(reqEp, sheetTotal);
+  for (var i = 0; i < candidates.length && i < 7; i++) {
+    var cand = candidates[i];
+    var subBundle = cand.slug === primaryBundle.slug ? primaryBundle : null;
+    if (!subBundle) {
+      try {
+        subBundle = fetchAnikotoSingleSlugBundle_(cand.slug);
+      } catch (_subErr) {
+        subBundle = null;
+      }
+    }
+    if (!subBundle || !Array.isArray(subBundle.episodes)) continue;
+    var offset = stitchedEpisodes.length;
+    subBundle.episodes.forEach(function (ep) {
+      stitchedEpisodes.push({
+        episode_number: offset + ep.episode_number,
+        season_episode_number: ep.episode_number,
+        season_slug: subBundle.slug,
+        season_title: subBundle.title,
+        title: ep.title,
+        episode_id: ep.episode_id,
+        sub_available: ep.sub_available,
+        dub_available: ep.dub_available,
+        servers_token: ep.servers_token,
+      });
+    });
+    if (targetNeed > 0 && stitchedEpisodes.length >= targetNeed && i >= candidates.length - 1) break;
+  }
+
+  if (stitchedEpisodes.length <= primaryCount) return primaryBundle;
+
+  var out = Object.assign({}, primaryBundle, {
+    title: canonical.canonicalTitle || primaryBundle.title,
+    total_episodes: stitchedEpisodes.length,
+    episodes: stitchedEpisodes,
+    multi_season_stitched: true,
+    cached: false,
+  });
+  watchCachePut_(stitchedKey, out, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
+  return out;
+}
+
 function watchGetEpisodes(slug, title, opts) {
   try {
     var options = opts && typeof opts === 'object' ? opts : {};
@@ -5505,67 +6296,8 @@ function watchGetEpisodes(slug, title, opts) {
       resolvedSlug = resolveAnikotoSlugForTitle_(title, options);
     }
 
-    var cacheKey = watchCacheKey_('we:', resolvedSlug.toLowerCase());
-    var cached = watchCacheGet_(cacheKey);
-    if (cached) {
-      return Object.assign({}, cached, { cached: true });
-    }
-
-    var watchUrl = ANIKOTO_CONFIG.BASE_URL + '/watch/' + resolvedSlug;
-    var pageResp = UrlFetchApp.fetch(watchUrl, {
-      method: 'get',
-      muteHttpExceptions: true,
-      followRedirects: true,
-      headers: watchHeaders_(false, null),
-    });
-    if (pageResp.getResponseCode() < 200 || pageResp.getResponseCode() >= 300) {
-      throw new Error('Anikoto returned HTTP ' + pageResp.getResponseCode() + ' for watch page.');
-    }
-    var pageHtml = pageResp.getContentText();
-
-    var idMatch = pageHtml.match(/id=["']watch-main["'][^>]*data-id=["']([^"']+)["']/i) ||
-                  pageHtml.match(/data-id=["'](\d+)["']/i);
-    if (!idMatch) {
-      throw new Error("Could not resolve anime ID on Anikoto for slug '" + resolvedSlug + "'.");
-    }
-    var animeId = String(idMatch[1]).trim();
-
-    var titleMatch = pageHtml.match(/<h1[^>]*class=["'][^"']*title[^"']*["'][^>]*>([\s\S]*?)<\/h1>/i) ||
-                     pageHtml.match(/<meta[^>]*property=["']og:title["'][^>]*content=["']([^"']+)["']/i);
-    var parsedTitle = titleMatch ? cleanHtmlText_(titleMatch[1].replace(/<[^>]+>/g, ' ')) : resolvedSlug;
-    parsedTitle = parsedTitle.replace(/^Watch Free!\s*/i, '').replace(/\s*Online in HD - Anikoto$/i, '').trim() || resolvedSlug;
-
-    var posterMatch = pageHtml.match(/<meta[^>]*property=["']og:image["'][^>]*content=["']([^"']+)["']/i);
-    var posterUrl = posterMatch ? String(posterMatch[1]).trim() : null;
-
-    var epResp = UrlFetchApp.fetch(ANIKOTO_CONFIG.BASE_URL + '/ajax/episode/list/' + animeId, {
-      method: 'get',
-      muteHttpExceptions: true,
-      followRedirects: true,
-      headers: watchHeaders_(true, watchUrl),
-    });
-    if (epResp.getResponseCode() < 200 || epResp.getResponseCode() >= 300) {
-      throw new Error('Anikoto AJAX episode list returned HTTP ' + epResp.getResponseCode() + '.');
-    }
-    var epJson = JSON.parse(epResp.getContentText());
-    var episodes = parseAnikotoEpisodesHtml_(epJson && epJson.result ? String(epJson.result) : '');
-    if (!episodes.length) {
-      throw new Error("No episodes returned by Anikoto for '" + parsedTitle + "'.");
-    }
-
-    var bundle = {
-      success: true,
-      ok: true,
-      slug: resolvedSlug,
-      title: parsedTitle,
-      anime_id: animeId,
-      poster_url: posterUrl,
-      total_episodes: episodes.length,
-      episodes: episodes,
-      cached: false,
-    };
-    watchCachePut_(cacheKey, bundle, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
-    return bundle;
+    var primaryBundle = fetchAnikotoSingleSlugBundle_(resolvedSlug);
+    return maybeStitchAnikotoMultiSeasons_(primaryBundle, title, options);
   } catch (err) {
     return {
       success: false,
@@ -5668,7 +6400,9 @@ function watchResolveEpisode(slug, episode, audio, title, opts) {
       throw new Error('Episode ' + epNum + " was not found for '" + epBundle.title + "'.");
     }
 
-    var watchEpUrl = ANIKOTO_CONFIG.BASE_URL + '/watch/' + epBundle.slug + '/ep-' + epNum;
+    var epSlug = targetEp.season_slug || epBundle.slug;
+    var epFetchNum = targetEp.season_episode_number || epNum;
+    var watchEpUrl = ANIKOTO_CONFIG.BASE_URL + '/watch/' + epSlug + '/ep-' + epFetchNum;
     var srvResp = UrlFetchApp.fetch(
       ANIKOTO_CONFIG.BASE_URL + '/ajax/server/list?servers=' + encodeURIComponent(targetEp.servers_token),
       {
@@ -6006,6 +6740,8 @@ function watchResolveEpisode(slug, episode, audio, title, opts) {
       servers: finalServers,
       intro: intro,
       outro: outro,
+      season_slug: epSlug,
+      season_episode_number: epFetchNum,
       source_page_url: watchEpUrl,
       cached: false,
     };

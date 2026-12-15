@@ -6855,6 +6855,164 @@ test('NARUTO EPISODE RECONCILIATION & SYNC RESILIENCE: Col D overrides stale las
   assert.equal(bannerClasses.has('hidden'), true);
 });
 
+test('MULTI-SEASON CONSOLIDATION: Code.gs creates backup tab, merges split seasons without touching B/F/G, and frontend maps canonical series', () => {
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  const grid = Array.from({ length: 78 }, () => Array(16).fill(''));
+  const formulas = Array.from({ length: 78 }, () => Array(16).fill(''));
+  // Seed header row 8 & formula templates B9/F9/G9 + all rows F/G
+  grid[7][0] = 'Anime Name';
+  formulas[8][1] = '=MAP(A9:A77, LAMBDA(x, IMAGE("https://example.com/poster.jpg")))';
+  for (let r = 8; r < 77; r += 1) {
+    formulas[r][5] = `=IF(E${r + 1}>0,D${r + 1}/E${r + 1},0)`;
+    formulas[r][6] = `=SPARKLINE(D${r + 1}/MAX(1,E${r + 1}))`;
+  }
+  // Row 5 KPIs
+  grid[4][0] = 15; grid[4][1] = 10; grid[4][3] = 900; grid[4][5] = 360; grid[4][7] = 2; grid[4][9] = 9.1;
+
+  const seedRow = (rowNum, name, status, epNow, epTotal, genre, rating, srcUrl) => {
+    const r = rowNum - 1;
+    grid[r][0] = name;
+    grid[r][1] = 'https://img.example/' + rowNum + '.jpg';
+    grid[r][2] = status;
+    grid[r][3] = epNow;
+    grid[r][4] = epTotal;
+    grid[r][5] = epTotal > 0 ? Math.round((epNow / epTotal) * 100) + '%' : '0%';
+    grid[r][7] = genre;
+    grid[r][9] = rating;
+    if (srcUrl) grid[r][15] = srcUrl;
+  };
+  seedRow(9, 'Dr. Stone Season 1', 'Completed', 24, 24, 'Sci-Fi', 9.0, '');
+  seedRow(10, 'Dr. Stone Season 2 (Stone Wars)', 'Completed', 11, 11, 'Sci-Fi', 9.0, '');
+  seedRow(11, 'Dr. Stone Special (Ryusui)', 'Completed', 1, 1, 'Sci-Fi', 9.0, '');
+  seedRow(12, 'Dr. Stone Season 3 (New World Parts 1 & 2)', 'Completed', 22, 22, 'Sci-Fi', 9.0, '');
+  seedRow(13, 'Dr. Stone Season 4 (Science Future Part 1)', 'Completed', 12, 12, 'Sci-Fi', 9.0, '');
+  seedRow(53, 'Dr. Stone Season 4 (Science Future Part 2)', 'Ongoing', 7, 24, 'Sci-Fi', 9.0, 'https://anikoto.cz/watch/dr-stone-uenxt');
+  seedRow(14, 'Naruto Season 1', 'Completed', 57, 57, 'Action', 9.2, 'https://kitsu.io/anime/ani-kuri15');
+  seedRow(15, 'Naruto Season 2', 'Completed', 43, 43, 'Action', 9.2, '');
+  seedRow(16, 'Naruto Season 3', 'Completed', 41, 41, 'Action', 9.2, '');
+  seedRow(17, 'Naruto Season 4', 'Completed', 54, 54, 'Action', 9.2, '');
+  seedRow(18, 'Naruto Season 5', 'Completed', 25, 25, 'Action', 9.2, '');
+  seedRow(19, 'Naruto Shippuden Season 1 (Kazekage Rescue)', 'Completed', 32, 32, 'Action', 9.2, '');
+  seedRow(54, 'Naruto Shippuden Season 2 (Long-Awaited Reunion)', 'Ongoing', 89, 500, 'Action', 9.2, 'https://anikoto.cz/watch/naruto-shippuden-c8gov');
+  seedRow(60, 'Naruto: Shippuden', 'Completed', 500, 500, 'Action', 9.2, 'https://anikoto.cz/watch/naruto-shippuden-c8gov');
+  seedRow(26, 'Demon Slayer Season 1', 'Completed', 26, 26, 'Dark Fantasy', 9.1, '');
+  seedRow(27, 'Demon Slayer Season 2', 'Completed', 18, 18, 'Dark Fantasy', 9.1, '');
+  seedRow(59, 'Kimetsu no Yaiba', 'Completed', 26, 26, 'Dark Fantasy', 9.1, 'https://kitsu.io/anime/41370');
+
+  const sheets = {};
+  const makeRange = (sheetObj, r1, c1, nR, nC) => ({
+    getValues: () => sheetObj._grid.slice(r1 - 1, r1 - 1 + nR).map((row) => row.slice(c1 - 1, c1 - 1 + nC)),
+    getDisplayValues: () => sheetObj._grid.slice(r1 - 1, r1 - 1 + nR).map((row) => row.slice(c1 - 1, c1 - 1 + nC).map((v) => (v === null || v === undefined ? '' : String(v)))),
+    getFormulas: () => sheetObj._formulas.slice(r1 - 1, r1 - 1 + nR).map((row) => row.slice(c1 - 1, c1 - 1 + nC)),
+    getFormula: () => sheetObj._formulas[r1 - 1][c1 - 1] || '',
+    setValue: (v) => {
+      assert.equal(c1 === 2 || c1 === 6 || c1 === 7, false, `Refused write to protected col ${c1}`);
+      sheetObj._grid[r1 - 1][c1 - 1] = v;
+    },
+    setValues: (vals) => {
+      for (let dr = 0; dr < nR; dr += 1) {
+        for (let dc = 0; dc < nC; dc += 1) {
+          const col = c1 + dc;
+          if (sheetObj._isPrimary) {
+            assert.equal(col === 2 || col === 6 || col === 7, false, `Refused block write to protected col ${col}`);
+          }
+          sheetObj._grid[r1 - 1 + dr][col - 1] = vals[dr][dc];
+        }
+      }
+    },
+    clearContent: () => {
+      for (let dr = 0; dr < nR; dr += 1) {
+        for (let dc = 0; dc < nC; dc += 1) {
+          const col = c1 + dc;
+          if (sheetObj._isPrimary) {
+            assert.equal(col === 2 || col === 6 || col === 7, false, `Refused clearContent on protected col ${col}`);
+          }
+          sheetObj._grid[r1 - 1 + dr][col - 1] = '';
+        }
+      }
+    },
+    setFrozenRows: () => {},
+  });
+  const makeSheet = (name, isPrimary) => {
+    const s = {
+      _name: name,
+      _isPrimary: isPrimary,
+      _grid: isPrimary ? grid : Array.from({ length: 80 }, () => Array(16).fill('')),
+      _formulas: isPrimary ? formulas : Array.from({ length: 80 }, () => Array(16).fill('')),
+      getRange: (a1, b1, nR, nC) => {
+        if (typeof a1 === 'string') {
+          const m = a1.match(/^([A-Z]+)(\d+)$/);
+          const col = m[1].charCodeAt(0) - 64;
+          const row = parseInt(m[2], 10);
+          return makeRange(s, row, col, 1, 1);
+        }
+        return makeRange(s, a1, b1, nR || 1, nC || 1);
+      },
+      setFrozenRows: () => {},
+    };
+    return s;
+  };
+  sheets['Anime Watchlist'] = makeSheet('Anime Watchlist', true);
+  const ssMock = {
+    getSheetByName: (n) => sheets[n] || null,
+    insertSheet: (n) => {
+      sheets[n] = makeSheet(n, false);
+      return sheets[n];
+    },
+  };
+  const gasSandbox = {
+    SpreadsheetApp: { getActiveSpreadsheet: () => ssMock, flush: () => {} },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => null, setProperty: () => {} }) },
+    CacheService: { getScriptCache: () => ({ get: () => null, put: () => {}, remove: () => {} }) },
+    console, Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, encodeURIComponent, decodeURIComponent,
+  };
+  vm.runInNewContext(codeGs, gasSandbox);
+  const consRes = gasSandbox.omniverseConsolidateMultiSeasonSeries({ dryRun: false });
+  assert.equal(consRes.ok, true);
+  assert.equal(consRes.backup_sheet, 'Anime Watchlist Backup');
+  assert.ok(sheets['Anime Watchlist Backup']);
+  assert.equal(consRes.before_count, 17);
+  assert.equal(consRes.after_count, 4);
+
+  const byName = Object.fromEntries(consRes.records.map((r) => [r.name, r]));
+  assert.equal(byName['Dr. Stone'].episode_watching_now, 77);
+  assert.equal(byName['Dr. Stone'].episodes_in_season, 94);
+  assert.equal(byName['Dr. Stone'].status, 'Ongoing');
+  assert.equal(byName['Naruto'].episode_watching_now, 220);
+  assert.equal(byName['Naruto'].episodes_in_season, 220);
+  assert.equal(byName['Naruto'].status, 'Completed');
+  assert.notEqual(byName['Naruto'].catalogue_source_url, 'https://kitsu.io/anime/ani-kuri15');
+  assert.equal(byName['Naruto Shippuden'].episode_watching_now, 121);
+  assert.equal(byName['Naruto Shippuden'].episodes_in_season, 500);
+  assert.equal(byName['Naruto Shippuden'].status, 'Ongoing');
+  assert.equal(byName['Demon Slayer'].episode_watching_now, 44);
+  assert.equal(byName['Demon Slayer'].episodes_in_season, 44);
+  // Protected B9 / F / G formulas untouched after clearing duplicates
+  assert.ok(formulas[8][1].includes('MAP'));
+  assert.ok(formulas[59][5].includes('D60/E60'));
+  assert.ok(formulas[59][6].includes('SPARKLINE'));
+
+  // Frontend SearchMatcherCore canonical mapping + SheetHealthScanner consolidation button
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const coreMatch = html.match(/<script id="omniverse-core-modules">([\s\S]*?)<\/script>/);
+  const feWin = { localStorage: { getItem: () => null, setItem: () => {} } };
+  const feSandbox = { window: feWin, console, Date, Math, JSON, Object, Array, String, Number, Boolean, RegExp, URL };
+  feWin.window = feWin;
+  vm.runInNewContext(coreMatch[1], feSandbox);
+  const { SearchMatcherCore, SheetHealthScanner } = feWin.OmniverseModules;
+  assert.equal(SearchMatcherCore.canonicalSeriesTitle('Naruto: Shippuden'), 'Naruto Shippuden');
+  assert.equal(SearchMatcherCore.canonicalSeriesTitle('Naruto Season 4'), 'Naruto');
+  assert.equal(SearchMatcherCore.canonicalSeriesTitle('Dr. Stone: Stone Wars'), 'Dr. Stone');
+  assert.equal(
+    SearchMatcherCore.findCanonicalRecord({ title: 'Dr. Stone: Stone Wars' }, [{ row_number: 9, name: 'Dr. Stone' }])?.row_number,
+    9
+  );
+  const healthCard = SheetHealthScanner.renderCardHtml({ bootstrap: { records: [{ row_number: 9, name: 'Dr. Stone Season 1' }, { row_number: 10, name: 'Dr. Stone Season 2' }] } });
+  assert.ok(healthCard.includes('id="health-consolidate-btn"'));
+});
+
+
 
 
 

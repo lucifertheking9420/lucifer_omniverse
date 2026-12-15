@@ -5875,8 +5875,10 @@
             epTotal = knownEps !== null ? knownEps : 1;
             epNow = epTotal;
           }
+          var rawItemTitle = String((item && item.title) || "").trim();
+          var addSeriesName = isMovieDomain ? rawItemTitle : SearchMatcherCore.normalizeNewSeriesTitle(rawItemTitle);
           var payload = {
-            name: String((item && item.title) || "").trim(),
+            name: addSeriesName,
             status: targetStatus,
             episode_watching_now: epNow,
             episodes_in_season: epTotal,
@@ -5884,7 +5886,7 @@
             platform: isMovieDomain ? "NetMirror" : "",
             rating: isMovieDomain && item && item.rating !== undefined ? item.rating : null,
             notes: "",
-            franchise: "",
+            franchise: isMovieDomain ? "" : (SearchMatcherCore.canonicalSeriesTitle(addSeriesName) || ""),
             catalogue_poster_url: (item && item.poster_url) || null,
             catalogue_synopsis: String((item && item.synopsis) || "").trim(),
             catalogue_release_year: (item && item.release_year) || null,
@@ -6792,10 +6794,71 @@
 
         var SearchMatcherCore = {
           normalizeKey: function (t) {
-            return String(t || "").toLowerCase().replace(/['’]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+            return String(t || "").toLowerCase().replace(/['’]/g, "").replace(/[–—]/g, "-").replace(/×/g, "x").replace(/[^a-z0-9]+/g, " ").trim();
+          },
+          canonicalSeriesTitle: function (t) {
+            var s = String(t || "").replace(/\s+/g, " ").trim();
+            if (!s) return "";
+            if (/\((?:movie|film)\)\s*$/i.test(s)) return s;
+            var low = s.toLowerCase();
+            if (/^naruto[\s:]*shippuden\b/i.test(low)) return "Naruto Shippuden";
+            if (low === "naruto" || /^naruto\s+(?:seasons?\s*\d|s\d|\(\d{4})/i.test(low)) return "Naruto";
+            if (/^dr\.?\s*stone\b/i.test(low)) return "Dr. Stone";
+            if (/^(?:my hero academia|boku no hero academia)\b/i.test(low)) return "My Hero Academia";
+            if (/^bleach\b/i.test(low) && !/\b(?:movie|memories in the rain|fade to black|hell verse|diamonddust|sealed sword|karaburi)\b/i.test(low)) return "Bleach";
+            if (/^one piece\b/i.test(low) && !/\b(?:movie|film|stampede|strong world)\b/i.test(low)) return "One Piece";
+            if (/^(?:demon slayer|kimetsu no yaiba)\b/i.test(low) && !/\b(?:movie|hinokami|kimetsu gakuen)\b/i.test(low)) return "Demon Slayer";
+            if (/^jujutsu kaisen\b/i.test(low) && !/\b(?:movie|0)\b/i.test(low)) return "Jujutsu Kaisen";
+            if (/^(?:attack on titan|shingeki no kyojin)\b/i.test(low) && !/\b(?:junior high|movie|10-pun)\b/i.test(low)) return "Attack on Titan";
+            if (/^code geass\b/i.test(low) && !/\b(?:akito|recap|movie)\b/i.test(low)) return "Code Geass";
+            if (/^(?:mobile suit\s+)?gundam[:\s]+(?:the\s+)?witch from mercury\b/i.test(low)) return "Gundam: Witch from Mercury";
+            if (/^avatar(?:\s+book\b|\s*:\s*the last airbender)/i.test(low)) return "Avatar: The Last Airbender";
+            if (/^hunter\s*[x×]\s*hunter\b/i.test(low)) return "Hunter x Hunter";
+            if (/^black clover\b/i.test(low) && !/\b(?:movie|sword of the wizard king)\b/i.test(low)) return "Black Clover";
+            var clean = s;
+            for (var i = 0; i < 3; i += 1) {
+              var next = clean
+                .replace(/\s*\((?:season\s*\d+[^)]*|\d{4}\s+series|tv\s+series)\)\s*$/i, "")
+                .replace(/\s*(?:[:\-–—]\s*)?(?:the\s+final\s+season|final\s+season)(?:\s+parts?\s*\d+[^()]*)?(?:\s*\([^)]*\))?\s*$/i, "")
+                .replace(/\s*(?:[:\-–—]\s*)?(?:seasons?\s*\d+(?:\s*[-–—&,]\s*\d+)*|s\d+|part\s*\d+|cour\s*\d+|\d+(?:st|nd|rd|th)\s+season)(?:\s*\([^)]*\))?\s*$/i, "")
+                .replace(/\s+(?:tv\s+series|book\s+\d+(?::.*)?)\s*$/i, "")
+                .replace(/\s+(?:II|III|IV|V|VI)\s*$/i, "")
+                .replace(/[:\-–—]+\s*$/, "")
+                .replace(/\s+/g, " ")
+                .trim();
+              if (!next || next === clean || next.length < 3) break;
+              clean = next;
+            }
+            return clean;
+          },
+          normalizeNewSeriesTitle: function (t) {
+            var s = String(t || "").replace(/\s+/g, " ").trim();
+            if (!s) return "";
+            return s
+              .replace(/\s*\((?:2011\s+series|tv\s+series)\)\s*$/i, "")
+              .replace(/\s+(?:season\s*1|s1|part\s*1|1st\s+season|tv\s+series)(?:\s*\([^)]*\))?\s*$/i, "")
+              .replace(/\s+/g, " ")
+              .trim() || s;
+          },
+          countConsolidatableGroups: function (records) {
+            if (!Array.isArray(records) || !records.length) return 0;
+            var counts = {};
+            var renameNeeded = 0;
+            var self = this;
+            records.forEach(function (r) {
+              if (!r || !r.name) return;
+              var ct = self.canonicalSeriesTitle(r.name);
+              var k = self.normalizeKey(ct);
+              if (!k) return;
+              counts[k] = (counts[k] || 0) + 1;
+              if (r.name !== ct) renameNeeded += 1;
+            });
+            var multi = Object.keys(counts).filter(function (k) { return counts[k] > 1; }).length;
+            return multi > 0 ? multi : (renameNeeded > 0 ? 1 : 0);
           },
           stripSeasonKey: function (t) {
-            var key = this.normalizeKey(t);
+            var canonical = this.canonicalSeriesTitle(t);
+            var key = this.normalizeKey(canonical || t);
             if (!key) return "";
             var suffixRe = /\s+(?:the final season|final season|season \d+|s\d+|part \d+|cour \d+|\d+(?:st|nd|rd|th) season|ova|specials?|movie \d*|(?:19|20)\d{2}|ii|iii|iv|v|[2-5])$/;
             for (var i = 0; i < 3; i += 1) {
@@ -6823,6 +6886,21 @@
                 if (!recKey) return false;
                 if (itemType && r.media_type && String(r.media_type).toLowerCase() !== itemType) return false;
                 return recKey === titleKey || (subKey && recKey === subKey);
+              }) || null
+            );
+          },
+          findCanonicalRecord: function (item, records) {
+            var exact = this.findExactRecord(item, records);
+            if (exact) return exact;
+            if (!item || !Array.isArray(records) || !records.length) return null;
+            var cTitle = this.canonicalSeriesTitle(item.title || "");
+            var cKey = this.normalizeKey(cTitle);
+            if (!cKey) return null;
+            var self = this;
+            return (
+              records.find(function (r) {
+                if (!r || !r.name) return false;
+                return self.normalizeKey(self.canonicalSeriesTitle(r.name)) === cKey;
               }) || null
             );
           },
@@ -8992,6 +9070,16 @@
               totalRecs +
               "</p></div>" +
               '<div class="btn-group">' +
+              '<button id="health-consolidate-btn" type="button" class="btn-ghost" ' +
+              (s.consolidatingSeries ? "disabled" : "") +
+              ">" +
+              (s.consolidatingSeries
+                ? "Merging Seasons..."
+                : (function () {
+                    var grpCount = SearchMatcherCore.countConsolidatableGroups((s.bootstrap && s.bootstrap.records) || []);
+                    return grpCount > 0 ? "🧩 Consolidate Seasons (" + grpCount + ")" : "✓ Series Unified";
+                  })()) +
+              "</button>" +
               (AppConfig.FEATURES.METADATA_IDS
                 ? '<button id="health-sync-ids-btn" type="button" class="btn-ghost" ' +
                   (s.syncingMetadataIds ? "disabled" : "") +
@@ -9054,6 +9142,38 @@
             if (syncBtn) {
               syncBtn.onclick = function () {
                 void MetadataIds.syncMissingBatch(deps);
+              };
+            }
+            var consBtn = doc.getElementById("health-consolidate-btn");
+            if (consBtn) {
+              consBtn.onclick = function () {
+                var state = deps.state;
+                if (!state || state.consolidatingSeries) return;
+                state.consolidatingSeries = true;
+                if (typeof deps.render === "function") deps.render();
+                deps
+                  .gasCall("omniverseConsolidateMultiSeasonSeries", [{ dryRun: false }], "Backing up Sheet & consolidating multi-season series...")
+                  .then(function (res) {
+                    var cnt = res && Array.isArray(res.merged_groups) ? res.merged_groups.length : 0;
+                    if (typeof deps.pushToast === "function") {
+                      deps.pushToast(
+                        "success",
+                        cnt > 0
+                          ? "Backup '" + (res.backup_sheet || "Backup") + "' created & consolidated " + cnt + " series!"
+                          : "All series are already unified (backup: " + (res.backup_sheet || "OK") + ")."
+                      );
+                    }
+                    if (typeof deps.loadBootstrap === "function") return deps.loadBootstrap(true);
+                  })
+                  .catch(function (err) {
+                    if (typeof deps.pushToast === "function") {
+                      deps.pushToast("error", err && err.message ? err.message : "Series consolidation failed.");
+                    }
+                  })
+                  .finally(function () {
+                    state.consolidatingSeries = false;
+                    if (typeof deps.render === "function") deps.render();
+                  });
               };
             }
           },
@@ -10130,7 +10250,7 @@
           renderUniversalCatalogCard: function (item, stateObj) {
             var busyPrefix = item.external_id + ":";
             var isBusy = Boolean(stateObj.addingCatalogKey && stateObj.addingCatalogKey.indexOf(busyPrefix) === 0);
-            var matchedRec = SearchMatcherCore.findExactRecord(item, (stateObj.bootstrap && stateObj.bootstrap.records) || []);
+            var matchedRec = SearchMatcherCore.findCanonicalRecord(item, (stateObj.bootstrap && stateObj.bootstrap.records) || []);
             var sheetPillText = "";
             if (matchedRec) {
               if (matchedRec.status === "Plan to Watch") sheetPillText = "Watch Later";
@@ -10613,6 +10733,8 @@
           stripSeasonKey: (t) => window.OmniverseModules.SearchMatcherCore.stripSeasonKey(t),
           findExactRecord: (item, records = state.bootstrap?.records || []) =>
             window.OmniverseModules.SearchMatcherCore.findExactRecord(item, records),
+          findCanonicalRecord: (item, records = state.bootstrap?.records || []) =>
+            window.OmniverseModules.SearchMatcherCore.findCanonicalRecord(item, records),
           findMatchingRecord: (item, records = state.bootstrap?.records || []) =>
             window.OmniverseModules.SearchMatcherCore.findExactRecord(item, records),
           isExcludedByUnwatchedDefault: () => false,
@@ -12015,7 +12137,7 @@
           },
           openFromCatalog(item) {
             if (!item) return;
-            const existing = SearchMatcher.findExactRecord(item, state.bootstrap?.records || []);
+            const existing = SearchMatcher.findCanonicalRecord(item, state.bootstrap?.records || []);
             if (existing) {
               this.openFromRecord(existing.row_number, item);
               return;
