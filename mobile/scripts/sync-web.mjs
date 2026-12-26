@@ -20,7 +20,12 @@ const SRC_HTML = path.join(ROOT_DIR, 'apps_script', 'Index.html');
 const OUT_HTML = path.join(MOBILE_DIR, 'www', 'index.html');
 const SRC_ICON_192 = path.join(ROOT_DIR, 'pwa', 'icons', 'asta-192.png');
 const SRC_ICON_512 = path.join(ROOT_DIR, 'pwa', 'icons', 'asta-512.png');
+const SRC_OG_BANNER = path.join(ROOT_DIR, 'pwa', 'icons', 'og-banner.png');
 const OUT_ASSETS_DIR = path.join(MOBILE_DIR, 'www', 'assets');
+const LIVE_SITE_URL = 'https://lucifertheking9420.github.io/lucifer_omniverse/';
+const OG_IMAGE_URL = `${LIVE_SITE_URL}assets/og-banner.png`;
+const OG_DESCRIPTION =
+  'Personal Anime OTT &amp; Tracker — Top 10 Discover charts, multi-user Leaderboard, and ad-free streaming.';
 
 function replaceOnce(src, target, replacement, label) {
   const idx = src.indexOf(target);
@@ -41,7 +46,22 @@ export function buildMobileHtml(rawHtml) {
       '    <title>Anime Tracker — Lucifer Omniverse</title>',
     '    <link rel="icon" type="image/png" href="./assets/asta-192.png" />\n' +
       '    <link rel="apple-touch-icon" href="./assets/asta-192.png" />\n' +
-      '    <title>Lucifer Omniverse</title>',
+      '    <title>Lucifer Omniverse</title>\n' +
+      `    <meta name="description" content="${OG_DESCRIPTION}" />\n` +
+      '    <meta property="og:type" content="website" />\n' +
+      '    <meta property="og:site_name" content="Lucifer Omniverse" />\n' +
+      `    <meta property="og:url" content="${LIVE_SITE_URL}" />\n` +
+      '    <meta property="og:title" content="Lucifer Omniverse" />\n' +
+      `    <meta property="og:description" content="${OG_DESCRIPTION}" />\n` +
+      `    <meta property="og:image" content="${OG_IMAGE_URL}" />\n` +
+      '    <meta property="og:image:type" content="image/png" />\n' +
+      '    <meta property="og:image:width" content="1200" />\n' +
+      '    <meta property="og:image:height" content="630" />\n' +
+      '    <meta property="og:image:alt" content="Lucifer Omniverse — Personal Anime OTT &amp; Tracker" />\n' +
+      '    <meta name="twitter:card" content="summary_large_image" />\n' +
+      '    <meta name="twitter:title" content="Lucifer Omniverse" />\n' +
+      `    <meta name="twitter:description" content="${OG_DESCRIPTION}" />\n` +
+      `    <meta name="twitter:image" content="${OG_IMAGE_URL}" />`,
     'head icons & title'
   );
 
@@ -817,6 +837,9 @@ function main() {
   }
   if (fs.existsSync(SRC_ICON_512)) {
     fs.copyFileSync(SRC_ICON_512, path.join(OUT_ASSETS_DIR, 'asta-512.png'));
+  }
+  if (fs.existsSync(SRC_OG_BANNER)) {
+    fs.copyFileSync(SRC_OG_BANNER, path.join(OUT_ASSETS_DIR, 'og-banner.png'));
   }
 
   console.log(`Synced mobile/www/index.html (${inlineScriptCount} inline scripts syntax-checked)`);

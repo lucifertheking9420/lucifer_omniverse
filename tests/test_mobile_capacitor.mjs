@@ -567,12 +567,29 @@ test('Capacitor Android project, Manifest, WebChromeClient, Asta icons, and GitH
   assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'mipmap-xxxhdpi', 'ic_launcher_foreground.png')));
   assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'drawable', 'splash.png')));
   assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'www', 'assets', 'asta-192.png')));
+  assert.ok(fs.existsSync(path.join(MOBILE_DIR, 'www', 'assets', 'og-banner.png')));
   assert.equal(
     fs.existsSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'res', 'drawable-v24', 'ic_launcher_foreground.xml')),
     false
   );
 
   const mobileHtml = fs.readFileSync(MOBILE_HTML_PATH, 'utf8');
+  const headSection = mobileHtml.split('</head>')[0];
+  [
+    '<meta property="og:type" content="website" />',
+    '<meta property="og:url" content="https://lucifertheking9420.github.io/lucifer_omniverse/" />',
+    '<meta property="og:title" content="Lucifer Omniverse" />',
+    '<meta property="og:description" content="Personal Anime OTT &amp; Tracker — Top 10 Discover charts, multi-user Leaderboard, and ad-free streaming." />',
+    '<meta property="og:image" content="https://lucifertheking9420.github.io/lucifer_omniverse/assets/og-banner.png" />',
+    '<meta property="og:image:width" content="1200" />',
+    '<meta property="og:image:height" content="630" />',
+    '<meta name="twitter:card" content="summary_large_image" />',
+    '<meta name="twitter:title" content="Lucifer Omniverse" />',
+    '<meta name="twitter:description" content="Personal Anime OTT &amp; Tracker — Top 10 Discover charts, multi-user Leaderboard, and ad-free streaming." />',
+    '<meta name="twitter:image" content="https://lucifertheking9420.github.io/lucifer_omniverse/assets/og-banner.png" />',
+  ].forEach((tag) => {
+    assert.ok(headSection.includes(tag), `Expected meta tag in <head>: ${tag}`);
+  });
   [
     'id="tap-zone-left"',
     'id="tap-zone-center"',

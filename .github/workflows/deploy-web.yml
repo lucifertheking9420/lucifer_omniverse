@@ -9,6 +9,7 @@ on:
       - "apps_script/Index.html"
       - "mobile/www/**"
       - "mobile/scripts/sync-web.mjs"
+      - "pwa/icons/og-banner.png"
       - ".github/workflows/deploy-web.yml"
 
 permissions:
