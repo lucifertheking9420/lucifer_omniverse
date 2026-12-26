@@ -1595,4 +1595,12 @@ test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay 
   assert.equal(minimized, 0);
   assert.equal(win.MobileNativeUX.handleHardwareBack(), 'minimize');
   assert.equal(minimized, 1);
+
+  // Verify OfflineDownloaderPlugin exists and is registered in MainActivity.java
+  const pluginPath = path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'lucifer', 'omniverse', 'OfflineDownloaderPlugin.java');
+  assert.ok(fs.existsSync(pluginPath), 'OfflineDownloaderPlugin.java must exist');
+  const mainAct = fs.readFileSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'lucifer', 'omniverse', 'MainActivity.java'), 'utf8');
+  assert.ok(mainAct.includes('registerPlugin(OfflineDownloaderPlugin.class)'), 'MainActivity must register OfflineDownloaderPlugin');
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  assert.ok(indexHtml.indexOf('id: "leaderboard"') < indexHtml.indexOf('id: "downloads"'), 'Leaderboard must be first in Chrome-style Hub menu');
 });

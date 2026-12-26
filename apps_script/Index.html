@@ -4714,6 +4714,63 @@
         display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;
         font-variant-numeric: tabular-nums;
       }
+      /* Chrome-style vertical Omniverse Hub Menu & Offline Downloads */
+      .omni-menu-backdrop {
+        position: fixed; inset: 0; z-index: 9980;
+        background: rgba(0, 0, 0, 0.56); backdrop-filter: blur(4px);
+      }
+      .omni-menu-backdrop.hidden { display: none !important; }
+      .omni-chrome-menu {
+        position: fixed; right: 12px; bottom: calc(134px + var(--nav-bar-height, 0px));
+        width: min(300px, calc(100vw - 24px)); z-index: 9985;
+        background: #0d111a; border: 1px solid rgba(255,255,255,0.12);
+        border-radius: 20px; overflow: hidden;
+        box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(34,211,238,0.10);
+        animation: omniMenuPop 160ms ease-out;
+      }
+      body.has-mini-resume .omni-chrome-menu {
+        bottom: calc(210px + var(--nav-bar-height, 0px));
+      }
+      @keyframes omniMenuPop {
+        from { opacity: 0; transform: translateY(10px) scale(0.96); }
+        to { opacity: 1; transform: translateY(0) scale(1); }
+      }
+      .omni-chrome-quick {
+        display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
+        padding: 12px 10px 10px; background: rgba(255,255,255,0.03);
+        border-bottom: 1px solid rgba(255,255,255,0.08);
+      }
+      .omni-quick-btn {
+        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+        background: transparent; border: 0; color: #e2e8f0; cursor: pointer;
+        font-size: 10px; font-weight: 700; min-height: 48px; padding: 4px;
+      }
+      .omni-quick-circle {
+        width: 38px; height: 38px; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12);
+        font-size: 15px; color: #f8fafc;
+      }
+      .omni-menu-list { display: flex; flex-direction: column; padding: 4px 0; }
+      .omni-menu-row {
+        width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        min-height: 46px; padding: 10px 16px; background: transparent; border: 0;
+        border-bottom: 1px solid rgba(255,255,255,0.06);
+        color: #f1f5f9; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer;
+      }
+      .omni-menu-row:last-child { border-bottom: 0; }
+      .omni-menu-row:active { background: rgba(34,211,238,0.12); }
+      .omni-menu-row-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
+      .omni-menu-ico { width: 22px; text-align: center; font-size: 16px; flex-shrink: 0; }
+      .omni-dl-bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.10); overflow: hidden; margin-top: 6px; }
+      .omni-dl-fill { height: 100%; background: linear-gradient(90deg, #06b6d4, #e11d48); border-radius: 999px; }
+      .omni-offline-player {
+        position: fixed; inset: 0; z-index: 9998; background: #000000;
+        display: flex; flex-direction: column;
+        padding: calc(var(--safe-top, 36px) + 6px) 0 calc(10px + var(--nav-bar-height, 0px));
+      }
+      .omni-offline-player.hidden { display: none !important; }
+      .omni-offline-player video { width: 100%; flex: 1; background: #000; }
     </style>
   </head>
   <body>
@@ -5125,10 +5182,204 @@
           } catch (_e) { _omniHistoryLock = false; }
         }
 
-        // Self-Service Hub (Sprint 3) + Wrapped/Achievements/Surprise Me (Sprint 6)
+        // Offline Downloads Bridge + Progress/Leaderboard Queue
+        var OFFLINE_QUEUE_KEY = "omni_offline_progress_queue_v1";
+        function fmtBytes(bytes) {
+          var b = Number(bytes) || 0;
+          if (b >= 1073741824) return (b / 1073741824).toFixed(2) + " GB";
+          if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB";
+          if (b >= 1024) return Math.round(b / 1024) + " KB";
+          return b + " B";
+        }
+        function getOfflinePlugin() {
+          return (win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.OfflineDownloader) || null;
+        }
+        var OfflineManager = {
+          _downloads: [],
+          _totalBytes: 0,
+          _listenerAttached: false,
+          _playing: null,
+          isAvailable: function () { return Boolean(getOfflinePlugin()); },
+          attachListener: function () {
+            if (this._listenerAttached) return;
+            var p = getOfflinePlugin();
+            if (!p || typeof p.addListener !== "function") return;
+            this._listenerAttached = true;
+            var self = this;
+            p.addListener("downloadProgress", function (ev) {
+              if (!ev || !ev.id) return;
+              var found = false;
+              for (var i = 0; i < self._downloads.length; i++) {
+                if (self._downloads[i].id === ev.id) {
+                  Object.assign(self._downloads[i], ev);
+                  found = true;
+                  break;
+                }
+              }
+              if (!found) self._downloads.unshift(Object.assign({}, ev));
+              if (ev.status === "completed") void self.refresh();
+              else if (SelfServiceHub._open && SelfServiceHub._tab === "downloads") SelfServiceHub.render();
+            });
+          },
+          refresh: function () {
+            this.attachListener();
+            var p = getOfflinePlugin();
+            if (!p) return Promise.resolve({ downloads: [], totalBytes: 0 });
+            var self = this;
+            return Promise.resolve(p.listDownloads())
+              .then(function (res) {
+                self._downloads = (res && Array.isArray(res.downloads)) ? res.downloads : [];
+                self._totalBytes = Number((res && res.totalBytes) || 0);
+                if (SelfServiceHub._open && SelfServiceHub._tab === "downloads") SelfServiceHub.render();
+                return res;
+              })
+              .catch(function () { return { downloads: self._downloads, totalBytes: self._totalBytes }; });
+          },
+          getQueue: function () {
+            try { return JSON.parse(win.localStorage.getItem(OFFLINE_QUEUE_KEY) || "[]"); } catch (_e) { return []; }
+          },
+          enqueueProgress: function (entry) {
+            try {
+              var q = this.getQueue();
+              q.push(Object.assign({ queuedAt: new Date().toISOString() }, entry || {}));
+              win.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(q.slice(-100)));
+            } catch (_e) {}
+          },
+          flushQueue: function () {
+            if (win.navigator && win.navigator.onLine === false) return Promise.resolve(0);
+            var q = this.getQueue();
+            if (!q.length) return Promise.resolve(0);
+            var remaining = [];
+            var flushed = 0;
+            return q.reduce(function (chain, item) {
+              return chain.then(function () {
+                var action = item.mediaType === "movie" ? "updateMovie" : "updateAnime";
+                return callBackend(action, [{
+                  rowNumber: item.rowNumber || 0,
+                  expectedName: item.title,
+                  episode_watching_now: item.nextEp,
+                  status: item.status,
+                  durationMinutes: item.durationMinutes || (item.mediaType === "movie" ? 110 : 24),
+                  source: "player",
+                  liveWatch: true,
+                }]).then(function () { flushed += 1; })
+                  .catch(function () { remaining.push(item); });
+              });
+            }, Promise.resolve()).then(function () {
+              try { win.localStorage.setItem(OFFLINE_QUEUE_KEY, JSON.stringify(remaining)); } catch (_e) {}
+              return flushed;
+            });
+          },
+          mountPlayerDownloadButton: function () {
+            var self = this;
+            if (typeof MutationObserver === "undefined" || !doc.body) return;
+            var tryMount = function () {
+              var ctrl = doc.getElementById("watch-player-controls") || doc.querySelector(".player-topbar-actions");
+              if (!ctrl || doc.getElementById("omni-player-dl-btn")) return;
+              var btn = doc.createElement("button");
+              btn.id = "omni-player-dl-btn";
+              btn.type = "button";
+              btn.className = "omni-btn";
+              btn.style.cssText = "min-height:32px;padding:3px 10px;font-size:11px;";
+              btn.textContent = "⬇ Save";
+              btn.onclick = function () {
+                var pl = getOfflinePlugin();
+                if (!pl) { win.alert("Offline downloads require the Android APK."); return; }
+                var vid = doc.querySelector("#watch-player-overlay video, video");
+                var src = (vid && (vid.currentSrc || vid.getAttribute("src"))) || "";
+                if (!src || !/^https?:\/\//i.test(src) || !/\.(m3u8|mp4)(\?|$)/i.test(src)) {
+                  win.alert("Iframe stream — offline download unavailable for this server.");
+                  return;
+                }
+                var tEl = doc.querySelector("#watch-player-title, .player-title");
+                var title = (tEl && tEl.textContent ? tEl.textContent.trim() : "Episode");
+                var id = "dl_" + title.replace(/[^A-Za-z0-9]/g, "_").slice(0, 32) + "_" + Date.now();
+                Promise.resolve(pl.startDownload({
+                  id: id,
+                  title: title,
+                  episode: 1,
+                  audioMode: "sub",
+                  mediaType: "anime",
+                  streamUrl: src,
+                  referer: "https://megaplay.buzz/",
+                  origin: "https://megaplay.buzz",
+                })).then(function () {
+                  btn.textContent = "✓ Saved Q";
+                  void self.refresh();
+                }).catch(function (e) { win.alert(e && e.message ? e.message : "Download failed."); });
+              };
+              ctrl.appendChild(btn);
+            };
+            var mo = new MutationObserver(tryMount);
+            mo.observe(doc.body, { childList: true, subtree: true });
+          },
+          playOffline: function (item) {
+            if (!item || !item.localPlayUrl) return;
+            this._playing = item;
+            var overlay = ensureEl("omni-offline-player", "omni-offline-player hidden");
+            if (!overlay) return;
+            overlay.classList.remove("hidden");
+            var subTrack = item.localSubtitleUrl
+              ? '<track kind="subtitles" srclang="en" label="English" src="' + esc(item.localSubtitleUrl) + '" default />'
+              : '';
+            overlay.innerHTML =
+              '<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;gap:8px;">' +
+              '<div style="min-width:0;"><div style="font-size:14px;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(item.title) + '</div>' +
+              '<div style="font-size:11px;color:#94a3b8;">Offline · Ep ' + esc(item.episode || 1) + ' · ' + esc(String(item.audioMode || "sub").toUpperCase()) + '</div></div>' +
+              '<div style="display:flex;gap:6px;">' +
+              '<button id="omni-off-mark" type="button" class="omni-btn omni-btn-primary" style="min-height:36px;padding:4px 10px;">✓ Mark Watched</button>' +
+              '<button id="omni-off-close" type="button" class="omni-btn" style="min-height:36px;padding:4px 10px;">✕</button></div></div>' +
+              '<video id="omni-off-video" controls autoplay playsinline>' + subTrack + '</video>';
+            var vid = doc.getElementById("omni-off-video");
+            var self = this;
+            var recordDone = function () {
+              var mins = (vid && isFinite(vid.duration) && vid.duration >= 60) ? Math.round(vid.duration / 60) : (item.durationMinutes || 24);
+              self.enqueueProgress({
+                title: item.title,
+                rowNumber: item.rowNumber || 0,
+                mediaType: item.mediaType || "anime",
+                nextEp: Number(item.episode) || 1,
+                status: item.mediaType === "movie" ? "Completed" : undefined,
+                durationMinutes: mins,
+              });
+              void self.flushQueue();
+            };
+            if (vid) {
+              var url = item.localPlayUrl;
+              if (/\.m3u8(\?|$)/i.test(url) && win.Hls && win.Hls.isSupported()) {
+                try {
+                  var hls = new win.Hls({ enableWorker: false });
+                  hls.loadSource(url);
+                  hls.attachMedia(vid);
+                  vid._omniHls = hls;
+                } catch (_he) { vid.src = url; }
+              } else {
+                vid.src = url;
+              }
+              vid.onended = function () { recordDone(); };
+            }
+            doc.getElementById("omni-off-mark").onclick = function () { recordDone(); win.alert("Progress queued! Syncs to Sheet & Leaderboard automatically when online."); };
+            doc.getElementById("omni-off-close").onclick = function () { self.closePlayer(); };
+          },
+          closePlayer: function () {
+            this._playing = null;
+            var el = doc.getElementById("omni-offline-player");
+            if (!el) return;
+            var vid = doc.getElementById("omni-off-video");
+            if (vid) {
+              try { vid.pause(); } catch (_e) {}
+              try { if (vid._omniHls) vid._omniHls.destroy(); } catch (_e2) {}
+              vid.removeAttribute("src");
+            }
+            el.classList.add("hidden");
+          },
+        };
+
+        // Self-Service Hub: Chrome-style vertical menu + dedicated full-screen sub-views
         var SelfServiceHub = {
-          _tab: "profile",
+          _tab: "leaderboard",
           _open: false,
+          _menuOpen: false,
           _historyPushed: false,
           _statusMsg: "",
           _leaderboard: null,
@@ -5136,8 +5387,105 @@
           _lbSort: "hours",
           _lbLoading: false,
           _lbError: "",
-          isOpen: function () { return Boolean(this._open); },
+          isOpen: function () { return Boolean(this._open || this._menuOpen); },
+          isMenuOpen: function () { return Boolean(this._menuOpen); },
+          isSubViewOpen: function () { return Boolean(this._open); },
           getTab: function () { return this._tab; },
+          openMenu: function () {
+            if (this._menuOpen) { this.closeMenu(); return; }
+            this._menuOpen = true;
+            if (!this._historyPushed) this._historyPushed = pushOverlayHistory("hub");
+            this.renderMenu();
+            void OfflineManager.refresh();
+          },
+          closeMenu: function (fromPopState) {
+            if (!this._menuOpen) return;
+            this._menuOpen = false;
+            var bd = doc.getElementById("omni-menu-backdrop");
+            if (bd) bd.classList.add("hidden");
+            if (!this._open && this._historyPushed) {
+              this._historyPushed = false;
+              if (!fromPopState) popOverlayHistory("hub");
+            }
+          },
+          renderMenu: function () {
+            var self = this;
+            var bd = ensureEl("omni-menu-backdrop", "omni-menu-backdrop hidden");
+            if (!bd) return;
+            if (!this._menuOpen) { bd.classList.add("hidden"); return; }
+            bd.classList.remove("hidden");
+            var admUnread = (win.OmniverseModules && win.OmniverseModules.AdminConsole && win.OmniverseModules.AdminConsole._unreadFeedback) || 0;
+            var dlCount = (OfflineManager._downloads || []).filter(function (d) { return d.status === "completed" || d.status === "downloading"; }).length;
+            var rows = [
+              { id: "leaderboard", icon: "🏆", label: "Leaderboard", badge: "" },
+              { id: "downloads", icon: "⬇", label: "Downloads", badge: dlCount > 0 ? String(dlCount) : "" },
+              { id: "profile", icon: "👤", label: "Profile", badge: "" },
+              { id: "wrapped", icon: "✨", label: "Wrapped & Achievements", badge: "" },
+              { id: "tools", icon: "⏱", label: "Timer & Notes", badge: "" },
+              { id: "feedback", icon: "💬", label: "Feedback & Bug Report", badge: "" },
+              { id: "help", icon: "❓", label: "Help & News", badge: "" },
+            ];
+            if (isAdminUser()) {
+              rows.push({ id: "admin", icon: "🛡", label: "Admin Command Center", badge: admUnread > 0 ? String(admUnread) : "", errBadge: admUnread > 0 });
+            }
+            bd.innerHTML =
+              '<div class="omni-chrome-menu" id="omni-chrome-menu-card" role="menu">' +
+              '<div class="omni-chrome-quick">' +
+              '<button type="button" class="omni-quick-btn" id="omni-qk-refresh"><span class="omni-quick-circle">↻</span><span>Refresh</span></button>' +
+              '<button type="button" class="omni-quick-btn" id="omni-qk-surprise"><span class="omni-quick-circle">🎲</span><span>Surprise</span></button>' +
+              '<button type="button" class="omni-quick-btn" id="omni-qk-export"><span class="omni-quick-circle">⤓</span><span>Export</span></button>' +
+              '<button type="button" class="omni-quick-btn" id="omni-qk-close"><span class="omni-quick-circle">✕</span><span>Close</span></button>' +
+              '</div>' +
+              '<div class="omni-menu-list">' +
+              rows.map(function (r) {
+                var badgeHtml = r.badge
+                  ? '<span class="omni-badge ' + (r.errBadge ? "omni-badge-err" : "") + '">' + esc(r.badge) + '</span>'
+                  : '<span style="color:#64748b;font-size:15px;">›</span>';
+                return '<button type="button" class="omni-menu-row" data-omni-menu="' + r.id + '">' +
+                  '<span class="omni-menu-row-left"><span class="omni-menu-ico">' + r.icon + '</span><span>' + esc(r.label) + '</span></span>' +
+                  badgeHtml + '</button>';
+              }).join("") +
+              '</div></div>';
+
+            bd.onclick = function (e) { if (e.target === bd) self.closeMenu(); };
+            doc.getElementById("omni-qk-close").onclick = function () { self.closeMenu(); };
+            doc.getElementById("omni-qk-refresh").onclick = function () {
+              self.closeMenu();
+              var refBtn = doc.getElementById("header-refresh-btn") || doc.getElementById("refresh-btn");
+              if (refBtn && typeof refBtn.click === "function") refBtn.click();
+              else if (win.location && win.location.reload) win.location.reload();
+            };
+            doc.getElementById("omni-qk-surprise").onclick = function () {
+              self.closeMenu(true);
+              var st = self.computeStats();
+              var pool = st.recs.filter(function (r) { return r.status === "Plan to Watch"; });
+              if (!pool.length) pool = st.recs;
+              var pick = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
+              self._statusMsg = pick ? ("🎲 Tonight's pick: " + pick.name) : "Add an anime first!";
+              self.open("profile");
+            };
+            doc.getElementById("omni-qk-export").onclick = function () {
+              self.closeMenu();
+              callBackend("exportMyWatchlist", []).then(function (r) {
+                downloadJson("omniverse-my-watchlist.json", r);
+              }).catch(function () {});
+            };
+            bd.querySelectorAll("[data-omni-menu]").forEach(function (btn) {
+              btn.onclick = function () {
+                var target = btn.getAttribute("data-omni-menu");
+                if (target === "admin") {
+                  self._menuOpen = false;
+                  bd.classList.add("hidden");
+                  self._historyPushed = false;
+                  if (win.OmniverseModules && win.OmniverseModules.AdminConsole) win.OmniverseModules.AdminConsole.open("users");
+                  return;
+                }
+                self._menuOpen = false;
+                bd.classList.add("hidden");
+                self.open(target);
+              };
+            });
+          },
           loadLeaderboard: function () {
             var self = this;
             this._lbLoading = true;
@@ -5149,39 +5497,52 @@
               .finally(function () { self._lbLoading = false; self.render(); });
           },
           open: function (tab) {
-            var wasOpen = this._open;
+            var wasOpen = this._open || this._menuOpen;
+            this._menuOpen = false;
+            var bd = doc.getElementById("omni-menu-backdrop");
+            if (bd) bd.classList.add("hidden");
             if (tab) this._tab = tab;
             this._open = true;
-            this._statusMsg = "";
             if (!wasOpen && !this._historyPushed) {
               this._historyPushed = pushOverlayHistory("hub");
             }
             this.render();
-            if (this._tab === "leaderboard") {
-              this.loadLeaderboard();
-            }
+            if (this._tab === "leaderboard") this.loadLeaderboard();
+            else if (this._tab === "downloads") void OfflineManager.refresh();
           },
           handleBack: function (fromPopState) {
-            if (!this._open) return "";
-            if (this._tab && this._tab !== "profile") {
-              this._tab = "profile";
-              this._statusMsg = "";
+            if (OfflineManager._playing) {
+              OfflineManager.closePlayer();
+              return "offline-player";
+            }
+            if (this._open) {
+              this._open = false;
+              var el = doc.getElementById("omni-hub-overlay");
+              if (el) el.classList.add("hidden");
+              this._menuOpen = true;
               if (fromPopState && this._historyPushed) {
                 this._historyPushed = pushOverlayHistory("hub");
               }
-              this.render();
-              return "hub-tab";
+              this.renderMenu();
+              return "hub-subview";
             }
-            this.close(Boolean(fromPopState));
-            return "hub";
+            if (this._menuOpen) {
+              this.closeMenu(Boolean(fromPopState));
+              return "hub-menu";
+            }
+            return "";
           },
           close: function (fromPopState) {
-            if (!this._open) return;
+            var wasAny = this._open || this._menuOpen;
+            if (!wasAny) return;
             this._open = false;
-            var hadHist = this._historyPushed;
-            this._historyPushed = false;
+            this._menuOpen = false;
             var el = doc.getElementById("omni-hub-overlay");
             if (el) el.classList.add("hidden");
+            var bd = doc.getElementById("omni-menu-backdrop");
+            if (bd) bd.classList.add("hidden");
+            var hadHist = this._historyPushed;
+            this._historyPushed = false;
             if (hadHist && !fromPopState) {
               popOverlayHistory("hub");
             }
@@ -5333,6 +5694,41 @@
                 (bms.length ? '<div style="margin-top:10px;">' + bms.slice(0, 8).map(function (b) {
                   return '<div style="font-size:11px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><strong>' + esc(b.title) + '</strong> · Ep ' + esc(b.ep) + ' — ' + esc(b.note) + '</div>';
                 }).join("") + '</div>' : '') + '</div>';
+            } else if (this._tab === "downloads") {
+              var dls = OfflineManager._downloads || [];
+              var active = dls.filter(function (d) { return d.status === "queued" || d.status === "downloading"; });
+              var done = dls.filter(function (d) { return d.status === "completed"; });
+              var used = fmtBytes(OfflineManager._totalBytes || 0);
+              var pctUsed = Math.min(100, Math.round(((OfflineManager._totalBytes || 0) / (2 * 1073741824)) * 100));
+              body +=
+                '<div class="omni-sprint-card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;"><strong>Offline Storage</strong><span class="omni-badge">' + esc(used) + ' used</span></div>' +
+                '<div class="omni-dl-bar"><div class="omni-dl-fill" style="width:' + pctUsed + '%;"></div></div>' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;">' +
+                '<span style="font-size:11px;color:#94a3b8;">' + done.length + ' saved • 0 Worker quota</span>' +
+                (dls.length ? '<button id="omni-dl-clear" type="button" class="omni-btn omni-btn-danger" style="min-height:34px;padding:4px 10px;">Clear All</button>' : '') +
+                '</div></div>' +
+                (!OfflineManager.isAvailable()
+                  ? '<div class="omni-sprint-card" style="color:#94a3b8;">Offline background downloads require the Lucifer Omniverse Android APK.</div>'
+                  : (active.length
+                      ? '<div class="omni-sprint-card"><strong>Active Downloads</strong>' + active.map(function (d) {
+                          return '<div style="margin-top:8px;padding-top:8px;border-top:1px solid rgba(255,255,255,0.06);">' +
+                            '<div style="display:flex;justify-content:space-between;font-size:12px;"><strong>' + esc(d.title) + ' · Ep ' + esc(d.episode || 1) + '</strong><span>' + esc(d.percent || 0) + '%</span></div>' +
+                            '<div class="omni-dl-bar"><div class="omni-dl-fill" style="width:' + esc(d.percent || 0) + '%;"></div></div>' +
+                            '<button type="button" class="omni-btn omni-btn-danger" style="min-height:32px;padding:3px 10px;margin-top:6px;" data-dl-cancel="' + esc(d.id) + '">Cancel</button></div>';
+                        }).join("") + '</div>'
+                      : '') +
+                    (!done.length
+                      ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">No offline episodes saved yet. Tap <strong>⬇ Save</strong> in the Episode Player when a direct .m3u8/.mp4 stream is active.</div>'
+                      : done.map(function (d) {
+                          return '<div class="omni-sprint-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+                            '<div style="min-width:0;"><div style="font-weight:800;font-size:13px;">' + esc(d.title) + '</div>' +
+                            '<div style="font-size:11px;color:#94a3b8;">Ep ' + esc(d.episode || 1) + ' · ' + esc(fmtBytes(d.totalBytes || d.bytesDownloaded || 0)) + ' · ' + esc(String(d.audioMode || "sub").toUpperCase()) + '</div></div>' +
+                            '<div style="display:flex;gap:6px;">' +
+                            '<button type="button" class="omni-btn omni-btn-primary" style="min-height:36px;padding:4px 10px;" data-dl-play="' + esc(d.id) + '">▶ Play</button>' +
+                            '<button type="button" class="omni-btn omni-btn-danger" style="min-height:36px;padding:4px 10px;" data-dl-del="' + esc(d.id) + '">✕</button>' +
+                            '</div></div></div>';
+                        }).join("")));
             } else if (this._tab === "help") {
               body +=
                 '<div class="omni-sprint-card"><strong>What\'s New (v2.0 OTT Upgrade)</strong><ul style="margin:6px 0 0 18px;font-size:12px;color:#cbd5e1;line-height:1.6;">' +
@@ -5342,22 +5738,48 @@
                 '<div class="omni-sprint-card"><strong>Help / FAQ</strong><p style="font-size:12px;color:#94a3b8;line-height:1.5;">Each user receives a private isolated watchlist tab. Progress saves automatically to your tab via Google Apps Script. If a stream buffer stalls, switch server or toggle Proxy in settings.</p></div>';
             }
 
+            var subTitles = {
+              leaderboard: "Leaderboard",
+              downloads: "Offline Downloads",
+              profile: "Profile",
+              wrapped: "Wrapped & Achievements",
+              tools: "Timer & Notes",
+              feedback: "Feedback & Bug Report",
+              help: "Help & News",
+            };
             el.innerHTML =
-              '<div class="omni-sprint-header"><div><strong>Omniverse Hub</strong><div style="font-size:11px;color:#94a3b8;">Profile • Feedback • Wrapped • Help</div></div>' +
-              '<button id="omni-hub-close" type="button" class="omni-btn">✕ Close</button></div>' +
-              '<div class="omni-sprint-tabs">' +
-              ["profile", "leaderboard", "feedback", "wrapped", "tools", "help"].map(function (t) {
-                var labels = { profile: "Profile", leaderboard: "Board", feedback: "Feedback", wrapped: "Wrapped", tools: "Timer", help: "Help" };
-                return '<button type="button" class="omni-btn ' + (self._tab === t ? "omni-btn-primary" : "") + '" data-hub-tab="' + t + '">' + labels[t] + '</button>';
-              }).join("") + '</div>' + body;
+              '<div class="omni-sprint-header">' +
+              '<div style="display:flex;align-items:center;gap:8px;">' +
+              '<button id="omni-hub-back" type="button" class="omni-btn" style="min-height:38px;padding:4px 10px;">← Menu</button>' +
+              '<strong>' + esc(subTitles[this._tab] || "Omniverse Hub") + '</strong></div>' +
+              '<button id="omni-hub-close" type="button" class="omni-btn" style="min-height:38px;padding:4px 10px;">✕</button></div>' +
+              body;
 
+            doc.getElementById("omni-hub-back").onclick = function () { self.handleBack(false); };
             doc.getElementById("omni-hub-close").onclick = function () { self.close(); };
-            el.querySelectorAll("[data-hub-tab]").forEach(function (b) {
+            var dlClear = doc.getElementById("omni-dl-clear");
+            if (dlClear) dlClear.onclick = function () {
+              if (!win.confirm("Delete ALL offline downloaded episodes?")) return;
+              var pl = getOfflinePlugin();
+              if (pl) Promise.resolve(pl.clearAllDownloads()).then(function () { return OfflineManager.refresh(); });
+            };
+            el.querySelectorAll("[data-dl-cancel]").forEach(function (b) {
               b.onclick = function () {
-                self._tab = b.getAttribute("data-hub-tab");
-                self._statusMsg = "";
-                if (self._tab === "leaderboard") self.loadLeaderboard();
-                else self.render();
+                var pl = getOfflinePlugin();
+                if (pl) Promise.resolve(pl.cancelDownload({ id: b.getAttribute("data-dl-cancel") })).then(function () { return OfflineManager.refresh(); });
+              };
+            });
+            el.querySelectorAll("[data-dl-del]").forEach(function (b) {
+              b.onclick = function () {
+                var pl = getOfflinePlugin();
+                if (pl) Promise.resolve(pl.deleteDownload({ id: b.getAttribute("data-dl-del") })).then(function () { return OfflineManager.refresh(); });
+              };
+            });
+            el.querySelectorAll("[data-dl-play]").forEach(function (b) {
+              b.onclick = function () {
+                var id = b.getAttribute("data-dl-play");
+                var item = (OfflineManager._downloads || []).find(function (d) { return d.id === id; });
+                if (item) OfflineManager.playOffline(item);
               };
             });
             el.querySelectorAll("[data-lb-period]").forEach(function (b) {
@@ -5663,7 +6085,7 @@
           btn.className = "omni-hub-fab";
           btn.setAttribute("aria-label", "Open Omniverse Hub");
           btn.textContent = "✦ Hub";
-          btn.onclick = function () { SelfServiceHub.open("profile"); };
+          btn.onclick = function () { SelfServiceHub.openMenu(); };
           doc.body.appendChild(btn);
         }
 
@@ -5706,6 +6128,7 @@
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
+          OfflineManager: OfflineManager,
           AdminSuite: AdminSuite,
           PlayerExtras: PlayerExtras,
           VoiceSearch: VoiceSearch,
@@ -5722,6 +6145,12 @@
             PlayerExtras.attachPostMessageProbe();
             bindSprintPopState();
             wrapMobileClientDuration();
+            OfflineManager.attachListener();
+            OfflineManager.mountPlayerDownloadButton();
+            void OfflineManager.flushQueue();
+            if (typeof win.addEventListener === "function") {
+              win.addEventListener("online", function () { void OfflineManager.flushQueue(); });
+            }
           },
         };
         if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { win.OmniverseSprintModules.init(); });
