@@ -1942,3 +1942,63 @@ test('getWatchProxyConfig reports non-secret proxyStatusReason across all branch
   assert.equal(readyAdmin.proxyStatusReason, 'READY_SIGNED');
   assert.equal(readyAdmin.proxyToken.includes('super-secret'), false);
 });
+
+test('iOS Mode A removes custom overlays, delegates fullscreen to webkitEnterFullscreen, and keeps native <track> captions without touching Android', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  assert.ok(indexHtml.includes('.player-stage.is-ios-native-hls #player-controls-bar'));
+  assert.ok(indexHtml.includes('.player-stage.is-ios-native-hls #player-gesture-layer'));
+  assert.ok(indexHtml.includes('display: none !important;'));
+
+  const m = indexHtml.match(/var PlayerHelpers = \{([\s\S]*?\n          mountIosNativeHls:[\s\S]*?\n          \},)/);
+  assert.ok(m);
+
+  let scrolledTo = null;
+  const ios = vm.runInNewContext(`({ ${m[1]} })`, {
+    win: {
+      scrollY: 320,
+      scrollTo: (_x, y) => { scrolledTo = y; },
+      navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', platform: 'iPhone', maxTouchPoints: 5 },
+    },
+  });
+  const android = vm.runInNewContext(`({ ${m[1]} })`, {
+    win: {
+      Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android' },
+      navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 15)', platform: 'Linux armv8l', maxTouchPoints: 5 },
+    },
+  });
+
+  // Strict platform isolation
+  assert.equal(ios.isIosNativeModeA({}, { playback_mode: 'hls' }, true), true);
+  assert.equal(ios.isIosNativeModeA({}, { playback_mode: 'embed' }, true), false);
+  assert.equal(android.isIosNativeModeA({}, { playback_mode: 'hls' }, true), false);
+
+  // Clean native <video> HTML with proxied <track> and zero custom overlay DOM
+  const track = '<track kind="subtitles" label="English" srclang="en" src="https://w.example/?url=sub.vtt&token=oms_p1.1.a" default />';
+  const html = ios.renderIosNativeVideoHtml(track);
+  assert.ok(html.includes('controls crossorigin="anonymous"'));
+  assert.ok(html.includes('playsinline webkit-playsinline'));
+  assert.ok(html.includes(track));
+  assert.equal(html.includes('player-controls-bar'), false);
+  assert.equal(html.includes('player-gesture-layer'), false);
+
+  // Native webkitEnterFullscreen + webkitbeginfullscreen / webkitendfullscreen scroll restore
+  const listeners = {};
+  let enteredNative = false;
+  const fakeVideo = {
+    webkitEnterFullscreen: () => { enteredNative = true; },
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+  };
+  const st = { player: { isFullscreen: false, cssFullscreen: true, cssLandscape: true } };
+  assert.equal(ios.enterIosNativeFullscreen(fakeVideo, st), true);
+  assert.equal(enteredNative, true);
+  listeners.webkitbeginfullscreen();
+  assert.equal(st.player.isFullscreen, true);
+  assert.equal(st.player.cssFullscreen, false);
+  assert.equal(st.player.cssLandscape, false);
+  listeners.webkitendfullscreen();
+  assert.equal(st.player.isFullscreen, false);
+  assert.equal(scrolledTo, 320);
+
+  // Android never invokes webkitEnterFullscreen through iOS helper
+  assert.equal(android.enterIosNativeFullscreen(fakeVideo, st), false);
+});

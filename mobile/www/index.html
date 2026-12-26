@@ -2513,6 +2513,27 @@
         background: #000;
       }
 
+      /* Strictly iOS Web/PWA Mode A native HLS only — Android never receives .is-ios-native-hls */
+      .player-stage.is-ios-native-hls #player-gesture-layer,
+      .player-stage.is-ios-native-hls .player-top-overlay,
+      .player-stage.is-ios-native-hls #player-unlock-pill,
+      .player-stage.is-ios-native-hls #player-center-cluster,
+      .player-stage.is-ios-native-hls #player-plugin-stage-slot,
+      .player-stage.is-ios-native-hls #player-settings-popover,
+      .player-stage.is-ios-native-hls #player-controls-bar,
+      .player-stage.is-ios-native-hls .stage-ripple {
+        display: none !important;
+        pointer-events: none !important;
+      }
+
+      .player-stage.is-ios-native-hls #watch-video {
+        position: relative;
+        z-index: 5;
+        width: 100%;
+        height: 100%;
+        pointer-events: auto;
+      }
+
       .player-stage:fullscreen,
       .player-stage:-webkit-full-screen,
       .player-stage.is-css-fullscreen,
@@ -11584,13 +11605,78 @@
               };
             }
           },
-          mountIosNativeHls: function (video, mediaUrl, activeSrv, applySeekAndPlay, onFail) {
+          isIosNativeModeA: function (p, activeSrv, useModeA) {
+            return Boolean(this.isIOSWeb() && useModeA && activeSrv && activeSrv.playback_mode === "hls");
+          },
+          bindIosNativeFullscreenEvents: function (video, stateObj) {
+            if (!video || !this.isIOSWeb() || video._iosFsBound) return false;
+            video._iosFsBound = true;
+            video.addEventListener("webkitbeginfullscreen", function () {
+              if (stateObj && stateObj.player) {
+                stateObj.player.isFullscreen = true;
+                stateObj.player.cssFullscreen = false;
+                stateObj.player.cssLandscape = false;
+              }
+            });
+            video.addEventListener("webkitendfullscreen", function () {
+              if (stateObj && stateObj.player) {
+                stateObj.player.isFullscreen = false;
+                stateObj.player.cssFullscreen = false;
+                stateObj.player.cssLandscape = false;
+                var y = Number(stateObj.player._iosSavedScrollY || 0);
+                try {
+                  if (win && typeof win.scrollTo === "function") win.scrollTo(0, y);
+                } catch (_se) {}
+              }
+            });
+            return true;
+          },
+          enterIosNativeFullscreen: function (video, stateObj) {
+            if (!this.isIOSWeb() || !video || typeof video.webkitEnterFullscreen !== "function") return false;
+            this.bindIosNativeFullscreenEvents(video, stateObj);
+            if (stateObj && stateObj.player) {
+              try { stateObj.player._iosSavedScrollY = (win && Number(win.scrollY || 0)) || 0; } catch (_sy) {}
+            }
+            try {
+              video.webkitEnterFullscreen();
+              return true;
+            } catch (_e) {
+              return false;
+            }
+          },
+          buildTracksHtml: function (p, activeSrv, useModeA, isProxyFn, buildProxiedFn) {
+            if (!useModeA || !activeSrv) return "";
+            var prox = Boolean(isProxyFn && isProxyFn());
+            return (activeSrv.subtitles || [])
+              .map(function (tr, idx) {
+                var src = prox ? buildProxiedFn(tr.url, activeSrv.referer, activeSrv.origin) : tr.url;
+                return '<track kind="subtitles" label="' + esc(tr.label) + '" srclang="' + esc(tr.lang) + '" src="' + esc(src) + '" ' + (idx === p.selectedTrackIdx && p.ccEnabled ? "default" : "") + " />";
+              })
+              .join("");
+          },
+          buildStageClass: function (p, isIosNative) {
+            return (
+              "player-stage" +
+              (isIosNative ? " is-ios-native-hls" : "") +
+              (p.aspectFit === "cover" ? " video-fit-cover" : "") +
+              (p.screenLocked ? " is-screen-locked" : "") +
+              (p.isFullscreen ? " is-fullscreen" : "") +
+              (p.cssLandscape ? " is-css-landscape" : "") +
+              (p.cssFullscreen || p.cssLandscape ? " is-css-fullscreen" : "")
+            );
+          },
+          renderIosNativeVideoHtml: function (tracksHtml) {
+            return '<video id="watch-video" playsinline webkit-playsinline controls crossorigin="anonymous">' + String(tracksHtml || "") + "</video>";
+          },
+          mountIosNativeHls: function (video, mediaUrl, activeSrv, applySeekAndPlay, onFail, stateObj) {
             if (!video) return false;
             try {
               video.setAttribute("playsinline", "");
               video.setAttribute("webkit-playsinline", "");
               video.setAttribute("controls", "");
+              video.setAttribute("crossorigin", "anonymous");
             } catch (_e) {}
+            this.bindIosNativeFullscreenEvents(video, stateObj);
             video.src = mediaUrl;
             try { if (typeof video.load === "function") video.load(); } catch (_le) {}
             video.addEventListener("loadedmetadata", applySeekAndPlay, { once: true });
@@ -17138,6 +17224,7 @@
             return PlayerHelpers.enterNativeVideoFullscreen(video, this);
           },
           enter() {
+            if (PlayerHelpers.enterIosNativeFullscreen(document.getElementById("watch-video"), state)) return;
             PlayerHelpers.enterStageFullscreenWithLock(document.getElementById("player-stage"), this, state, PlayerControls);
           },
           exit() {
@@ -17166,6 +17253,7 @@
             this.syncUi();
           },
           toggle() {
+            if (PlayerHelpers.isIOSWeb() && PlayerHelpers.enterIosNativeFullscreen(document.getElementById("watch-video"), state)) return;
             if (this.isActive()) {
               this.exit();
             } else {
@@ -18886,7 +18974,9 @@
               }
             `;
 
-            const stageClassName = `player-stage ${p.aspectFit === "cover" ? "video-fit-cover" : ""} ${p.screenLocked ? "is-screen-locked" : ""} ${p.isFullscreen ? "is-fullscreen" : ""} ${p.cssLandscape ? "is-css-landscape" : ""} ${p.cssFullscreen || p.cssLandscape ? "is-css-fullscreen" : ""}`;
+            const isIosNative = PlayerHelpers.isIosNativeModeA(p, activeSrv, useModeA);
+            const stageClassName = PlayerHelpers.buildStageClass(p, isIosNative);
+            const tracksHtml = PlayerHelpers.buildTracksHtml(p, activeSrv, useModeA, isProxyConfigured, buildProxiedUrl);
             const stageInnerHtml = `
                 ${
                   p.loading
@@ -18906,19 +18996,12 @@
                         </div>
                         ${this.renderSwitchMatchPickerHtml()}
                       </div>`
+                    : isIosNative
+                    ? PlayerHelpers.renderIosNativeVideoHtml(tracksHtml)
                     : useModeA
                     ? `
                       <video id="watch-video" playsinline crossorigin="anonymous">
-                        ${(activeSrv.subtitles || [])
-                          .map((tr, idx) => {
-                            const vttUrl = isProxyConfigured()
-                              ? buildProxiedUrl(tr.url, activeSrv.referer, activeSrv.origin)
-                              : tr.url;
-                            return `<track kind="subtitles" label="${esc(tr.label)}" srclang="${esc(tr.lang)}" src="${esc(vttUrl)}" ${
-                              idx === p.selectedTrackIdx && p.ccEnabled ? "default" : ""
-                            } />`;
-                          })
-                          .join("")}
+                        ${tracksHtml}
                       </video>
                       <div id="player-gesture-layer" class="player-gesture-layer" aria-label="Player gesture surface">
                         <div id="tap-zone-left" class="player-tap-zone left" aria-label="Tap controls or double-tap rewind 10 seconds"></div>
@@ -19245,7 +19328,7 @@
             if (!video) return;
 
             PlayerControls.bindControlBar(video);
-            PlayerGestures.bindStageGestures(video);
+            if (!video.closest?.(".is-ios-native-hls")) PlayerGestures.bindStageGestures(video);
             PlayerControls.syncFromVideo(video);
             PlayerOverlayTimer.onPlaybackStateChange(video);
             PlayerPlugins.notify("onBindMedia", {
@@ -19330,7 +19413,7 @@
             };
 
             if (PlayerHelpers.isIOSWeb() && activeSrv.playback_mode === "hls" && video.canPlayType("application/vnd.apple.mpegurl")) {
-              PlayerHelpers.mountIosNativeHls(video, mediaUrl, activeSrv, applySeekAndPlay, fallbackToEmbedOrNext);
+              PlayerHelpers.mountIosNativeHls(video, mediaUrl, activeSrv, applySeekAndPlay, fallbackToEmbedOrNext, state);
             } else if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {
               const effectiveProxy = getEffectiveProxyConfig();
               const mobileHlsCfg =
