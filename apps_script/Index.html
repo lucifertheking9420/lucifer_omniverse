@@ -4867,7 +4867,7 @@
 
             <div class="header-actions">
               <span id="header-sync-badge" class="header-sync-badge hidden" aria-hidden="true"><span class="sync-spinner" style="width:9px;height:9px;border-width:1.5px;"></span><span>Sync</span></span>
-              <button id="header-admin-btn" type="button" class="icon-btn admin-shield-btn hidden" title="Admin Command Center" aria-label="Admin Command Center">
+              <button id="header-admin-btn" type="button" class="icon-btn admin-shield-btn hidden" style="display:none;" title="Admin Command Center" aria-label="Admin Command Center">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
                 </svg>
@@ -5088,39 +5088,46 @@
             </div>
             <button id="proxy-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>
           </div>
-          <p class="muted-note">
-            Enter your token-locked <code>$0</code> Cloudflare Worker URL &amp; secret token to stream ad-free HLS + WebVTT captions. Leave blank to use Sandboxed Iframe mode.
-          </p>
-          <div id="proxy-test-feedback" class="hidden"></div>
-          <form id="proxy-form" class="form-stack">
-            <label class="field">
-              <span>Cloudflare Worker URL (HTTPS)</span>
-              <input id="proxy-url-input" type="url" placeholder="https://omniverse-hls-proxy.yourname.workers.dev" />
-            </label>
-            <label class="field">
-              <span>Secret Proxy Token (PROXY_TOKEN)</span>
-              <input id="proxy-token-input" type="password" placeholder="Paste your secret Worker token..." autocomplete="off" />
-            </label>
-            <div class="modal-footer">
-              <button id="proxy-test-btn" type="button" class="btn-secondary">Test Proxy</button>
-              <div class="footer-right">
-                <button id="proxy-clear-btn" type="button" class="btn-ghost">Clear</button>
-                <button id="proxy-save-btn" type="submit" class="btn-primary">Save</button>
+          <div id="non-admin-connection-summary" class="form-stack">
+            <div class="alert-success">✓ Connected automatically to Lucifer Omniverse</div>
+            <p class="muted-note" style="margin:0;">Streaming &amp; movie metadata are managed securely server-side after Google Sign-In. No API keys or proxy tokens are required on this device.</p>
+          </div>
+          <details id="admin-advanced-settings" class="hidden" style="display:none;margin-top:8px;">
+            <summary style="cursor:pointer;font-size:12px;font-weight:800;color:var(--cyan);padding:6px 0;">Advanced / Admin Connection Settings</summary>
+            <p id="proxy-admin-note" class="muted-note">
+              Enter your token-locked <code>$0</code> Cloudflare Worker URL &amp; secret token to stream ad-free HLS + WebVTT captions. Leave blank to use Sandboxed Iframe mode.
+            </p>
+            <div id="proxy-test-feedback" class="hidden"></div>
+            <form id="proxy-form" class="form-stack">
+              <label class="field">
+                <span>Cloudflare Worker URL (HTTPS)</span>
+                <input id="proxy-url-input" type="url" placeholder="https://omniverse-hls-proxy.yourname.workers.dev" />
+              </label>
+              <label class="field">
+                <span>Secret Proxy Token (PROXY_TOKEN)</span>
+                <input id="proxy-token-input" type="password" placeholder="Paste your secret Worker token..." autocomplete="off" />
+              </label>
+              <div class="modal-footer">
+                <button id="proxy-test-btn" type="button" class="btn-secondary">Test Proxy</button>
+                <div class="footer-right">
+                  <button id="proxy-clear-btn" type="button" class="btn-ghost">Clear</button>
+                  <button id="proxy-save-btn" type="submit" class="btn-primary">Save</button>
+                </div>
+              </div>
+            </form>
+
+            <div id="tmdb-provider-box" class="form-stack" style="border-top:1px solid var(--border);padding-top:12px;margin-top:12px;">
+              <label class="field">
+                <span>Movies TMDB API Key (Optional • Posters &amp; Info)</span>
+                <input id="tmdb-key-input" type="password" placeholder="Leave blank for zero-key NetMirror fallback" autocomplete="off" />
+              </label>
+              <div id="tmdb-provider-status" class="hero-sub"></div>
+              <div class="btn-group" style="justify-content:flex-end;">
+                <button id="tmdb-clear-btn" type="button" class="btn-ghost">Clear TMDB</button>
+                <button id="tmdb-save-btn" type="button" class="btn-secondary">Save TMDB Key</button>
               </div>
             </div>
-          </form>
-
-          <div id="tmdb-provider-box" class="form-stack" style="border-top:1px solid var(--border);padding-top:12px;margin-top:12px;">
-            <label class="field">
-              <span>Movies TMDB API Key (Optional • Posters &amp; Info)</span>
-              <input id="tmdb-key-input" type="password" placeholder="Leave blank for zero-key NetMirror fallback" autocomplete="off" />
-            </label>
-            <div id="tmdb-provider-status" class="hero-sub"></div>
-            <div class="btn-group" style="justify-content:flex-end;">
-              <button id="tmdb-clear-btn" type="button" class="btn-ghost">Clear TMDB</button>
-              <button id="tmdb-save-btn" type="button" class="btn-secondary">Save TMDB Key</button>
-            </div>
-          </div>
+          </details>
         </div>
       </div>
 
@@ -5174,7 +5181,7 @@
         }
         function isAdminUser() {
           var u = currentUser();
-          return !u || u.role === "admin";
+          return Boolean(u && u.role === "admin");
         }
         function ensureEl(id, cls) {
           var el = doc.getElementById(id);
@@ -10000,14 +10007,14 @@
               '<div><div style="font-size:13px;font-weight:700;">Clear Cached Data</div><div class="hero-sub">Clears cached Sheet bootstrap, release tracker &amp; episode cache (keeps watch history)</div></div>' +
               '<button id="settings-clear-cache-btn" type="button" class="btn-chip btn-chip-cyan">Clear Cache</button>' +
               "</div>" +
-              ((!state || !state.currentUser || state.currentUser.role === "admin")
+              ((state && state.currentUser && state.currentUser.role === "admin")
                 ? '<div class="settings-row">' +
                   '<div><div style="font-size:13px;font-weight:700;">HLS Stream Proxy</div><div class="hero-sub">' +
                   (proxyReady ? "Mode A Ready (Cloudflare Worker configured)" : "Mode B Iframe Fallback") +
                   "</div></div>" +
                   '<button id="settings-open-proxy-btn" type="button" class="btn-ghost">Configure Proxy ⚙</button>' +
                   "</div>"
-                : '<div class="settings-row"><div><div style="font-size:13px;font-weight:700;">Stream Mode</div><div class="hero-sub">Personal isolated mode (admin proxy token stays private)</div></div></div>') +
+                : '<div class="settings-row"><div><div style="font-size:13px;font-weight:700;">Stream Mode</div><div class="hero-sub">Managed automatically server-side (zero manual setup)</div></div></div>') +
               "</div>" +
               (win.OmniverseModules && win.OmniverseModules.AuthGate ? win.OmniverseModules.AuthGate.renderAccountAndAdminHtml(state) : "") +
               Reliability.renderDebugPanelHtml() +
@@ -11936,7 +11943,9 @@
               if (inp) inp.placeholder = cfg && cfg.configured ? "Key saved (enter new key to replace)" : "Leave blank for zero-key NetMirror fallback";
             };
             updateUi(deps.state.movieProviderConfig);
-            deps.gasCall("getMovieProviderConfig", [], "").then(updateUi).catch(function () {});
+            if (deps.state && deps.state.currentUser && deps.state.currentUser.role === "admin") {
+              deps.gasCall("getMovieProviderConfig", [], "").then(updateUi).catch(function () {});
+            }
             if (saveBtn) {
               saveBtn.onclick = function () {
                 var keyVal = inp ? inp.value.trim() : "";
@@ -12277,20 +12286,27 @@
           syncHeaderButton: function () {
             var adminBtn = win && win.document ? win.document.getElementById("header-admin-btn") : null;
             var u = this._hooks.state && this._hooks.state.currentUser;
-            if (u && u.role === "admin" && win.OmniverseModules && win.OmniverseModules.AuthGate) {
+            var isAdmin = Boolean(u && u.role === "admin");
+            if (isAdmin && win.OmniverseModules && win.OmniverseModules.AuthGate) {
               if (u.sheetName !== "Anime Watchlist" || u.status !== "Active" || this._hooks.state.authGateMode === "onboarding") {
                 win.OmniverseModules.AuthGate.enforceAdminSession(u);
               }
             }
             if (!adminBtn) return;
-            adminBtn.classList.toggle("hidden", Boolean(u && u.role !== "admin"));
+            adminBtn.classList.toggle("hidden", !isAdmin);
+            adminBtn.style.display = isAdmin ? "" : "none";
+            if (!isAdmin) {
+              this._unreadFeedback = 0;
+              this.renderUnreadBadge();
+              return;
+            }
             if (!adminBtn._admBound) {
               adminBtn._admBound = true;
               var self = this;
               adminBtn.addEventListener("click", function () { self.open("users"); });
             }
             this.renderUnreadBadge();
-            if ((!u || u.role === "admin") && this._hooks.gasCall && Date.now() - this._badgeCheckedAt > 60000) {
+            if (this._hooks.gasCall && Date.now() - this._badgeCheckedAt > 60000) {
               this._badgeCheckedAt = Date.now();
               this.refreshUnreadBadge();
             }
@@ -12323,7 +12339,7 @@
           getOverlay: function () { return win && win.document ? win.document.getElementById("admin-console-overlay") : null; },
           open: function (tab) {
             var u = this._hooks.state && this._hooks.state.currentUser;
-            if (u && u.role !== "admin") return;
+            if (!u || u.role !== "admin") return;
             this._open = true;
             this._peek = null;
             if (tab) this._tab = tab;
@@ -12693,10 +12709,76 @@
           getOverlay: function () {
             return win && win.document ? win.document.getElementById("auth-gate-overlay") : null;
           },
+          resetClientAdminState: function () {
+            if (this._hooks.state) {
+              this._hooks.state.currentUser = null;
+              this._hooks.state.proxyConfig = { configured: false, proxyUrl: "", proxyToken: "", hasToken: false };
+              this._hooks.state.proxyConfigLoaded = false;
+              this._hooks.state.movieProviderConfig = { configured: false, hasKey: false };
+            }
+            try {
+              var ls = win && win.localStorage;
+              if (ls) {
+                [
+                  "omniverse_bootstrap_cache_v1",
+                  "omniverse_movies_bootstrap_cache_v1",
+                  "omniverse:bootstrap:v1",
+                  "omniverse:movies:bootstrap:v1",
+                  "omniverse_active_tab",
+                  "omniverse_sheet_name",
+                ].forEach(function (k) { ls.removeItem(k); });
+              }
+            } catch (_lsClrErr) {}
+            if (win.OmniverseModules && win.OmniverseModules.AdminConsole) {
+              var adm = win.OmniverseModules.AdminConsole;
+              adm._unreadFeedback = 0;
+              adm._feedback = [];
+              adm._users = [];
+              adm._activity = [];
+              adm._duplicateAdminTabs = [];
+              adm._badgeCheckedAt = 0;
+              adm.close();
+              adm.syncHeaderButton();
+            }
+          },
+          syncProxyModalForRole: function (doc, appState) {
+            if (!doc) return false;
+            var modal = doc.getElementById("proxy-modal");
+            if (modal) modal.classList.remove("hidden");
+            var fb = doc.getElementById("proxy-test-feedback");
+            if (fb) { fb.className = "hidden"; fb.textContent = ""; }
+            var pc = (appState && appState.proxyConfig) || {};
+            var ui = doc.getElementById("proxy-url-input");
+            var ti = doc.getElementById("proxy-token-input");
+            if (ui) ui.value = pc.proxyUrl || "";
+            if (ti) ti.value = pc.proxyToken || "";
+            var u = (appState && appState.currentUser) || (win.MobileApiClient && win.MobileApiClient.getUserProfile && win.MobileApiClient.getUserProfile()) || null;
+            var isAdmin = Boolean(u && u.role === "admin");
+            var advWrap = doc.getElementById("admin-advanced-settings");
+            var userSummary = doc.getElementById("non-admin-connection-summary");
+            var proxyForm = doc.getElementById("proxy-form");
+            var tmdbBox = doc.getElementById("tmdb-provider-box");
+            var mobBox = doc.getElementById("mobile-connection-box");
+            var noteEl = doc.getElementById("proxy-admin-note");
+            if (advWrap) {
+              advWrap.classList.toggle("hidden", !isAdmin);
+              advWrap.style.display = isAdmin ? "" : "none";
+              if (!isAdmin) advWrap.open = false;
+            }
+            if (proxyForm) proxyForm.classList.toggle("hidden", !isAdmin);
+            if (tmdbBox) tmdbBox.classList.toggle("hidden", !isAdmin);
+            if (mobBox) mobBox.classList.toggle("hidden", !isAdmin);
+            if (noteEl) noteEl.classList.toggle("hidden", !isAdmin);
+            if (userSummary) {
+              userSummary.classList.toggle("hidden", isAdmin);
+              userSummary.style.display = isAdmin ? "none" : "";
+            }
+            return isAdmin;
+          },
           renderAccountAndAdminHtml: function (appState) {
             var u = (appState && appState.currentUser) || (win.MobileApiClient && win.MobileApiClient.getUserProfile && win.MobileApiClient.getUserProfile()) || null;
             var hasSession = Boolean(win.MobileApiClient && win.MobileApiClient.hasSession && win.MobileApiClient.hasSession());
-            var isAdmin = !u || u.role === "admin";
+            var isAdmin = Boolean(u && u.role === "admin");
             var html = "";
             if (u) {
               html +=
@@ -12750,6 +12832,7 @@
               signOutBtn.onclick = function () {
                 var p = (win.MobileApiClient && win.MobileApiClient.signOut) ? win.MobileApiClient.signOut() : Promise.resolve();
                 p.then(function () {
+                  self.resetClientAdminState();
                   if (deps && deps.state) { deps.state.currentUser = null; deps.state.bootstrap = null; }
                   void self.showLogin("Signed out. Sign in with Google to continue.");
                 });
@@ -12958,6 +13041,7 @@
             if (errEl) errEl.classList.add("hidden");
             return win.MobileApiClient.signInWithGoogle(idToken)
               .then(function (res) {
+                self.resetClientAdminState();
                 if (res && res.user && res.user.role === "admin") {
                   self.enforceAdminSession(res.user);
                   if (Array.isArray(res.duplicateAdminTabs) && res.duplicateAdminTabs.length && win.OmniverseModules && win.OmniverseModules.AdminConsole) {
@@ -12972,6 +13056,9 @@
                   return;
                 }
                 if (self._hooks.state) self._hooks.state.currentUser = res.user || null;
+                if (win.OmniverseModules && win.OmniverseModules.AdminConsole) {
+                  win.OmniverseModules.AdminConsole.syncHeaderButton();
+                }
                 self.hide();
                 if (typeof self._hooks.onAuthenticated === "function") self._hooks.onAuthenticated();
               })
@@ -12985,6 +13072,10 @@
             var self = this;
             var el = this.getOverlay();
             if (!el) return Promise.resolve();
+            if (win.OmniverseModules && win.OmniverseModules.AdminConsole) {
+              win.OmniverseModules.AdminConsole.close();
+              win.OmniverseModules.AdminConsole.syncHeaderButton();
+            }
             if (this._hooks.state) this._hooks.state.authGateMode = "login";
             el.classList.remove("hidden");
             el.innerHTML =
@@ -12994,15 +13085,7 @@
               '<p>' + esc(notice || "Sign in once with Google to open your own private anime & movie watchlist.") + '</p>' +
               '<div id="auth-google-btn-slot" class="auth-google-btn-slot"><span class="muted-note">Loading Google Sign-In...</span></div>' +
               '<div id="auth-login-err" class="alert-error hidden"></div>' +
-              '<button id="auth-admin-key-link" type="button" class="btn-ghost" style="margin-top:8px;font-size:12px;">Admin API Key Setup ⚙</button>' +
               '</div>';
-            var adminLink = win.document.getElementById("auth-admin-key-link");
-            if (adminLink) {
-              adminLink.addEventListener("click", function () {
-                self.hide();
-                if (typeof self._hooks.openProxyModal === "function") self._hooks.openProxyModal();
-              });
-            }
             var slot = win.document.getElementById("auth-google-btn-slot");
             var errEl = win.document.getElementById("auth-login-err");
             var cfgP = win.OMNIVERSE_GOOGLE_CLIENT_ID
@@ -13071,7 +13154,7 @@
             var msg = String(err.message || "");
             if (code === "blocked" || (status === 403 && /restricted|blocked/i.test(msg))) {
               if (win.MobileApiClient && win.MobileApiClient.clearSession) win.MobileApiClient.clearSession();
-              if (this._hooks.state) this._hooks.state.currentUser = null;
+              this.resetClientAdminState();
               this.showBlocked(msg);
               return true;
             }
@@ -13082,8 +13165,8 @@
               ((status === 401 || status === 403) && /session invalid|revoked|expired|please sign in/i.test(msg));
             if (isSessionGone) {
               if (win.MobileApiClient && win.MobileApiClient.clearSession) win.MobileApiClient.clearSession();
+              this.resetClientAdminState();
               if (this._hooks.state) {
-                this._hooks.state.currentUser = null;
                 this._hooks.state.loadError = null;
               }
               // Deduplicate parallel failing requests so only one clean login screen appears (no stacked red banners)
@@ -14023,29 +14106,16 @@
 
         async function openProxyModal() {
           state.proxyModalOpen = true;
-          const feedback = document.getElementById("proxy-test-feedback");
-          if (feedback) {
-            feedback.className = "hidden";
-            feedback.textContent = "";
-          }
-          const urlInp = document.getElementById("proxy-url-input");
-          const tokInp = document.getElementById("proxy-token-input");
-          if (urlInp) urlInp.value = state.proxyConfig.proxyUrl || "";
-          if (tokInp) tokInp.value = state.proxyConfig.proxyToken || "";
-          const proxyModal = document.getElementById("proxy-modal");
-          if (proxyModal) proxyModal.classList.remove("hidden");
+          const isAdmModal = AuthGate.syncProxyModalForRole(document, state);
           updateHeaderAndNavChrome();
           MoviesModule.bindProxyModalTmdb(document, { state, gasCall, pushToast });
-          if (!state.proxyConfigLoaded) {
+          if (isAdmModal && !state.proxyConfigLoaded) {
             try {
               const cfg = await gasCall("getWatchProxyConfig", [], "Loading Proxy Settings...");
               if (cfg) {
                 state.proxyConfig = cfg;
                 state.proxyConfigLoaded = true;
-                if (state.proxyModalOpen) {
-                  if (urlInp) urlInp.value = state.proxyConfig.proxyUrl || "";
-                  if (tokInp) tokInp.value = state.proxyConfig.proxyToken || "";
-                }
+                if (state.proxyModalOpen) AuthGate.syncProxyModalForRole(document, state);
               }
             } catch (err) {
               pushToast("error", err instanceof Error ? err.message : "Failed to load proxy settings.");

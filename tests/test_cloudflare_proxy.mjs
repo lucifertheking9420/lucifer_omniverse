@@ -7,6 +7,7 @@ import {
   handleRequest,
   rewriteM3u8,
   validatePublicHttpsUrl,
+  verifySignedProxyToken,
 } from '../cloudflare_worker/proxy.js';
 
 const SECRET_TOKEN = 'super-secret-omniverse-token-12345';
@@ -204,6 +205,45 @@ function createFakeCache() {
   };
   return { cache, ctx };
 }
+
+test('proxy accepts valid short-lived HMAC-signed tokens and rejects expired/tampered ones', async () => {
+  const expValid = Date.now() + 60_000;
+  const enc = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(SECRET_TOKEN),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sign = async (exp) => {
+    const buf = await crypto.subtle.sign('HMAC', key, enc.encode(`oms_p1.${exp}`));
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('');
+  };
+
+  const validTok = `oms_p1.${expValid}.${await sign(expValid)}`;
+  const expPast = Date.now() - 60_000;
+  const expiredTok = `oms_p1.${expPast}.${await sign(expPast)}`;
+  const tamperedTok = `${validTok.slice(0, -1)}${validTok.endsWith('0') ? '1' : '0'}`;
+
+  assert.equal(await verifySignedProxyToken(validTok, SECRET_TOKEN), true);
+  assert.equal(await verifySignedProxyToken(expiredTok, SECRET_TOKEN), false);
+  assert.equal(await verifySignedProxyToken(tamperedTok, SECRET_TOKEN), false);
+
+  const okResp = await handleRequest(
+    new Request(`${WORKER_BASE}?ping=1&token=${encodeURIComponent(validTok)}`),
+    { PROXY_TOKEN: SECRET_TOKEN }
+  );
+  assert.equal(okResp.status, 200);
+
+  const expResp = await handleRequest(
+    new Request(`${WORKER_BASE}?ping=1&token=${encodeURIComponent(expiredTok)}`),
+    { PROXY_TOKEN: SECRET_TOKEN }
+  );
+  assert.equal(expResp.status, 403);
+});
 
 test('buildCacheKey normalizes target URL + Range and never includes token/referer/origin', () => {
   const k1 = buildCacheKey('https://cdn.megaplay.example:443/sub/seg-1.ts', 'Bytes=0-1023');

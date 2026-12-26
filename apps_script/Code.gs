@@ -3133,11 +3133,15 @@ var PUBLIC_AUTH_ACTIONS_ = {
 
 var ADMIN_ONLY_ACTIONS_ = {
   listAppUsers: true,
+  getUsers: true,
   setUserAccessStatus: true,
   setUserProxyAccess: true,
   forceSignOutUser: true,
   peekUserWatchlist: true,
   getAdminActivityFeed: true,
+  runBackendDiagnostics: true,
+  omniverseDiagnostics: true,
+  diagnostics: true,
   saveWatchProxyConfig: true,
   saveMovieProviderConfig: true,
   toggleDriveBackup: true,
@@ -3161,6 +3165,7 @@ var ADMIN_ONLY_ACTIONS_ = {
   getGlobalSettings: true,
   saveGlobalSettings: true,
   listFeedback: true,
+  getFeedback: true,
   updateFeedbackStatus: true,
   deleteFeedback: true,
   deduplicateAdminEntries: true,
@@ -3320,7 +3325,7 @@ function findDuplicateAdminWatchlistTabs_(ss, adminEmails, appUserRows) {
   });
   (appUserRows || []).forEach(function (row) {
     if (!row) return;
-    if (row.role === 'admin' || isAdminEmail_(row.gmail)) {
+    if (isAdminEmail_(row.gmail)) {
       var seg = safeSheetNameSegment_(String(normalizeEmail_(row.gmail)).split('@')[0], 12).toLowerCase();
       if (seg && seg.length >= 3) prefixes[seg] = true;
       if (row.sheetName && /^Watchlist_/i.test(row.sheetName)) {
@@ -4081,7 +4086,7 @@ function resolveRequestAuth_(e, payloadOrParams, action) {
       throw makeError_('Session invalid or revoked. Please sign in again.', 'session_expired', 403);
     }
     var userRow = found.row;
-    var isAdmin = isAdminEmail_(userRow.gmail) || userRow.role === 'admin';
+    var isAdmin = isAdminEmail_(userRow.gmail);
     if (!isAdmin && userRow.status === 'Blocked') {
       // Immediately clear sessionHash so any active or copied token dies permanently
       try {
@@ -4535,6 +4540,7 @@ function dispatchAction_(action, payload) {
           : { gmail: getAdminEmail_() || 'admin', displayName: 'Admin', role: 'admin', status: 'Active', sheetName: APP_CONFIG.SHEET_NAME },
       };
     case 'listAppUsers':
+    case 'getUsers':
       return listAppUsers();
     case 'setUserAccessStatus':
       return setUserAccessStatus(
@@ -4568,6 +4574,7 @@ function dispatchAction_(action, payload) {
     case 'submitUserFeedback':
       return submitUserFeedback(args ? args[0] : payload);
     case 'listFeedback':
+    case 'getFeedback':
       return listFeedback();
     case 'updateFeedbackStatus':
       return updateFeedbackStatus(
@@ -5858,12 +5865,35 @@ function jsonErrorOutput_(err) {
 var WATCH_PROXY_PROPS = APP_CONFIG.WATCH_PROXY_PROPS;
 
 /**
+ * Mints a short-lived HMAC-SHA256 signed proxy token (`oms_p1.<expMs>.<hexSig>`)
+ * so approved non-admin sessions never receive the raw master PROXY_TOKEN secret.
+ */
+function mintShortLivedProxyToken_(masterSecret, ttlMs) {
+  var secret = String(masterSecret || '').trim();
+  if (!secret || typeof Utilities === 'undefined' || typeof Utilities.computeHmacSha256Signature !== 'function') {
+    return '';
+  }
+  var expMs = Date.now() + Number(ttlMs || 6 * 60 * 60 * 1000);
+  var payload = 'oms_p1.' + expMs;
+  var sigBytes = Utilities.computeHmacSha256Signature(payload, secret);
+  var hex = sigBytes
+    .map(function (b) {
+      var v = b < 0 ? b + 256 : b;
+      return ('0' + v.toString(16)).slice(-2);
+    })
+    .join('');
+  return payload + '.' + hex;
+}
+
+/**
  * Returns Cloudflare Worker HLS proxy settings from Script Properties.
  * Never logs or exposes the token in error messages.
+ * Admin receives proxy config; non-admin opted-in users receive a short-lived
+ * HMAC-signed token when PROXY_SIGNED_TOKENS_ENABLED is true (never raw PROXY_TOKEN).
  */
 function getWatchProxyConfig() {
-  // Grant admin's Cloudflare PROXY_TOKEN strictly to Admin OR users explicitly opted-in via proxyAllowed=On
-  var proxyAllowed = isCurrentUserAdmin_() || Boolean(AUTH_CONTEXT_ && AUTH_CONTEXT_.proxyAllowed);
+  var isAdmin = isCurrentUserAdmin_();
+  var proxyAllowed = isAdmin || Boolean(AUTH_CONTEXT_ && AUTH_CONTEXT_.proxyAllowed);
   if (!proxyAllowed) {
     return {
       success: true,
@@ -5879,6 +5909,33 @@ function getWatchProxyConfig() {
     var props = PropertiesService.getScriptProperties();
     var proxyUrl = String(props.getProperty(WATCH_PROXY_PROPS.URL_KEY) || '').trim();
     var proxyToken = String(props.getProperty(WATCH_PROXY_PROPS.TOKEN_KEY) || '').trim();
+    var useSignedForUser =
+      !isAdmin &&
+      String(props.getProperty('PROXY_SIGNED_TOKENS_ENABLED') || '').trim().toLowerCase() === 'true';
+    if (!isAdmin) {
+      if (useSignedForUser && proxyUrl && proxyToken) {
+        var signedTok = mintShortLivedProxyToken_(proxyToken, 6 * 60 * 60 * 1000);
+        return {
+          success: true,
+          ok: true,
+          configured: Boolean(signedTok),
+          proxyUrl: proxyUrl,
+          proxyToken: signedTok,
+          hasToken: Boolean(signedTok),
+          shortLived: true,
+        };
+      }
+      return {
+        success: true,
+        ok: true,
+        configured: Boolean(proxyUrl && proxyToken),
+        proxyUrl: proxyUrl,
+        proxyToken: '',
+        hasToken: false,
+        shortLived: false,
+        managedServerSide: true,
+      };
+    }
     return {
       success: true,
       ok: true,

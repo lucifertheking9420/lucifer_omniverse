@@ -988,6 +988,19 @@
     signOut: function (opts) {
       var token = getSessionToken();
       clearSession();
+      try {
+        var ls = global && global.localStorage;
+        if (ls && typeof ls.removeItem === 'function') {
+          [
+            'omniverse_bootstrap_cache_v1',
+            'omniverse_movies_bootstrap_cache_v1',
+            'omniverse:bootstrap:v1',
+            'omniverse:movies:bootstrap:v1',
+            'omniverse_active_tab',
+            'omniverse_sheet_name',
+          ].forEach(function (k) { ls.removeItem(k); });
+        }
+      } catch (_lsErr) {}
       if (!token) return Promise.resolve({ ok: true });
       return this.invoke(
         'authSignOut',

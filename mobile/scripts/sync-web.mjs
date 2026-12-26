@@ -129,12 +129,12 @@ export function buildMobileHtml(rawHtml) {
       '          </div>',
     '          <div class="modal-header">\n' +
       '            <div>\n' +
-      '              <h2>Settings &amp; Backend Connection</h2>\n' +
-      '              <p>Apps Script JSON Bridge + Cloudflare HLS Proxy</p>\n' +
+      '              <h2>Settings &amp; Connection</h2>\n' +
+      '              <p>Managed automatically • Advanced options for Admin only</p>\n' +
       '            </div>\n' +
       '            <button id="proxy-modal-close" type="button" class="icon-btn" aria-label="Close">✕</button>\n' +
       '          </div>\n' +
-      '          <div id="mobile-connection-box" class="form-stack" style="border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:14px;">\n' +
+      '          <div id="mobile-connection-box" class="form-stack hidden" style="border-bottom:1px solid var(--border);padding-bottom:14px;margin-bottom:14px;">\n' +
       '            <div style="font-size:13px;font-weight:800;color:var(--cyan);">Apps Script Backend (/exec)</div>\n' +
       '            <p class="muted-note" style="margin:0;">Persisted natively on this device • Survives OTA UI updates</p>\n' +
       '            <div id="mobile-conn-feedback" class="hidden"></div>\n' +
@@ -440,25 +440,25 @@ export function buildMobileHtml(rawHtml) {
   // 7. Bind Mobile connection controls inside openProxyModal()
   html = replaceOnce(
     html,
-    '          const proxyModal = document.getElementById("proxy-modal");\n' +
-      '          if (proxyModal) proxyModal.classList.remove("hidden");\n' +
+    '          const isAdmModal = AuthGate.syncProxyModalForRole(document, state);\n' +
       '          updateHeaderAndNavChrome();\n' +
       '          MoviesModule.bindProxyModalTmdb(document, { state, gasCall, pushToast });\n' +
-      '          if (!state.proxyConfigLoaded) {',
-    '          const proxyModal = document.getElementById("proxy-modal");\n' +
-      '          if (proxyModal) proxyModal.classList.remove("hidden");\n' +
+      '          if (isAdmModal && !state.proxyConfigLoaded) {',
+    '          const isAdmModal = AuthGate.syncProxyModalForRole(document, state);\n' +
       '          updateHeaderAndNavChrome();\n' +
-      '          try {\n' +
-      '            window.MobileNativeUX?.bindMobileConnectionModal(document, {\n' +
-      '              pushToast,\n' +
-      '              onConnected: () => {\n' +
-      '                closeProxyModal();\n' +
-      '                void loadBootstrap(true, state.domain);\n' +
-      '              },\n' +
-      '            });\n' +
-      '          } catch {}\n' +
+      '          if (isAdmModal) {\n' +
+      '            try {\n' +
+      '              window.MobileNativeUX?.bindMobileConnectionModal(document, {\n' +
+      '                pushToast,\n' +
+      '                onConnected: () => {\n' +
+      '                  closeProxyModal();\n' +
+      '                  void loadBootstrap(true, state.domain);\n' +
+      '                },\n' +
+      '              });\n' +
+      '            } catch {}\n' +
+      '          }\n' +
       '          MoviesModule.bindProxyModalTmdb(document, { state, gasCall, pushToast });\n' +
-      '          if (!state.proxyConfigLoaded && (!window.MobileApiClient || window.MobileApiClient.isConfigured())) {',
+      '          if (isAdmModal && !state.proxyConfigLoaded && (!window.MobileApiClient || window.MobileApiClient.isConfigured())) {',
     'openProxyModal bind mobile connection'
   );
 

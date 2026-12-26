@@ -84,6 +84,35 @@ export async function constantTimeEqual(provided, expected) {
   return diff === 0 && provided.length === expected.length;
 }
 
+/**
+ * Verifies a short-lived HMAC-SHA256 signed proxy token (`oms_p1.<expMs>.<hexSig>`)
+ * issued by Apps Script after Google Sign-In so raw PROXY_TOKEN never leaves the server.
+ */
+export async function verifySignedProxyToken(provided, expectedSecret, nowMs = Date.now()) {
+  if (typeof provided !== 'string' || typeof expectedSecret !== 'string') return false;
+  if (!provided.startsWith('oms_p1.') || !expectedSecret) return false;
+  const parts = provided.split('.');
+  if (parts.length !== 3) return false;
+  const expMs = Number(parts[1]);
+  const providedSig = String(parts[2] || '').toLowerCase();
+  if (!Number.isFinite(expMs) || expMs <= nowMs) return false;
+  if (!/^[0-9a-f]{64}$/.test(providedSig)) return false;
+
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(expectedSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sigBuf = await crypto.subtle.sign('HMAC', key, encoder.encode(`oms_p1.${parts[1]}`));
+  const expectedSig = Array.from(new Uint8Array(sigBuf))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  return constantTimeEqual(providedSig, expectedSig);
+}
+
 function parseIPv4Octets(host) {
   const parts = host.split('.');
   if (parts.length !== 4) return null;
@@ -353,7 +382,9 @@ export async function handleRequest(
     return textResponse('Forbidden: PROXY_TOKEN secret is not configured on Worker.', 403);
   }
 
-  const tokenOk = await constantTimeEqual(providedToken, expectedToken);
+  const tokenOk =
+    (await constantTimeEqual(providedToken, expectedToken)) ||
+    (await verifySignedProxyToken(providedToken, expectedToken));
   if (!tokenOk) {
     return textResponse('Forbidden: Invalid or missing proxy token.', 403);
   }

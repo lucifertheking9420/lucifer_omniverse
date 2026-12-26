@@ -1245,7 +1245,18 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
   const grantProxy = callPost({ action: 'setUserProxyAccess', gmail: 'alex.friend@gmail.com', allowed: true }, { 'X-Api-Key': 'admin-mobile-key-999' });
   assert.equal(grantProxy.ok, true);
   assert.equal(grantProxy.user.proxyAllowed, true);
-  assert.equal(callPost({ action: 'getWatchProxyConfig' }, { 'X-Session-Token': alexFresh.sessionToken }).configured, true);
+  const grantedAlexProxy = callPost({ action: 'getWatchProxyConfig' }, { 'X-Session-Token': alexFresh.sessionToken });
+  assert.equal(grantedAlexProxy.configured, true);
+  assert.equal(grantedAlexProxy.proxyToken, '', 'non-admin must never receive raw master PROXY_TOKEN');
+  // Non-admin RBAC lockdown on diagnostics, getUsers, and getFeedback (even if sheet role cell is tampered)
+  const origAlexRole = appUsersSheet._rows[1][2];
+  appUsersSheet._rows[1][2] = 'admin';
+  for (const lockedAction of ['runBackendDiagnostics', 'diagnostics', 'getUsers', 'getFeedback']) {
+    const denied = callPost({ action: lockedAction }, { 'X-Session-Token': alexFresh.sessionToken });
+    assert.equal(denied.ok, false, `${lockedAction} must deny non-admin even with tampered sheet role`);
+    assert.equal(denied.status_code, 403, `${lockedAction} must return 403`);
+  }
+  appUsersSheet._rows[1][2] = origAlexRole;
 
   const peekRes = callPost({ action: 'peekUserWatchlist', gmail: 'alex.friend@gmail.com' }, { 'X-Api-Key': 'admin-mobile-key-999' });
   assert.equal(peekRes.ok, true);
@@ -1739,4 +1750,32 @@ test('iOS Safari CORS-safe POST omits custom headers, defaults public /exec & OA
   });
   assert.equal(jsonParsed.action, 'getAuthConfig');
   assert.deepEqual(Array.from(jsonParsed.args), []);
+});
+
+test('Strict fail-closed Admin UI and zero-manual-setup non-admin settings modal hide secret fields', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  const mobileHtml = fs.readFileSync(path.join(ROOT, 'mobile', 'www', 'index.html'), 'utf8');
+
+  // Admin shield button defaults hidden + display:none in markup
+  assert.match(indexHtml, /id="header-admin-btn"[^>]*class="[^"]*\bhidden\b[^"]*"[^>]*style="display:none;"/);
+  assert.match(mobileHtml, /id="header-admin-btn"[^>]*class="[^"]*\bhidden\b[^"]*"[^>]*style="display:none;"/);
+
+  // No fail-open `!u || u.role === "admin"` checks remain for admin UI
+  assert.equal(indexHtml.includes('return !u || u.role === "admin";'), false, 'isAdminUser must fail closed');
+  assert.equal(indexHtml.includes('var isAdmin = !u || u.role === "admin";'), false, 'renderAccountAndAdminHtml must fail closed');
+  assert.equal(indexHtml.includes('Boolean(u && u.role !== "admin")'), false, 'syncHeaderButton must fail closed');
+  assert.equal(mobileHtml.includes('id="auth-admin-key-link"'), false, 'login screen must not expose Admin API Key Setup button');
+
+  // Zero-manual-setup non-admin summary + collapsed admin-only advanced settings exist
+  assert.ok(mobileHtml.includes('id="non-admin-connection-summary"'));
+  assert.ok(mobileHtml.includes('id="admin-advanced-settings"'));
+  assert.match(mobileHtml, /id="mobile-connection-box" class="form-stack hidden"/);
+
+  // Verify Code.gs derives isAdmin strictly from isAdminEmail_ (not tampered row role)
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
+  assert.equal(codeGs.includes("isAdminEmail_(userRow.gmail) || userRow.role === 'admin'"), false);
+  assert.ok(codeGs.includes('runBackendDiagnostics: true'));
+  assert.ok(codeGs.includes('diagnostics: true'));
+  assert.ok(codeGs.includes('getUsers: true'));
+  assert.ok(codeGs.includes('getFeedback: true'));
 });
