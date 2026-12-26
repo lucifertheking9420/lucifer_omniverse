@@ -63,3 +63,6 @@ backup/
 Pasted image.png
 screencap*.png
 
+
+# Cloudflare Wrangler local cache
+.wrangler/
