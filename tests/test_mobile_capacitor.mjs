@@ -1124,7 +1124,10 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
   );
   assert.ok(mainActivitySrc.includes('OmniverseGoogleAuth'));
   assert.ok(mainActivitySrc.includes('CredentialManager'));
+  assert.ok(mainActivitySrc.includes('GetSignInWithGoogleOption'));
   assert.ok(mainActivitySrc.includes('GetGoogleIdOption'));
+  assert.ok(mainActivitySrc.includes('setFilterByAuthorizedAccounts(false)'));
+  assert.ok(mainActivitySrc.includes('openExternalUrl'));
   assert.ok(mainActivitySrc.includes('__omniverseOnNativeGoogleToken'));
 
   // 2. Bad aud / expired / unverified email rejected

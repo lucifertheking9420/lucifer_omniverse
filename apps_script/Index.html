@@ -11134,7 +11134,24 @@
                 return;
               }
               if (win.MobileAuth && typeof win.MobileAuth.googleSignIn === "function") {
-                if (slot) slot.innerHTML = '<button id="auth-google-native-btn" type="button" class="btn-primary" style="width:100%;">Continue with Google</button>';
+                if (slot) {
+                  slot.innerHTML =
+                    '<div style="width:100%;display:flex;flex-direction:column;gap:8px;">' +
+                    '<button id="auth-google-native-btn" type="button" class="btn-primary" style="width:100%;">Continue with Google</button>' +
+                    '<button id="auth-google-browser-btn" type="button" class="btn-ghost" style="width:100%;font-size:12px;">Sign in via Browser (Fallback)</button>' +
+                    '</div>';
+                }
+                var browserBtn = win.document.getElementById("auth-google-browser-btn");
+                if (browserBtn) {
+                  browserBtn.addEventListener("click", function () {
+                    var webUrl = "https://lucifertheking9420.github.io/lucifer_omniverse/";
+                    if (win.OmniverseGoogleAuth && typeof win.OmniverseGoogleAuth.openExternalUrl === "function") {
+                      win.OmniverseGoogleAuth.openExternalUrl(webUrl);
+                    } else if (typeof win.open === "function") {
+                      win.open(webUrl, "_blank", "noopener");
+                    }
+                  });
+                }
                 var natBtn = win.document.getElementById("auth-google-native-btn");
                 if (natBtn) {
                   natBtn.addEventListener("click", function () {

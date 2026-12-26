@@ -2430,7 +2430,11 @@ function verifyGoogleIdToken_(idToken) {
     }
   }
   if (!audMatch) {
-    throw makeError_('Google token audience does not match GOOGLE_CLIENT_ID.', 'forbidden', 403);
+    throw makeError_(
+      'Google token audience mismatch. Add both your Web OAuth Client ID and Android OAuth Client ID (comma-separated, Web first) to GOOGLE_CLIENT_ID in Script Properties.',
+      'forbidden',
+      403
+    );
   }
 
   var expSec = Number(info.exp || 0);
@@ -2485,14 +2489,15 @@ function handleGetAuthConfig_() {
       );
     }
   } catch (_err) {}
-  // Put Web OAuth Client ID first in comma-separated GOOGLE_CLIENT_ID so Android Credential Manager & Web GIS share it
-  var webClientId = clientIds[0] || '';
+  // Strictly expose a single trimmed Web OAuth Client ID (never comma-separated)
+  var webClientId = String(clientIds[0] || '').trim();
   return {
     ok: true,
     success: true,
     googleAuthEnabled: clientIds.length > 0,
     googleWebClientId: webClientId,
     googleClientId: webClientId,
+    clientIdCount: clientIds.length,
     hasGoogleClientId: clientIds.length > 0,
     authRequired: clientIds.length > 0 || hasMobileKey,
   };

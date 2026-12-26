@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
-"""Generate crisp Asta / Black Clover Anti-Magic 'LO' crest Android launcher icons & splash screens."""
+"""Generate crisp Android launcher mipmaps and splash screens from the Asta artwork."""
 
 from pathlib import Path
-from PIL import Image, ImageDraw, ImageFilter
+from PIL import Image, ImageDraw, ImageFilter, ImageOps
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 RES_DIR = ROOT / "mobile" / "android" / "app" / "src" / "main" / "res"
-PWA_ICONS_DIR = ROOT / "pwa" / "icons"
 
-OBSIDIAN = (11, 13, 18, 255)       # #0B0D12
-PURE_BLACK = (0, 0, 0, 255)        # #000000 (OLED)
-CRIMSON = (255, 42, 75, 255)       # #FF2A4B
-CRIMSON_DEEP = (225, 29, 72, 255)  # #E11D48
-STEEL = (203, 213, 225, 255)       # #CBD5E1
-STEEL_BRIGHT = (241, 245, 249, 255)
+CANDIDATE_SOURCES = (
+    ROOT / "mobile" / "assets" / "asta-source.png",
+    ROOT / "Pasted image.png",
+    ROOT / "pwa" / "icons" / "asta-512.png",
+    ROOT / "pwa" / "icons" / "asta-192.png",
+)
+
+BG_COLOR = (11, 15, 23, 255)
 
 MIPMAP_SIZES = {
     "mipmap-mdpi": (48, 108),
@@ -38,103 +39,26 @@ SPLASH_SIZES = {
 }
 
 
-def render_lo_crest(size: int, bg: tuple[int, int, int, int] = OBSIDIAN, inner_scale: float = 1.0, transparent_outer: bool = False) -> Image.Image:
-    """Render supersampled chiseled Asta-inspired Anti-Magic 'LO' crest."""
-    ss = 1024
-    canvas = Image.new("RGBA", (ss, ss), (0, 0, 0, 0) if transparent_outer else bg)
-    draw = ImageDraw.Draw(canvas)
-
-    def pt(x: float, y: float) -> tuple[float, float]:
-        cx = ss * 0.5
-        cy = ss * 0.5
-        return (cx + (x - 512.0) * inner_scale, cy + (y - 512.0) * inner_scale)
-
-    def poly(coords: list[tuple[float, float]], fill=None, outline=None, width: int = 1):
-        scaled = [pt(x, y) for (x, y) in coords]
-        if fill is not None:
-            draw.polygon(scaled, fill=fill)
-        if outline is not None:
-            draw.line(scaled + [scaled[0]], fill=outline, width=max(1, round(width * inner_scale)))
-
-    # Outer angular grimoire shield
-    shield_outer = [(512, 86), (866, 232), (836, 650), (512, 938), (188, 650), (158, 232)]
-    shield_inner = [(512, 124), (826, 256), (798, 632), (512, 892), (226, 632), (198, 256)]
-
-    # Subtle crimson aura behind shield
-    glow = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
-    gdraw = ImageDraw.Draw(glow)
-    gdraw.polygon([pt(x, y) for (x, y) in shield_outer], fill=(255, 42, 75, 70))
-    glow = glow.filter(ImageFilter.GaussianBlur(radius=round(28 * inner_scale)))
-    canvas = Image.alpha_composite(canvas, glow)
-    draw = ImageDraw.Draw(canvas)
-
-    poly(shield_outer, fill=CRIMSON_DEEP)
-    poly(shield_inner, fill=OBSIDIAN)
-
-    # Diagonal Anti-Magic crimson slash alpha-composited & clipped strictly inside shield
-    slash_layer = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
-    ImageDraw.Draw(slash_layer).polygon([pt(x, y) for (x, y) in [(746, 178), (822, 224), (294, 836), (222, 796)]], fill=(255, 42, 75, 48))
-    shield_mask = Image.new("L", (ss, ss), 0)
-    ImageDraw.Draw(shield_mask).polygon([pt(x, y) for (x, y) in shield_inner], fill=255)
-    clipped_slash = Image.new("RGBA", (ss, ss), (0, 0, 0, 0))
-    clipped_slash.paste(slash_layer, (0, 0), shield_mask)
-    canvas = Image.alpha_composite(canvas, clipped_slash)
-    draw = ImageDraw.Draw(canvas)
-
-    # Top crimson grimoire star-notch
-    top_notch = [(512, 142), (558, 214), (512, 198), (466, 214)]
-    poly(top_notch, fill=CRIMSON)
-
-    # Chiseled 'L' glyph (left, metallic steel silver)
-    l_glyph = [
-        (276, 336),
-        (372, 336),
-        (372, 584),
-        (488, 584),
-        (466, 672),
-        (276, 672),
-    ]
-    poly(l_glyph, fill=STEEL)
-    # Bevel highlight edge on L
-    l_hi = [(276, 336), (372, 336), (350, 366), (306, 366), (306, 646), (276, 672)]
-    poly(l_hi, fill=STEEL_BRIGHT)
-
-    # Chiseled angular 'O' glyph (right, metallic steel silver with diagonal anti-magic notch)
-    o_outer = [
-        (556, 336),
-        (736, 336),
-        (766, 384),
-        (766, 624),
-        (722, 672),
-        (542, 672),
-        (506, 624),
-        (506, 384),
-    ]
-    o_inner = [
-        (594, 412),
-        (686, 412),
-        (686, 594),
-        (594, 594),
-    ]
-    poly(o_outer, fill=STEEL)
-    poly(o_inner, fill=OBSIDIAN)
-
-    # Sharp crimson anti-magic slash cutting cleanly across the O glyph
-    o_slash = [(746, 314), (792, 344), (528, 696), (484, 668)]
-    poly(o_slash, fill=CRIMSON)
-
-    # Crisp crimson blade-accent bar at bottom
-    bottom_blade = [(354, 738), (670, 738), (636, 772), (388, 772)]
-    poly(bottom_blade, fill=CRIMSON)
-
-    return canvas.resize((size, size), resample=Image.Resampling.LANCZOS)
+def find_source() -> Path:
+    for p in CANDIDATE_SOURCES:
+        if p.is_file():
+            return p
+    raise FileNotFoundError("No Asta source image found in repo.")
 
 
-def apply_rounded_mask(img: Image.Image, radius_ratio: float = 0.22) -> Image.Image:
+def crisp_fit(rgba: Image.Image, size: int, centering: tuple[float, float] = (0.5, 0.38)) -> Image.Image:
+    fitted = ImageOps.fit(rgba, (size, size), method=Image.Resampling.LANCZOS, centering=centering)
+    if size >= 180:
+        fitted = fitted.filter(ImageFilter.UnsharpMask(radius=1.0, percent=95, threshold=2))
+    return fitted
+
+
+def apply_rounded_mask(img: Image.Image, radius_ratio: float = 0.2) -> Image.Image:
     size = img.size[0]
     radius = max(2, round(size * radius_ratio))
     mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).rounded_rectangle((0, 0, size - 1, size - 1), radius=radius, fill=255)
+    draw = ImageDraw.Draw(mask)
+    draw.rounded_rectangle((0, 0, size - 1, size - 1), radius=radius, fill=255)
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     out.paste(img, (0, 0), mask)
     return out
@@ -143,43 +67,52 @@ def apply_rounded_mask(img: Image.Image, radius_ratio: float = 0.22) -> Image.Im
 def make_round(img: Image.Image) -> Image.Image:
     size = img.size[0]
     mask = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(mask).ellipse((0, 0, size - 1, size - 1), fill=255)
+    draw = ImageDraw.Draw(mask)
+    draw.ellipse((0, 0, size - 1, size - 1), fill=255)
     out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
     out.paste(img, (0, 0), mask)
     return out
 
 
 def main() -> None:
-    master_bg = render_lo_crest(1024, bg=OBSIDIAN, inner_scale=0.92, transparent_outer=False)
-    master_fg = render_lo_crest(1024, bg=OBSIDIAN, inner_scale=0.72, transparent_outer=True)
+    src = find_source()
+    with Image.open(src) as raw:
+        icon_rgba = raw.convert("RGBA")
 
-    for folder, (legacy_px, fg_px) in MIPMAP_SIZES.items():
-        out_dir = RES_DIR / folder
-        out_dir.mkdir(parents=True, exist_ok=True)
+        for folder, (legacy_px, fg_px) in MIPMAP_SIZES.items():
+            out_dir = RES_DIR / folder
+            out_dir.mkdir(parents=True, exist_ok=True)
 
-        legacy = apply_rounded_mask(master_bg.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS), 0.2)
-        legacy.save(out_dir / "ic_launcher.png", format="PNG", optimize=True)
-        make_round(master_bg.resize((legacy_px, legacy_px), Image.Resampling.LANCZOS)).save(
-            out_dir / "ic_launcher_round.png", format="PNG", optimize=True
-        )
-        fg = master_fg.resize((fg_px, fg_px), Image.Resampling.LANCZOS)
-        fg.save(out_dir / "ic_launcher_foreground.png", format="PNG", optimize=True)
+            legacy_sq = crisp_fit(icon_rgba, legacy_px)
+            legacy_rounded = apply_rounded_mask(legacy_sq, radius_ratio=0.18)
+            legacy_canvas = Image.new("RGBA", (legacy_px, legacy_px), BG_COLOR)
+            legacy_canvas.paste(legacy_rounded, (0, 0), legacy_rounded)
+            legacy_canvas.save(out_dir / "ic_launcher.png", format="PNG", optimize=True)
+            make_round(legacy_sq).save(out_dir / "ic_launcher_round.png", format="PNG", optimize=True)
 
-    for rel_path, (w, h) in SPLASH_SIZES.items():
-        out_path = RES_DIR / rel_path
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        canvas = Image.new("RGBA", (w, h), PURE_BLACK)
-        badge_px = max(108, round(min(w, h) * 0.34))
-        badge = master_fg.resize((badge_px, badge_px), Image.Resampling.LANCZOS)
-        canvas.paste(badge, ((w - badge_px) // 2, (h - badge_px) // 2), badge)
-        canvas.save(out_path, format="PNG", optimize=True)
+            # Adaptive icon foreground: 108dp canvas with safe inner ~68% framing so
+            # circular/squircle launcher masks never clip Asta's face, headband, or eyes.
+            inner_px = max(1, round(fg_px * 0.68))
+            inner = apply_rounded_mask(crisp_fit(icon_rgba, inner_px), radius_ratio=0.18)
+            fg_canvas = Image.new("RGBA", (fg_px, fg_px), (0, 0, 0, 0))
+            offset = ((fg_px - inner_px) // 2, (fg_px - inner_px) // 2)
+            fg_canvas.paste(inner, offset, inner)
+            fg_canvas.save(out_dir / "ic_launcher_foreground.png", format="PNG", optimize=True)
 
-    # Also update PWA/web icons so login/favicon/assets match the new LO crest
-    PWA_ICONS_DIR.mkdir(parents=True, exist_ok=True)
-    master_bg.resize((512, 512), Image.Resampling.LANCZOS).save(PWA_ICONS_DIR / "asta-512.png", format="PNG", optimize=True)
-    master_bg.resize((192, 192), Image.Resampling.LANCZOS).save(PWA_ICONS_DIR / "asta-192.png", format="PNG", optimize=True)
+        for rel_path, (w, h) in SPLASH_SIZES.items():
+            out_path = RES_DIR / rel_path
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            canvas = Image.new("RGBA", (w, h), BG_COLOR)
+            badge_px = max(96, round(min(w, h) * 0.30))
+            badge = apply_rounded_mask(crisp_fit(icon_rgba, badge_px), radius_ratio=0.18)
+            canvas.paste(badge, ((w - badge_px) // 2, (h - badge_px) // 2), badge)
+            canvas.save(out_path, format="PNG", optimize=True)
 
-    print("Generated Asta Anti-Magic LO crest adaptive icons, splash screens, and PWA icons.")
+    unused_vec = RES_DIR / "drawable-v24" / "ic_launcher_foreground.xml"
+    if unused_vec.is_file():
+        unused_vec.unlink()
+
+    print(f"Generated Android Asta launcher icons and splash screens from {src.name}")
 
 
 if __name__ == "__main__":

@@ -34,6 +34,7 @@ import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
 import java.util.Locale;
 import org.json.JSONObject;
@@ -196,22 +197,82 @@ public class MainActivity extends BridgeActivity {
         }
 
         @JavascriptInterface
-        public void signIn(String webClientId) {
-            final String cleanId = webClientId != null ? webClientId.trim() : "";
-            if (cleanId.isEmpty()) {
-                emitResult("", "GOOGLE_CLIENT_ID is not configured.");
+        public void openExternalUrl(String rawUrl) {
+            if (rawUrl == null || rawUrl.trim().isEmpty()) return;
+            Uri uri = Uri.parse(rawUrl.trim());
+            if (uri.getScheme() == null || !"https".equalsIgnoreCase(uri.getScheme())) return;
+            activity.runOnUiThread(() -> {
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    activity.startActivity(intent);
+                } catch (Exception ignored) {}
+            });
+        }
+
+        private void handleCredentialResponse(GetCredentialResponse response) {
+            Credential credential = response.getCredential();
+            if (credential instanceof CustomCredential &&
+                GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
+                try {
+                    GoogleIdTokenCredential tokenCred = GoogleIdTokenCredential.createFrom(credential.getData());
+                    emitResult(tokenCred.getIdToken(), "");
+                } catch (RuntimeException parseErr) {
+                    emitResult("", "Invalid Google ID token: " + parseErr.getMessage());
+                }
+            } else {
+                emitResult("", "Unexpected credential type returned.");
+            }
+        }
+
+        private void tryGoogleIdFallback(CredentialManager credentialManager, String webClientId) {
+            GetGoogleIdOption googleIdOption = new GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(webClientId)
+                .setAutoSelectEnabled(false)
+                .build();
+            GetCredentialRequest fallbackRequest = new GetCredentialRequest.Builder()
+                .addCredentialOption(googleIdOption)
+                .build();
+            credentialManager.getCredentialAsync(
+                activity,
+                fallbackRequest,
+                new CancellationSignal(),
+                ContextCompat.getMainExecutor(activity),
+                new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                    @Override
+                    public void onResult(GetCredentialResponse response) {
+                        handleCredentialResponse(response);
+                    }
+
+                    @Override
+                    public void onError(@NonNull GetCredentialException e) {
+                        String msg = e.getMessage() != null ? e.getMessage() : "No credentials available";
+                        if (msg.toLowerCase(Locale.ROOT).contains("no credential")) {
+                            msg = "No credentials available. Ensure the Android OAuth Client SHA-1 matches this APK and a Google account is signed in on this phone, or use Browser Sign-In below.";
+                        }
+                        emitResult("", msg);
+                    }
+                }
+            );
+        }
+
+        @JavascriptInterface
+        public void signIn(String rawWebClientId) {
+            // Strictly take a single trimmed Web OAuth Client ID (never comma-separated)
+            final String cleanId = rawWebClientId != null ? rawWebClientId.split(",")[0].trim() : "";
+            if (cleanId.isEmpty() || !cleanId.endsWith(".apps.googleusercontent.com")) {
+                emitResult("", "Invalid GOOGLE_CLIENT_ID: put a single Web OAuth Client ID (*.apps.googleusercontent.com) first in Script Properties.");
                 return;
             }
             activity.runOnUiThread(() -> {
                 try {
                     CredentialManager credentialManager = CredentialManager.create(activity);
-                    GetGoogleIdOption googleIdOption = new GetGoogleIdOption.Builder()
-                        .setFilterByAuthorizedAccounts(false)
-                        .setServerClientId(cleanId)
-                        .setAutoSelectEnabled(false)
+                    // Primary: explicit Sign in with Google account picker (no One-Tap cooldown, shows all accounts)
+                    GetSignInWithGoogleOption signInOption = new GetSignInWithGoogleOption.Builder(cleanId)
                         .build();
                     GetCredentialRequest request = new GetCredentialRequest.Builder()
-                        .addCredentialOption(googleIdOption)
+                        .addCredentialOption(signInOption)
                         .build();
 
                     credentialManager.getCredentialAsync(
@@ -222,23 +283,19 @@ public class MainActivity extends BridgeActivity {
                         new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
                             @Override
                             public void onResult(GetCredentialResponse response) {
-                                Credential credential = response.getCredential();
-                                if (credential instanceof CustomCredential &&
-                                    GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
-                                    try {
-                                        GoogleIdTokenCredential tokenCred = GoogleIdTokenCredential.createFrom(credential.getData());
-                                        emitResult(tokenCred.getIdToken(), "");
-                                    } catch (RuntimeException parseErr) {
-                                        emitResult("", "Invalid Google ID token: " + parseErr.getMessage());
-                                    }
-                                } else {
-                                    emitResult("", "Unexpected credential type returned.");
-                                }
+                                handleCredentialResponse(response);
                             }
 
                             @Override
                             public void onError(@NonNull GetCredentialException e) {
-                                emitResult("", e.getMessage() != null ? e.getMessage() : "Google Sign-In canceled.");
+                                String msg = e.getMessage() != null ? e.getMessage() : "";
+                                String lower = msg.toLowerCase(Locale.ROOT);
+                                if (lower.contains("cancel")) {
+                                    emitResult("", "Google Sign-In canceled.");
+                                    return;
+                                }
+                                // Fallback: GetGoogleIdOption with setFilterByAuthorizedAccounts(false)
+                                tryGoogleIdFallback(credentialManager, cleanId);
                             }
                         }
                     );
