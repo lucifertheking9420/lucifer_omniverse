@@ -4639,6 +4639,93 @@
         border-color: rgba(52, 211, 153, 0.45);
         background: rgba(6, 78, 59, 0.28);
       }
+      /* Sprint 4–6 Additive OTT, Self-Service & Admin Suite Tokens */
+      :root {
+        --omni-tap-min: 44px;
+        --omni-ambient-glow: rgba(34, 211, 238, 0.14);
+        --omni-crimson: #e11d48;
+      }
+      .omni-announce-bar {
+        position: fixed; top: calc(var(--safe-top, 36px) + 52px); left: 10px; right: 10px; z-index: 94;
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 8px 12px; border-radius: 12px;
+        background: rgba(11, 13, 18, 0.94); border: 1px solid rgba(34, 211, 238, 0.42);
+        color: #e2e8f0; font-size: 12px; backdrop-filter: blur(14px);
+        box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+      }
+      .omni-ambient-hero {
+        box-shadow: 0 18px 60px var(--omni-ambient-glow);
+      }
+      .omni-hub-fab {
+        position: fixed; right: 14px; bottom: calc(82px + var(--nav-bar-height, 0px)); z-index: 60;
+        min-width: 44px; min-height: 44px; border-radius: 999px;
+        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+        padding: 0 12px; font-size: 12px; font-weight: 800; color: #f8fafc;
+        background: linear-gradient(135deg, #0b1120 0%, #1e293b 100%);
+        border: 1px solid rgba(34, 211, 238, 0.45);
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65); cursor: pointer;
+      }
+      body.has-mini-resume .omni-hub-fab {
+        bottom: calc(158px + var(--nav-bar-height, 0px));
+      }
+      .omni-sprint-overlay {
+        position: fixed; inset: 0; z-index: 9990;
+        background: rgba(3, 5, 10, 0.96); backdrop-filter: blur(16px);
+        display: flex; flex-direction: column;
+        padding: calc(var(--safe-top, 36px) + 12px) 14px calc(18px + var(--nav-bar-height, 0px));
+        overflow-y: auto; color: #f1f5f9;
+      }
+      .omni-sprint-overlay.hidden, .omni-announce-bar.hidden { display: none !important; }
+      .omni-sprint-header {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding-bottom: 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.09); margin-bottom: 12px;
+      }
+      .omni-sprint-tabs {
+        display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 6px; padding-bottom: 8px; margin-bottom: 10px;
+      }
+      .omni-sprint-card {
+        background: rgba(18, 22, 32, 0.9); border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 14px; padding: 12px 14px; margin-bottom: 10px;
+      }
+      .omni-sprint-grid {
+        display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; margin-bottom: 10px;
+      }
+      .omni-sprint-tile {
+        background: rgba(15, 23, 42, 0.85); border: 1px solid rgba(255, 255, 255, 0.07);
+        border-radius: 12px; padding: 10px; text-align: center;
+      }
+      .omni-sprint-tile .val { font-size: 19px; font-weight: 900; color: #22d3ee; font-variant-numeric: tabular-nums; }
+      .omni-sprint-tile .lbl { font-size: 10px; color: #94a3b8; text-transform: uppercase; letter-spacing: 0.05em; margin-top: 2px; }
+      .omni-btn {
+        min-height: 44px; padding: 8px 14px; border-radius: 10px; font-size: 12px; font-weight: 700;
+        border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(30, 41, 59, 0.85); color: #f1f5f9; cursor: pointer;
+      }
+      .omni-btn-primary {
+        background: linear-gradient(135deg, #06b6d4, #0891b2); color: #020617; border-color: transparent;
+      }
+      .omni-btn-danger {
+        background: rgba(225, 29, 72, 0.18); color: #fda4af; border-color: rgba(225, 29, 72, 0.45);
+      }
+      .omni-input, .omni-textarea, .omni-select {
+        width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.14); background: #0b1120; color: #f8fafc; font-size: 13px; margin-top: 4px;
+      }
+      .omni-badge {
+        display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+        font-size: 10px; font-weight: 800; background: rgba(34, 211, 238, 0.15); color: #67e8f9;
+        border: 1px solid rgba(34, 211, 238, 0.35);
+      }
+      .omni-badge-warn { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border-color: rgba(245, 158, 11, 0.4); }
+      .omni-badge-err { background: rgba(225, 29, 72, 0.18); color: #fda4af; border-color: rgba(225, 29, 72, 0.45); }
+      .omni-player-extras-bar {
+        display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px;
+        background: rgba(11, 13, 18, 0.92); border-top: 1px solid rgba(255, 255, 255, 0.08);
+        font-size: 11px; color: #cbd5e1;
+      }
+      .omni-voice-btn {
+        min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid rgba(34, 211, 238, 0.4);
+        background: rgba(15, 23, 42, 0.9); color: #67e8f9; cursor: pointer; font-size: 16px;
+      }
     </style>
   </head>
   <body>
@@ -4954,6 +5041,528 @@
 
     <script src="./mobile-bridge.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>
+    <script id="omniverse-sprint-modules">
+      (function (win, doc) {
+        if (!win || !doc) return;
+        function esc(v) {
+          return String(v === null || v === undefined ? "" : v)
+            .replace(/&/g, "&amp;")
+            .replace(/</g, "&lt;")
+            .replace(/>/g, "&gt;")
+            .replace(/"/g, "&quot;")
+            .replace(/'/g, "&#39;");
+        }
+        function callBackend(action, args) {
+          if (win.MobileApiClient && typeof win.MobileApiClient.invoke === "function") {
+            return win.MobileApiClient.invoke(action, args || []);
+          }
+          if (win.google && win.google.script && win.google.script.run) {
+            return new Promise(function (resolve, reject) {
+              var runner = win.google.script.run.withSuccessHandler(resolve).withFailureHandler(reject);
+              if (typeof runner[action] === "function") runner[action].apply(runner, args || []);
+              else reject(new Error("RPC unavailable: " + action));
+            });
+          }
+          return Promise.reject(new Error("Backend bridge unavailable."));
+        }
+        function readCachedRecords() {
+          try {
+            var raw = win.localStorage && win.localStorage.getItem("omniverse_bootstrap_cache_v1");
+            if (!raw) return [];
+            var parsed = JSON.parse(raw);
+            return (parsed && (parsed.records || (parsed.data && parsed.data.records))) || [];
+          } catch (_e) { return []; }
+        }
+        function currentUser() {
+          try {
+            return (win.MobileApiClient && win.MobileApiClient.getUserProfile && win.MobileApiClient.getUserProfile()) || null;
+          } catch (_e) { return null; }
+        }
+        function isAdminUser() {
+          var u = currentUser();
+          return !u || u.role === "admin";
+        }
+        function ensureEl(id, cls) {
+          var el = doc.getElementById(id);
+          if (!el && doc.body && typeof doc.body.appendChild === "function" && typeof doc.createElement === "function") {
+            el = doc.createElement("div");
+            el.id = id;
+            if (cls) el.className = cls;
+            doc.body.appendChild(el);
+          }
+          return el;
+        }
+        function copyText(text, doneMsg) {
+          try {
+            if (win.navigator && win.navigator.clipboard && win.navigator.clipboard.writeText) {
+              win.navigator.clipboard.writeText(text).catch(function () {});
+            }
+          } catch (_e) {}
+          win.alert(doneMsg || "Copied!");
+        }
+        function downloadJson(filename, obj) {
+          try {
+            var blob = new Blob([JSON.stringify(obj, null, 2)], { type: "application/json" });
+            var url = URL.createObjectURL(blob);
+            var a = doc.createElement("a");
+            a.href = url; a.download = filename; doc.body.appendChild(a); a.click();
+            setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 250);
+          } catch (_e) {
+            copyText(JSON.stringify(obj, null, 2), "Export JSON copied to clipboard.");
+          }
+        }
+
+        // Announcement banner (Sprint 2/4)
+        var AnnouncementBanner = {
+          sync: function () {
+            callBackend("getPublicSettings", []).then(function (res) {
+              var s = (res && res.settings) || {};
+              var bar = ensureEl("omni-announce-bar", "omni-announce-bar hidden");
+              if (!bar) return;
+              var ver = String(s.announcementVersion || "1");
+              var dismissed = "";
+              try { dismissed = win.localStorage.getItem("omni_dismissed_announce") || ""; } catch (_e) {}
+              if (s.announcementEnabled && s.announcementText && dismissed !== ver) {
+                bar.classList.remove("hidden");
+                bar.innerHTML = '<span>📢 ' + esc(s.announcementText) + '</span><button type="button" id="omni-ann-close" class="omni-btn" style="min-height:30px;padding:2px 8px;">✕</button>';
+                var cb = doc.getElementById("omni-ann-close");
+                if (cb) cb.onclick = function () {
+                  try { win.localStorage.setItem("omni_dismissed_announce", ver); } catch (_e) {}
+                  bar.classList.add("hidden");
+                };
+              } else {
+                bar.classList.add("hidden");
+              }
+            }).catch(function () {});
+          },
+        };
+
+        // Self-Service Hub (Sprint 3) + Wrapped/Achievements/Surprise Me (Sprint 6)
+        var SelfServiceHub = {
+          _tab: "profile",
+          _open: false,
+          _statusMsg: "",
+          _leaderboard: null,
+          open: function (tab) {
+            if (tab) this._tab = tab;
+            this._open = true;
+            this._statusMsg = "";
+            this.render();
+          },
+          close: function () {
+            this._open = false;
+            var el = doc.getElementById("omni-hub-overlay");
+            if (el) el.classList.add("hidden");
+          },
+          computeStats: function () {
+            var recs = readCachedRecords();
+            var totalEp = 0, completed = 0, ongoing = 0, plan = 0, rSum = 0, rCnt = 0;
+            var genres = {};
+            var best = null;
+            recs.forEach(function (r) {
+              var ep = Number(r.episode_watching_now || r.currentEpisode || 0) || 0;
+              totalEp += ep;
+              var st = String(r.status || "");
+              if (st === "Completed") completed += 1;
+              else if (st === "Ongoing") ongoing += 1;
+              else if (st === "Plan to Watch") plan += 1;
+              var rt = Number(r.rating || 0) || 0;
+              if (rt > 0) { rSum += rt; rCnt += 1; if (!best || rt > Number(best.rating || 0)) best = r; }
+              String(r.genre || "").split(/[,/]/).forEach(function (g) {
+                var clean = g.trim();
+                if (clean) genres[clean] = (genres[clean] || 0) + 1;
+              });
+            });
+            var topGenre = Object.keys(genres).sort(function (a, b) { return genres[b] - genres[a]; })[0] || "Action";
+            var achievements = [
+              { title: "First 100 Episodes", unlocked: totalEp >= 100, icon: "🔥" },
+              { title: "1,000 Episode Club", unlocked: totalEp >= 1000, icon: "👑" },
+              { title: "Series Finisher (10+)", unlocked: completed >= 10, icon: "🏁" },
+              { title: "Genre Explorer (5+)", unlocked: Object.keys(genres).length >= 5, icon: "🧭" },
+              { title: "Top Critic (5+ rated)", unlocked: rCnt >= 5, icon: "⭐" },
+            ];
+            return {
+              recs: recs, total: recs.length, totalEp: totalEp, hours: (totalEp * 0.4).toFixed(1),
+              completed: completed, ongoing: ongoing, plan: plan,
+              avgRating: rCnt ? (rSum / rCnt).toFixed(2) : "—",
+              topGenre: topGenre, bestTitle: best ? best.name : "—",
+              achievements: achievements,
+            };
+          },
+          render: function () {
+            var self = this;
+            var el = ensureEl("omni-hub-overlay", "omni-sprint-overlay hidden");
+            if (!this._open) { el.classList.add("hidden"); return; }
+            el.classList.remove("hidden");
+            var u = currentUser() || { displayName: "Viewer", role: "admin", sheetName: "Anime Watchlist" };
+            var st = this.computeStats();
+            var body = "";
+            if (this._statusMsg) {
+              body += '<div class="omni-sprint-card" style="border-color:rgba(34,211,238,0.45);">' + esc(this._statusMsg) + '</div>';
+            }
+            if (this._tab === "profile") {
+              body +=
+                '<div class="omni-sprint-card"><strong>' + esc(u.displayName || "Viewer") + '</strong> <span class="omni-badge">' + esc(u.role || "user") + '</span>' +
+                '<div style="font-size:12px;color:#94a3b8;margin-top:4px;">Tab: ' + esc(u.sheetName || "Anime Watchlist") + '</div></div>' +
+                '<div class="omni-sprint-grid">' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(st.total) + '</div><div class="lbl">Titles</div></div>' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(st.totalEp) + '</div><div class="lbl">Episodes</div></div>' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(st.hours) + 'h</div><div class="lbl">Est. Hours</div></div>' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(st.avgRating) + '</div><div class="lbl">Avg Rating</div></div>' +
+                '</div>' +
+                '<div class="omni-sprint-card" style="display:flex;flex-wrap:wrap;gap:8px;">' +
+                '<button id="omni-exp-mine" type="button" class="omni-btn omni-btn-primary">⬇ Export My Data (JSON)</button>' +
+                '<button id="omni-surprise-btn" type="button" class="omni-btn">🎲 Surprise Me</button>' +
+                (isAdminUser() ? '<button id="omni-open-admin-suite" type="button" class="omni-btn omni-btn-danger">🛡 Open Admin Suite</button>' : '<button id="omni-req-del" type="button" class="omni-btn omni-btn-danger">Request Data Deletion</button>') +
+                '</div>';
+            } else if (this._tab === "feedback") {
+              body +=
+                '<div class="omni-sprint-card"><div style="font-weight:800;margin-bottom:6px;">Send Feedback / Bug / Request Anime</div>' +
+                '<label style="font-size:11px;color:#94a3b8;">Type<select id="omni-fb-type" class="omni-select"><option value="feedback">Feedback</option><option value="bug">Report a Problem</option><option value="request">Request an Anime</option></select></label>' +
+                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Title<input id="omni-fb-title" class="omni-input" maxlength="120" placeholder="Short summary or anime name" /></label>' +
+                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Message<textarea id="omni-fb-msg" class="omni-textarea" rows="3" maxlength="1000" placeholder="Tell us details..."></textarea></label>' +
+                '<button id="omni-fb-send" type="button" class="omni-btn omni-btn-primary" style="margin-top:10px;width:100%;">Submit to Admin Inbox</button></div>';
+            } else if (this._tab === "wrapped") {
+              body +=
+                '<div class="omni-sprint-card" style="background:linear-gradient(135deg,#0f172a 0%,#1e1b4b 55%,#31102a 100%);border-color:rgba(34,211,238,0.45);">' +
+                '<div style="font-size:11px;letter-spacing:0.12em;color:#67e8f9;font-weight:800;">LUCIFER OMNIVERSE WRAPPED</div>' +
+                '<div style="font-size:24px;font-weight:900;margin-top:6px;">' + esc(st.totalEp) + ' Episodes Watched</div>' +
+                '<div style="font-size:13px;color:#cbd5e1;margin-top:4px;">~' + esc(st.hours) + ' hours • Top Genre: <strong>' + esc(st.topGenre) + '</strong> • Peak Rated: <strong>' + esc(st.bestTitle) + '</strong></div>' +
+                '<button id="omni-copy-wrapped" type="button" class="omni-btn omni-btn-primary" style="margin-top:12px;">📋 Share / Copy Summary</button></div>' +
+                '<div class="omni-sprint-card"><div style="font-weight:800;margin-bottom:8px;">Achievements</div>' +
+                st.achievements.map(function (a) {
+                  return '<div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.06);">' +
+                    '<span>' + esc(a.icon + " " + a.title) + '</span>' +
+                    '<span class="omni-badge ' + (a.unlocked ? "" : "omni-badge-warn") + '">' + (a.unlocked ? "Unlocked" : "Locked") + '</span></div>';
+                }).join("") + '</div>';
+            } else if (this._tab === "tools") {
+              var bms = PlayerExtras.getBookmarks();
+              body +=
+                '<div class="omni-sprint-card"><strong>Sleep Timer</strong><div style="font-size:11px;color:#94a3b8;margin:4px 0 8px;">Player event mode: <strong>' + esc(PlayerExtras.mode) + '</strong></div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+                [15, 30, 45, 60].map(function (m) {
+                  return '<button type="button" class="omni-btn" data-sleep-min="' + m + '">' + m + ' min</button>';
+                }).join("") +
+                '<button type="button" class="omni-btn omni-btn-danger" id="omni-sleep-cancel">Cancel</button></div></div>' +
+                '<div class="omni-sprint-card"><strong>Quick Episode Bookmark</strong>' +
+                '<input id="omni-bm-title" class="omni-input" placeholder="Anime title" />' +
+                '<input id="omni-bm-ep" class="omni-input" type="number" min="1" placeholder="Episode #" />' +
+                '<input id="omni-bm-note" class="omni-input" placeholder="Timestamp or note (e.g. 12:34 epic fight)" />' +
+                '<button id="omni-bm-save" type="button" class="omni-btn omni-btn-primary" style="margin-top:8px;width:100%;">Save Bookmark</button>' +
+                (bms.length ? '<div style="margin-top:10px;">' + bms.slice(0, 8).map(function (b) {
+                  return '<div style="font-size:11px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><strong>' + esc(b.title) + '</strong> · Ep ' + esc(b.ep) + ' — ' + esc(b.note) + '</div>';
+                }).join("") + '</div>' : '') + '</div>';
+            } else if (this._tab === "help") {
+              body +=
+                '<div class="omni-sprint-card"><strong>What\'s New (v2.0 OTT Upgrade)</strong><ul style="margin:6px 0 0 18px;font-size:12px;color:#cbd5e1;line-height:1.6;">' +
+                '<li>Hardened security: hidden AuditLog, ErrorLog redaction, formula injection protection &amp; player host allowlist</li>' +
+                '<li>Admin Suite: Dashboard KPIs, Feedback Inbox, Global Controls, Logs &amp; Per-User Export/Reset/Archive</li>' +
+                '<li>Self-Service Hub: Feedback/Anime Requests, Export My Data, Surprise Me, Achievements &amp; Wrapped</li></ul></div>' +
+                '<div class="omni-sprint-card"><strong>Help / FAQ</strong><p style="font-size:12px;color:#94a3b8;line-height:1.5;">Each user receives a private isolated watchlist tab. Progress saves automatically to your tab via Google Apps Script. If a stream buffer stalls, switch server or toggle Proxy in settings.</p></div>';
+            }
+
+            el.innerHTML =
+              '<div class="omni-sprint-header"><div><strong>Omniverse Hub</strong><div style="font-size:11px;color:#94a3b8;">Profile • Feedback • Wrapped • Help</div></div>' +
+              '<button id="omni-hub-close" type="button" class="omni-btn">✕ Close</button></div>' +
+              '<div class="omni-sprint-tabs">' +
+              ["profile", "feedback", "wrapped", "tools", "help"].map(function (t) {
+                var labels = { profile: "Profile", feedback: "Feedback", wrapped: "Wrapped", tools: "Timer & Notes", help: "Help & News" };
+                return '<button type="button" class="omni-btn ' + (self._tab === t ? "omni-btn-primary" : "") + '" data-hub-tab="' + t + '">' + labels[t] + '</button>';
+              }).join("") + '</div>' + body;
+
+            doc.getElementById("omni-hub-close").onclick = function () { self.close(); };
+            el.querySelectorAll("[data-hub-tab]").forEach(function (b) {
+              b.onclick = function () { self._tab = b.getAttribute("data-hub-tab"); self._statusMsg = ""; self.render(); };
+            });
+            var expBtn = doc.getElementById("omni-exp-mine");
+            if (expBtn) expBtn.onclick = function () {
+              callBackend("exportMyWatchlist", []).then(function (r) {
+                downloadJson("omniverse-my-watchlist.json", r);
+                self._statusMsg = "Exported your watchlist JSON (" + ((r.records || []).length) + " entries).";
+                self.render();
+              }).catch(function (e) { self._statusMsg = "Export failed: " + e.message; self.render(); });
+            };
+            var surBtn = doc.getElementById("omni-surprise-btn");
+            if (surBtn) surBtn.onclick = function () {
+              var pool = st.recs.filter(function (r) { return r.status === "Plan to Watch"; });
+              if (!pool.length) pool = st.recs;
+              if (!pool.length) { self._statusMsg = "Add an anime first!"; self.render(); return; }
+              var pick = pool[Math.floor(Math.random() * pool.length)];
+              self._statusMsg = "🎲 Tonight's pick: " + pick.name + " (" + (pick.genre || "Anime") + (pick.rating ? ", ★ " + pick.rating : "") + ")";
+              self.render();
+            };
+            var admBtn = doc.getElementById("omni-open-admin-suite");
+            if (admBtn) admBtn.onclick = function () { self.close(); AdminSuite.open("dashboard"); };
+            var delBtn = doc.getElementById("omni-req-del");
+            if (delBtn) delBtn.onclick = function () {
+              if (!win.confirm("Submit a data deletion request? Nothing is deleted immediately (undo window active).")) return;
+              callBackend("requestDeleteMyData", [true]).then(function (r) {
+                self._statusMsg = r.message || "Request submitted.";
+                self.render();
+              }).catch(function (e) { self._statusMsg = e.message; self.render(); });
+            };
+            var fbSend = doc.getElementById("omni-fb-send");
+            if (fbSend) fbSend.onclick = function () {
+              var payload = {
+                type: (doc.getElementById("omni-fb-type") || {}).value || "feedback",
+                title: (doc.getElementById("omni-fb-title") || {}).value || "",
+                message: (doc.getElementById("omni-fb-msg") || {}).value || "",
+              };
+              callBackend("submitUserFeedback", [payload]).then(function (r) {
+                self._statusMsg = r.message || "Sent!";
+                self.render();
+              }).catch(function (e) { self._statusMsg = e.message; self.render(); });
+            };
+            var copyWrap = doc.getElementById("omni-copy-wrapped");
+            if (copyWrap) copyWrap.onclick = function () {
+              copyText("My Lucifer Omniverse Wrapped: " + st.totalEp + " episodes (~" + st.hours + "h) • Top genre: " + st.topGenre + " • Highest rated: " + st.bestTitle, "Wrapped summary copied!");
+            };
+            el.querySelectorAll("[data-sleep-min]").forEach(function (b) {
+              b.onclick = function () {
+                var m = Number(b.getAttribute("data-sleep-min"));
+                PlayerExtras.startSleepTimer(m);
+                self._statusMsg = "Sleep timer set for " + m + " minutes.";
+                self.render();
+              };
+            });
+            var slCancel = doc.getElementById("omni-sleep-cancel");
+            if (slCancel) slCancel.onclick = function () { PlayerExtras.cancelSleepTimer(); self._statusMsg = "Sleep timer canceled."; self.render(); };
+            var bmSave = doc.getElementById("omni-bm-save");
+            if (bmSave) bmSave.onclick = function () {
+              var t = (doc.getElementById("omni-bm-title") || {}).value || "";
+              var ep = (doc.getElementById("omni-bm-ep") || {}).value || 1;
+              var nt = (doc.getElementById("omni-bm-note") || {}).value || "";
+              if (!t.trim()) { self._statusMsg = "Enter an anime title first."; self.render(); return; }
+              PlayerExtras.addBookmark(t.trim(), ep, nt.trim());
+              self._statusMsg = "Bookmark saved locally.";
+              self.render();
+            };
+          },
+        };
+
+        // Admin Suite Drawer (Sprint 2) — Dashboard, Inbox, Controls, Logs, Security Self-Test
+        var AdminSuite = {
+          _open: false,
+          _tab: "dashboard",
+          _dash: null,
+          _inbox: [],
+          _settings: null,
+          _audit: [],
+          _errors: [],
+          _secTest: null,
+          _msg: "",
+          open: function (tab) {
+            if (!isAdminUser()) return;
+            if (tab) this._tab = tab;
+            this._open = true;
+            this._msg = "";
+            this.render();
+            this.load();
+          },
+          close: function () {
+            this._open = false;
+            var el = doc.getElementById("omni-admin-suite-overlay");
+            if (el) el.classList.add("hidden");
+          },
+          load: function () {
+            var self = this;
+            var p;
+            if (this._tab === "dashboard") p = callBackend("getAdminDashboardStats", []).then(function (r) { self._dash = r.stats || null; });
+            else if (this._tab === "inbox") p = callBackend("listFeedback", []).then(function (r) { self._inbox = r.items || []; });
+            else if (this._tab === "controls") p = callBackend("getGlobalSettings", []).then(function (r) { self._settings = r.settings || null; });
+            else if (this._tab === "logs") p = Promise.all([callBackend("getAuditLog", [60]), callBackend("getErrorLog", [40])]).then(function (a) { self._audit = a[0].entries || []; self._errors = a[1].entries || []; });
+            else p = callBackend("runSecuritySelfTest", []).then(function (r) { self._secTest = r; });
+            return p.catch(function (e) { self._msg = e.message || "Admin Suite error."; }).finally(function () { self.render(); });
+          },
+          render: function () {
+            var self = this;
+            var el = ensureEl("omni-admin-suite-overlay", "omni-sprint-overlay hidden");
+            if (!this._open) { el.classList.add("hidden"); return; }
+            el.classList.remove("hidden");
+            var body = this._msg ? '<div class="omni-sprint-card" style="border-color:rgba(34,211,238,0.45);">' + esc(this._msg) + '</div>' : "";
+            if (this._tab === "dashboard") {
+              var d = this._dash || {};
+              body += '<div class="omni-sprint-grid">' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(d.totalUsers || 0) + '</div><div class="lbl">Users</div></div>' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(d.activeToday || 0) + '</div><div class="lbl">Active 24h</div></div>' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(d.totalEpisodes || 0) + '</div><div class="lbl">Total Eps</div></div>' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(d.newFeedbackCount || 0) + '</div><div class="lbl">New Inbox</div></div>' +
+                '<div class="omni-sprint-tile"><div class="val">' + esc(d.errorCount || 0) + '</div><div class="lbl">Errors</div></div>' +
+                '</div>';
+            } else if (this._tab === "inbox") {
+              body += !this._inbox.length ? '<div class="omni-sprint-card">Inbox is empty.</div>' : this._inbox.map(function (it) {
+                return '<div class="omni-sprint-card"><div><strong>' + esc(it.title || it.type) + '</strong> <span class="omni-badge">' + esc(it.status) + '</span> <span class="omni-badge omni-badge-warn">' + esc(it.type) + '</span></div>' +
+                  '<div style="font-size:12px;color:#cbd5e1;margin:4px 0;">' + esc(it.message) + '</div>' +
+                  '<div style="font-size:11px;color:#94a3b8;">' + esc(it.displayName || it.gmail) + '</div>' +
+                  '<div style="display:flex;gap:6px;margin-top:8px;">' +
+                  ["seen", "done"].map(function (ns) {
+                    return '<button type="button" class="omni-btn" data-fb-id="' + esc(it.id) + '" data-fb-st="' + ns + '">Mark ' + ns + '</button>';
+                  }).join("") + '</div></div>';
+              }).join("");
+            } else if (this._tab === "controls") {
+              var s = this._settings || {};
+              body += '<div class="omni-sprint-card">' +
+                '<label style="font-size:11px;color:#94a3b8;">Signup Mode<select id="adm-signup-mode" class="omni-select">' +
+                ["open", "invite_only", "approval_required"].map(function (m) {
+                  return '<option value="' + m + '"' + (s.signupMode === m ? " selected" : "") + '>' + m + '</option>';
+                }).join("") + '</select></label>' +
+                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Invite Allowlist (comma-separated)<input id="adm-allowlist" class="omni-input" value="' + esc(s.inviteAllowlist || "") + '" /></label>' +
+                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Announcement Banner Text<input id="adm-ann-text" class="omni-input" value="' + esc(s.announcementText || "") + '" /></label>' +
+                '<label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;"><input id="adm-ann-on" type="checkbox"' + (s.announcementEnabled ? " checked" : "") + ' /> Show announcement banner</label>' +
+                '<label style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:12px;"><input id="adm-maint-on" type="checkbox"' + (s.maintenanceMode ? " checked" : "") + ' /> Maintenance mode (non-admins paused)</label>' +
+                '<button id="adm-save-ctrl" type="button" class="omni-btn omni-btn-primary" style="margin-top:12px;width:100%;">Save Global Controls</button></div>';
+            } else if (this._tab === "logs") {
+              body += '<div class="omni-sprint-card"><strong>Recent AuditLog (' + this._audit.length + ')</strong>' +
+                this._audit.slice(0, 20).map(function (a) {
+                  return '<div style="font-size:11px;padding:5px 0;border-bottom:1px solid rgba(255,255,255,0.06);">' +
+                    esc(String(a.timestamp).slice(0, 16).replace("T", " ")) + ' • <strong>' + esc(a.action) + '</strong> (' + esc(a.status) + ') — ' + esc(a.actorEmail) + ' → ' + esc(a.target) + '</div>';
+                }).join("") + '</div>' +
+                '<div class="omni-sprint-card"><strong>Recent ErrorLog (' + this._errors.length + ')</strong>' +
+                (!this._errors.length ? '<div style="font-size:12px;color:#94a3b8;">Zero logged errors.</div>' : this._errors.slice(0, 15).map(function (er) {
+                  return '<div style="font-size:11px;padding:5px 0;color:#fda4af;">' + esc(er.code) + ' (' + esc(er.action) + '): ' + esc(er.message) + '</div>';
+                }).join("")) + '</div>';
+            } else {
+              var ck = (this._secTest && this._secTest.checks) || {};
+              body += '<div class="omni-sprint-card"><strong>Security Self-Test</strong><pre style="font-size:11px;white-space:pre-wrap;color:#67e8f9;margin-top:8px;">' + esc(JSON.stringify(ck, null, 2)) + '</pre></div>';
+            }
+            el.innerHTML =
+              '<div class="omni-sprint-header"><div><strong>Admin Suite</strong><div style="font-size:11px;color:#94a3b8;">Owner-only • Audited</div></div>' +
+              '<button id="omni-adm-close" type="button" class="omni-btn">✕ Close</button></div>' +
+              '<div class="omni-sprint-tabs">' +
+              ["dashboard", "inbox", "controls", "logs", "security"].map(function (t) {
+                var lbl = { dashboard: "Dashboard", inbox: "Inbox", controls: "Controls", logs: "Logs", security: "Security Test" };
+                return '<button type="button" class="omni-btn ' + (self._tab === t ? "omni-btn-primary" : "") + '" data-adm-suite-tab="' + t + '">' + lbl[t] + '</button>';
+              }).join("") + '</div>' + body;
+
+            doc.getElementById("omni-adm-close").onclick = function () { self.close(); };
+            el.querySelectorAll("[data-adm-suite-tab]").forEach(function (b) {
+              b.onclick = function () { self._tab = b.getAttribute("data-adm-suite-tab"); self._msg = ""; self.load(); };
+            });
+            el.querySelectorAll("[data-fb-id]").forEach(function (b) {
+              b.onclick = function () {
+                callBackend("updateFeedbackStatus", [b.getAttribute("data-fb-id"), b.getAttribute("data-fb-st"), ""]).then(function () { self.load(); });
+              };
+            });
+            var saveCtrl = doc.getElementById("adm-save-ctrl");
+            if (saveCtrl) saveCtrl.onclick = function () {
+              callBackend("saveGlobalSettings", [{
+                signupMode: doc.getElementById("adm-signup-mode").value,
+                inviteAllowlist: doc.getElementById("adm-allowlist").value,
+                announcementText: doc.getElementById("adm-ann-text").value,
+                announcementEnabled: doc.getElementById("adm-ann-on").checked,
+                maintenanceMode: doc.getElementById("adm-maint-on").checked,
+              }]).then(function () { self._msg = "Global controls saved & audited."; AnnouncementBanner.sync(); self.render(); })
+                .catch(function (e) { self._msg = e.message; self.render(); });
+            };
+          },
+        };
+
+        // Sprint 5: PlayerExtras wrapper (ZERO edits inside protected player code!)
+        var ALLOWED_HOSTS = [
+          "anikoto.cz", "megaplay.buzz", "netmirror.live", "vidrift.net", "vidgold.net",
+          "moonflix.website", "moonflix.info", "vidbolt.xyz", "vidbolt.st", "vidly.pro",
+          "vumeto.xyz", "playapi1.pages.dev", "playapi.cyou", "vidfast.pro", "vidcore.org",
+          "vidnest.fun", "vidvault.tech", "filmu.in", "peachify.net", "youtube.com",
+          "youtube-nocookie.com", "workers.dev",
+        ];
+        var PlayerExtras = {
+          mode: "fallback_visibility",
+          _sleepTimerId: null,
+          _sleepEndsAt: 0,
+          isAllowedHost: function (rawUrl) {
+            var m = String(rawUrl || "").trim().match(/^https:\/\/([a-z0-9.-]+)(?::\d+)?(?:\/|$|\?|#)/i);
+            if (!m) return false;
+            var host = m[1].toLowerCase().replace(/\.$/, "");
+            return ALLOWED_HOSTS.some(function (h) { return host === h || host.endsWith("." + h); });
+          },
+          startSleepTimer: function (minutes) {
+            this.cancelSleepTimer();
+            var mins = Math.max(1, Math.min(180, Number(minutes) || 30));
+            this._sleepEndsAt = Date.now() + mins * 60000;
+            var self = this;
+            this._sleepTimerId = setTimeout(function () {
+              self._sleepEndsAt = 0;
+              self._sleepTimerId = null;
+              win.alert("Sleep timer finished (" + mins + "m). Time to rest!");
+            }, mins * 60000);
+            return this._sleepEndsAt;
+          },
+          cancelSleepTimer: function () {
+            if (this._sleepTimerId) { clearTimeout(this._sleepTimerId); this._sleepTimerId = null; }
+            this._sleepEndsAt = 0;
+          },
+          addBookmark: function (animeTitle, ep, note) {
+            try {
+              var key = "omni_bookmarks_v1";
+              var list = JSON.parse(win.localStorage.getItem(key) || "[]");
+              list.unshift({ title: String(animeTitle || "").slice(0, 80), ep: Number(ep) || 1, note: String(note || "").slice(0, 200), at: new Date().toISOString() });
+              win.localStorage.setItem(key, JSON.stringify(list.slice(0, 50)));
+              return list;
+            } catch (_e) { return []; }
+          },
+          getBookmarks: function () {
+            try { return JSON.parse(win.localStorage.getItem("omni_bookmarks_v1") || "[]"); } catch (_e) { return []; }
+          },
+          attachPostMessageProbe: function () {
+            var self = this;
+            if (typeof win.addEventListener !== "function") return;
+            win.addEventListener("message", function (ev) {
+              if (!ev || !self.isAllowedHost(ev.origin)) return;
+              var d = ev.data;
+              if (d && (d.event === "timeupdate" || d.type === "timeupdate" || d.event === "ended" || d.type === "ended")) {
+                self.mode = "postmessage_live";
+              }
+            });
+          },
+        };
+
+        var VoiceSearch = {
+          isSupported: function () { return Boolean(win.SpeechRecognition || win.webkitSpeechRecognition); },
+          listen: function (onText) {
+            var SR = win.SpeechRecognition || win.webkitSpeechRecognition;
+            if (!SR) return false;
+            var rec = new SR();
+            rec.lang = "en-US";
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            rec.onresult = function (e) {
+              var txt = e && e.results && e.results[0] && e.results[0][0] ? e.results[0][0].transcript : "";
+              if (txt && typeof onText === "function") onText(txt);
+            };
+            rec.start();
+            return true;
+          },
+        };
+
+        function mountHubFab() {
+          if (!doc.body || typeof doc.body.appendChild !== "function" || typeof doc.createElement !== "function") return;
+          if (doc.getElementById("omni-hub-fab")) return;
+          var btn = doc.createElement("button");
+          btn.id = "omni-hub-fab";
+          btn.type = "button";
+          btn.className = "omni-hub-fab";
+          btn.setAttribute("aria-label", "Open Omniverse Hub");
+          btn.textContent = "✦ Hub";
+          btn.onclick = function () { SelfServiceHub.open("profile"); };
+          doc.body.appendChild(btn);
+        }
+
+        win.OmniverseSprintModules = {
+          AnnouncementBanner: AnnouncementBanner,
+          SelfServiceHub: SelfServiceHub,
+          AdminSuite: AdminSuite,
+          PlayerExtras: PlayerExtras,
+          VoiceSearch: VoiceSearch,
+          init: function () {
+            mountHubFab();
+            AnnouncementBanner.sync();
+            PlayerExtras.attachPostMessageProbe();
+          },
+        };
+        if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { win.OmniverseSprintModules.init(); });
+        else win.OmniverseSprintModules.init();
+      })(window, document);
+    </script>
     <script id="omniverse-core-modules">
       (function (win) {
         var AppConfig = {

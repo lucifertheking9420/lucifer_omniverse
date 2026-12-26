@@ -1711,6 +1711,11 @@ function isCurrentUserAdmin_() {
 
 function requireAdmin_(actionLabel) {
   if (!isCurrentUserAdmin_()) {
+    try {
+      if (typeof appendAuditLog_ === 'function') {
+        appendAuditLog_(actionLabel || CURRENT_ACTION_ || 'admin_action', 'rbac', 'denied', 'Non-admin attempted admin-only action');
+      }
+    } catch (_aErr) {}
     throw makeError_(
       'Forbidden: admin access required' + (actionLabel ? ' for ' + actionLabel : '') + '.',
       'forbidden',
@@ -1900,6 +1905,647 @@ function clearMobileApiKey() {
 // ============================================================================
 
 var AUTH_CONTEXT_ = null;
+var CURRENT_ACTION_ = '';
+
+var AUDIT_LOG_SHEET_NAME_ = 'AuditLog';
+var ERROR_LOG_SHEET_NAME_ = 'ErrorLog';
+var AUDIT_LOG_HEADERS_ = ['timestamp', 'actorEmail', 'actorRole', 'action', 'target', 'status', 'detail'];
+var ERROR_LOG_HEADERS_ = ['timestamp', 'action', 'actorEmail', 'code', 'message'];
+
+var ALLOWED_PLAYER_HOSTS_ = [
+  'anikoto.cz',
+  'megaplay.buzz',
+  'netmirror.live',
+  'vidrift.net',
+  'vidgold.net',
+  'moonflix.website',
+  'moonflix.info',
+  'vidbolt.xyz',
+  'vidbolt.st',
+  'vidly.pro',
+  'vumeto.xyz',
+  'playapi1.pages.dev',
+  'playapi.cyou',
+  'vidfast.pro',
+  'vidcore.org',
+  'vidnest.fun',
+  'vidvault.tech',
+  'filmu.in',
+  'peachify.net',
+  'youtube.com',
+  'youtube-nocookie.com',
+  'workers.dev',
+];
+
+function sanitizeSheetFormulaText_(raw) {
+  var s = String(raw === null || raw === undefined ? '' : raw);
+  if (!s) return '';
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function redactInternalError_(rawMsg) {
+  var s = String(rawMsg === null || rawMsg === undefined ? '' : rawMsg);
+  // Strip stack traces, internal file/line refs, and long bearer/token-like strings
+  s = s.split('\n')[0];
+  s = s.replace(/\bat\s+[A-Za-z0-9_$.]+\s*\([^)]*\)/g, '');
+  s = s.replace(/oms_[A-Za-z0-9_-]{8,}/g, '[redacted-session]');
+  s = s.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted-key]');
+  s = s.replace(/[A-Za-z0-9_-]{40,}/g, function (m) {
+    return /script\.google\.com|googleusercontent\.com|workers\.dev/i.test(s) ? m : m.slice(0, 8) + '…';
+  });
+  return s.trim().slice(0, 320) || 'An unexpected error occurred.';
+}
+
+function isAllowedPlayerHost_(rawUrl) {
+  var s = String(rawUrl || '').trim();
+  if (!s) return false;
+  var m = s.match(/^https:\/\/([a-z0-9.-]+)(?::\d+)?(?:\/|$|\?|#)/i);
+  if (!m) return false;
+  var host = String(m[1] || '').toLowerCase().replace(/\.$/, '');
+  if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+  for (var i = 0; i < ALLOWED_PLAYER_HOSTS_.length; i++) {
+    var allow = ALLOWED_PLAYER_HOSTS_[i];
+    if (host === allow || host.endsWith('.' + allow)) return true;
+  }
+  return false;
+}
+
+function ensureHiddenSystemSheet_(ss, sheetName, headers) {
+  if (!ss) return null;
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet && typeof ss.insertSheet === 'function') {
+    sheet = ss.insertSheet(sheetName);
+    if (headers && headers.length) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      try {
+        if (typeof sheet.setFrozenRows === 'function') sheet.setFrozenRows(1);
+        var hdr = sheet.getRange(1, 1, 1, headers.length);
+        if (typeof hdr.setFontWeight === 'function') hdr.setFontWeight('bold');
+      } catch (_hErr) {}
+    }
+    try {
+      if (typeof sheet.hideSheet === 'function') sheet.hideSheet();
+    } catch (_hideErr) {}
+  }
+  return sheet || null;
+}
+
+function appendAuditLog_(action, target, status, detail, explicitActor) {
+  try {
+    if (typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.getActiveSpreadsheet !== 'function') return false;
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return false;
+    var sheet = ensureHiddenSystemSheet_(ss, AUDIT_LOG_SHEET_NAME_, AUDIT_LOG_HEADERS_);
+    if (!sheet) return false;
+    var actorEmail = (explicitActor && explicitActor.gmail) || (AUTH_CONTEXT_ && AUTH_CONTEXT_.gmail) || 'anonymous';
+    var actorRole = (explicitActor && explicitActor.role) || (AUTH_CONTEXT_ && AUTH_CONTEXT_.role) || 'anonymous';
+    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    var safeDetail = redactInternalError_(detail || '').slice(0, 240);
+    sheet.getRange(nextRow, 1, 1, AUDIT_LOG_HEADERS_.length).setValues([[
+      new Date().toISOString(),
+      sanitizeSheetFormulaText_(String(actorEmail).slice(0, 120)),
+      sanitizeSheetFormulaText_(String(actorRole).slice(0, 24)),
+      sanitizeSheetFormulaText_(String(action || '').slice(0, 64)),
+      sanitizeSheetFormulaText_(String(target || '').slice(0, 120)),
+      sanitizeSheetFormulaText_(String(status || 'ok').slice(0, 24)),
+      sanitizeSheetFormulaText_(safeDetail),
+    ]]);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+function appendErrorLog_(action, code, message) {
+  try {
+    if (typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.getActiveSpreadsheet !== 'function') return false;
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return false;
+    var sheet = ensureHiddenSystemSheet_(ss, ERROR_LOG_SHEET_NAME_, ERROR_LOG_HEADERS_);
+    if (!sheet) return false;
+    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    var actorEmail = (AUTH_CONTEXT_ && AUTH_CONTEXT_.gmail) || 'anonymous';
+    sheet.getRange(nextRow, 1, 1, ERROR_LOG_HEADERS_.length).setValues([[
+      new Date().toISOString(),
+      sanitizeSheetFormulaText_(String(action || CURRENT_ACTION_ || 'unknown').slice(0, 64)),
+      sanitizeSheetFormulaText_(String(actorEmail).slice(0, 120)),
+      sanitizeSheetFormulaText_(String(code || 'error').slice(0, 48)),
+      sanitizeSheetFormulaText_(redactInternalError_(message || '')),
+    ]]);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+function requireUser_(actionLabel) {
+  if (!AUTH_CONTEXT_ || !AUTH_CONTEXT_.authenticated) {
+    appendAuditLog_(actionLabel || CURRENT_ACTION_ || 'unknown', 'auth', 'denied', 'Missing authenticated user context');
+    throw makeError_('Unauthorized: please sign in with Google.', 'unauthorized', 401);
+  }
+  return AUTH_CONTEXT_;
+}
+
+function runSecuritySelfTest() {
+  requireAdmin_('runSecuritySelfTest');
+  var formulaBlocked = sanitizeSheetFormulaText_('=IMPORTXML("x","y")').charAt(0) === "'" &&
+    sanitizeSheetFormulaText_('+1+1').charAt(0) === "'" &&
+    sanitizeSheetFormulaText_('@SUM(A1)').charAt(0) === "'";
+  var hostCheckGood = isAllowedPlayerHost_('https://megaplay.buzz/embed/123');
+  var hostCheckBad = !isAllowedPlayerHost_('https://evil.example.com/phish') &&
+    !isAllowedPlayerHost_('javascript:alert(1)') &&
+    !isAllowedPlayerHost_('http://localhost/admin');
+  var redacted = redactInternalError_('Boom oms_secret1234567890\n    at secretFn (Code.gs:99:1)');
+  var noLeak = redacted.indexOf('oms_secret') === -1 && redacted.indexOf('Code.gs:99') === -1;
+  appendAuditLog_('runSecuritySelfTest', 'security', 'ok', 'formula=' + formulaBlocked + ' host=' + (hostCheckGood && hostCheckBad) + ' redact=' + noLeak);
+  return {
+    ok: Boolean(formulaBlocked && hostCheckGood && hostCheckBad && noLeak),
+    success: true,
+    checks: {
+      formulaInjectionBlocked: formulaBlocked,
+      playerHostAllowlistGood: hostCheckGood,
+      playerHostAllowlistBlocksBad: hostCheckBad,
+      errorRedactionActive: noLeak,
+      adminOnlyGateActive: true,
+      allowedHostCount: ALLOWED_PLAYER_HOSTS_.length,
+    },
+    checkedAt: new Date().toISOString(),
+  };
+}
+
+var APP_SETTINGS_SHEET_NAME_ = 'AppSettings';
+var APP_SETTINGS_HEADERS_ = ['key', 'value', 'updatedAt'];
+var FEEDBACK_SHEET_NAME_ = 'Feedback';
+var FEEDBACK_HEADERS_ = ['id', 'timestamp', 'gmail', 'displayName', 'type', 'title', 'message', 'status', 'adminNote', 'updatedAt'];
+
+var DEFAULT_GLOBAL_SETTINGS_ = {
+  signupMode: 'open', // open | invite_only | approval_required
+  inviteAllowlist: '',
+  maintenanceMode: false,
+  maintenanceMessage: 'Lucifer Omniverse is briefly undergoing maintenance. Please check back shortly.',
+  announcementEnabled: false,
+  announcementText: '',
+  announcementVersion: '1',
+};
+
+function readGlobalSettings_(optionalSs) {
+  var out = Object.assign({}, DEFAULT_GLOBAL_SETTINGS_);
+  try {
+    var ss = optionalSs || (typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.getActiveSpreadsheet === 'function' ? SpreadsheetApp.getActiveSpreadsheet() : null);
+    if (!ss) return out;
+    var sheet = ss.getSheetByName(APP_SETTINGS_SHEET_NAME_);
+    if (!sheet) return out;
+    var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+    if (lastRow < 2) return out;
+    var rows = sheet.getRange(2, 1, lastRow - 1, 2).getDisplayValues();
+    for (var i = 0; i < rows.length; i++) {
+      var k = String(rows[i][0] || '').trim();
+      var v = String(rows[i][1] || '');
+      if (k === 'signupMode' && (v === 'open' || v === 'invite_only' || v === 'approval_required')) out.signupMode = v;
+      else if (k === 'inviteAllowlist') out.inviteAllowlist = v;
+      else if (k === 'maintenanceMode') out.maintenanceMode = v === 'true' || v === '1';
+      else if (k === 'maintenanceMessage' && v) out.maintenanceMessage = v;
+      else if (k === 'announcementEnabled') out.announcementEnabled = v === 'true' || v === '1';
+      else if (k === 'announcementText') out.announcementText = v;
+      else if (k === 'announcementVersion' && v) out.announcementVersion = v;
+    }
+  } catch (_err) {}
+  return out;
+}
+
+function getPublicGlobalSettings_(optionalSs) {
+  var s = readGlobalSettings_(optionalSs);
+  return {
+    signupMode: s.signupMode,
+    maintenanceMode: s.maintenanceMode,
+    maintenanceMessage: s.maintenanceMode ? s.maintenanceMessage : '',
+    announcementEnabled: s.announcementEnabled && Boolean(s.announcementText),
+    announcementText: s.announcementEnabled ? s.announcementText : '',
+    announcementVersion: s.announcementVersion,
+  };
+}
+
+function getGlobalSettings() {
+  requireAdmin_('getGlobalSettings');
+  return { ok: true, success: true, settings: readGlobalSettings_() };
+}
+
+function saveGlobalSettings(input) {
+  requireAdmin_('saveGlobalSettings');
+  var p = input && typeof input === 'object' ? input : {};
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+    var cur = readGlobalSettings_(ss);
+    var nextMode = p.signupMode !== undefined ? String(p.signupMode).trim().toLowerCase() : cur.signupMode;
+    if (nextMode !== 'open' && nextMode !== 'invite_only' && nextMode !== 'approval_required') {
+      throw makeError_("signupMode must be 'open', 'invite_only', or 'approval_required'.", 'validation_rule_error', 422);
+    }
+    var next = {
+      signupMode: nextMode,
+      inviteAllowlist: p.inviteAllowlist !== undefined
+        ? String(p.inviteAllowlist || '').split(/[,;\n]+/).map(normalizeEmail_).filter(Boolean).join(',')
+        : cur.inviteAllowlist,
+      maintenanceMode: p.maintenanceMode !== undefined ? parseBoolFlag_(p.maintenanceMode, false) : cur.maintenanceMode,
+      maintenanceMessage: p.maintenanceMessage !== undefined ? String(p.maintenanceMessage || '').trim().slice(0, 280) : cur.maintenanceMessage,
+      announcementEnabled: p.announcementEnabled !== undefined ? parseBoolFlag_(p.announcementEnabled, false) : cur.announcementEnabled,
+      announcementText: p.announcementText !== undefined ? String(p.announcementText || '').trim().slice(0, 280) : cur.announcementText,
+      announcementVersion: p.announcementText !== undefined && p.announcementText !== cur.announcementText
+        ? String((parseInt(cur.announcementVersion, 10) || 1) + 1)
+        : cur.announcementVersion,
+    };
+    var sheet = ensureHiddenSystemSheet_(ss, APP_SETTINGS_SHEET_NAME_, APP_SETTINGS_HEADERS_);
+    var nowIso = new Date().toISOString();
+    var matrix = Object.keys(next).map(function (k) {
+      return [k, sanitizeSheetFormulaText_(String(next[k])), nowIso];
+    });
+    sheet.getRange(2, 1, matrix.length, 3).setValues(matrix);
+    appendAuditLog_('saveGlobalSettings', APP_SETTINGS_SHEET_NAME_, 'ok', 'signupMode=' + next.signupMode + ' maint=' + next.maintenanceMode);
+    return { ok: true, success: true, settings: next };
+  });
+}
+
+function isEmailInAllowlist_(email, allowlistCsv) {
+  var target = normalizeEmail_(email);
+  if (!target || !allowlistCsv) return false;
+  var parts = String(allowlistCsv).split(/[,;\n]+/).map(normalizeEmail_).filter(Boolean);
+  for (var i = 0; i < parts.length; i++) {
+    if (constantTimeEqualStr_(target, parts[i])) return true;
+  }
+  return false;
+}
+
+function submitUserFeedback(payload) {
+  var user = requireUser_('submitUserFeedback');
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var rawType = String(p.type || 'feedback').trim().toLowerCase();
+  var allowedTypes = { feedback: true, bug: true, request: true };
+  var type = allowedTypes[rawType] ? rawType : 'feedback';
+  var title = String(p.title || '').trim().slice(0, 120);
+  var message = String(p.message || '').trim().slice(0, 1000);
+  if (!message && !title) {
+    throw makeError_('Please enter a short title or message.', 'validation_rule_error', 422);
+  }
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+    var sheet = ensureHiddenSystemSheet_(ss, FEEDBACK_SHEET_NAME_, FEEDBACK_HEADERS_);
+    var id = 'fb_' + sha256Hex_(user.gmail + ':' + Date.now() + ':' + Math.random()).slice(0, 10);
+    var nowIso = new Date().toISOString();
+    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    sheet.getRange(nextRow, 1, 1, FEEDBACK_HEADERS_.length).setValues([[
+      id,
+      nowIso,
+      sanitizeSheetFormulaText_(user.gmail),
+      sanitizeSheetFormulaText_(user.displayName || ''),
+      type,
+      sanitizeSheetFormulaText_(title),
+      sanitizeSheetFormulaText_(message),
+      'new',
+      '',
+      nowIso,
+    ]]);
+    appendAuditLog_('submitUserFeedback', id, 'ok', 'type=' + type);
+    return { ok: true, success: true, id: id, status: 'new', message: 'Thank you! Sent to admin inbox.' };
+  });
+}
+
+function listFeedback() {
+  requireAdmin_('listFeedback');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+  var sheet = ensureHiddenSystemSheet_(ss, FEEDBACK_SHEET_NAME_, FEEDBACK_HEADERS_);
+  var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+  if (lastRow < 2) return { ok: true, success: true, items: [] };
+  var rows = sheet.getRange(2, 1, lastRow - 1, FEEDBACK_HEADERS_.length).getDisplayValues();
+  var items = rows
+    .filter(function (r) { return Boolean(String(r[0] || '').trim()); })
+    .map(function (r, idx) {
+      return {
+        rowNumber: 2 + idx,
+        id: r[0], timestamp: r[1], gmail: r[2], displayName: r[3],
+        type: r[4], title: r[5], message: r[6], status: r[7] || 'new', adminNote: r[8] || '', updatedAt: r[9] || '',
+      };
+    })
+    .reverse();
+  return { ok: true, success: true, items: items };
+}
+
+function updateFeedbackStatus(id, status, adminNote) {
+  requireAdmin_('updateFeedbackStatus');
+  var targetId = String(id || '').trim();
+  var cleanSt = String(status || '').trim().toLowerCase();
+  if (cleanSt !== 'new' && cleanSt !== 'seen' && cleanSt !== 'done') {
+    throw makeError_("Status must be 'new', 'seen', or 'done'.", 'validation_rule_error', 422);
+  }
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureHiddenSystemSheet_(ss, FEEDBACK_SHEET_NAME_, FEEDBACK_HEADERS_);
+    var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+    if (lastRow < 2) throw makeError_('Feedback item not found.', 'not_found', 404);
+    var rows = sheet.getRange(2, 1, lastRow - 1, FEEDBACK_HEADERS_.length).getDisplayValues();
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i][0] || '').trim() === targetId) {
+        var nowIso = new Date().toISOString();
+        sheet.getRange(2 + i, 8).setValue(cleanSt);
+        if (adminNote !== undefined) {
+          sheet.getRange(2 + i, 9).setValue(sanitizeSheetFormulaText_(String(adminNote || '').slice(0, 300)));
+        }
+        sheet.getRange(2 + i, 10).setValue(nowIso);
+        appendAuditLog_('updateFeedbackStatus', targetId, 'ok', 'status=' + cleanSt);
+        return { ok: true, success: true, id: targetId, status: cleanSt };
+      }
+    }
+    throw makeError_('Feedback item not found.', 'not_found', 404);
+  });
+}
+
+function readTailSheetRows_(ss, sheetName, headers, limit) {
+  var sheet = ensureHiddenSystemSheet_(ss, sheetName, headers);
+  var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+  if (lastRow < 2) return [];
+  var maxRows = Math.min(Math.max(parseInt(limit, 10) || 100, 1), 200);
+  var total = lastRow - 1;
+  var startRow = Math.max(2, lastRow - maxRows + 1);
+  var count = Math.min(total, maxRows);
+  var values = sheet.getRange(startRow, 1, count, headers.length).getDisplayValues();
+  return values.reverse().map(function (r) {
+    var obj = {};
+    for (var c = 0; c < headers.length; c++) obj[headers[c]] = r[c] || '';
+    return obj;
+  });
+}
+
+function getAuditLog(limit) {
+  requireAdmin_('getAuditLog');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+  return { ok: true, success: true, entries: readTailSheetRows_(ss, AUDIT_LOG_SHEET_NAME_, AUDIT_LOG_HEADERS_, limit || 100) };
+}
+
+function getErrorLog(limit) {
+  requireAdmin_('getErrorLog');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+  return { ok: true, success: true, entries: readTailSheetRows_(ss, ERROR_LOG_SHEET_NAME_, ERROR_LOG_HEADERS_, limit || 100) };
+}
+
+function getAdminDashboardStats() {
+  requireAdmin_('getAdminDashboardStats');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+  var reg = readAppUsersRows_(ss, true);
+  var now = Date.now();
+  var dayMs = 86400000;
+  var activeToday = 0;
+  var active7d = 0;
+  var newSignups7d = 0;
+  var pendingCount = 0;
+  var suspendedCount = 0;
+  var totalEpisodes = 0;
+  var animeFreq = {};
+  for (var i = 0; i < reg.rows.length; i++) {
+    var u = reg.rows[i];
+    if (u.status === 'Pending') pendingCount += 1;
+    else if (u.status === 'Blocked' || u.status === 'Suspended') suspendedCount += 1;
+    var la = Date.parse(u.lastActiveAt || '') || 0;
+    if (la && now - la <= dayMs) activeToday += 1;
+    if (la && now - la <= 7 * dayMs) active7d += 1;
+    var cr = Date.parse(u.createdAt || '') || 0;
+    if (cr && now - cr <= 7 * dayMs) newSignups7d += 1;
+    if (u.currentAnime) animeFreq[u.currentAnime] = (animeFreq[u.currentAnime] || 0) + 1;
+    try {
+      var tn = u.role === 'admin' ? APP_CONFIG.SHEET_NAME : u.sheetName;
+      var sh = tn ? ss.getSheetByName(tn) : null;
+      if (sh) {
+        var epSum = Number(String(sh.getRange('D5').getDisplayValue() || '0').replace(/,/g, '')) || 0;
+        totalEpisodes += epSum;
+      }
+    } catch (_epErr) {}
+  }
+  var topAnime = Object.keys(animeFreq)
+    .map(function (t) { return { name: t, watchers: animeFreq[t] }; })
+    .sort(function (a, b) { return b.watchers - a.watchers; })
+    .slice(0, 5);
+  var errCount = 0;
+  var fbNewCount = 0;
+  try {
+    var eSh = ss.getSheetByName(ERROR_LOG_SHEET_NAME_);
+    if (eSh) errCount = Math.max(0, (eSh.getLastRow() || 1) - 1);
+    var fSh = ss.getSheetByName(FEEDBACK_SHEET_NAME_);
+    if (fSh && fSh.getLastRow() >= 2) {
+      var fVals = fSh.getRange(2, 8, fSh.getLastRow() - 1, 1).getDisplayValues();
+      for (var fi = 0; fi < fVals.length; fi++) {
+        if (String(fVals[fi][0] || '').trim().toLowerCase() === 'new') fbNewCount += 1;
+      }
+    }
+  } catch (_cntErr) {}
+  return {
+    ok: true,
+    success: true,
+    stats: {
+      totalUsers: reg.rows.length,
+      activeToday: activeToday,
+      active7d: active7d,
+      newSignups7d: newSignups7d,
+      pendingCount: pendingCount,
+      suspendedCount: suspendedCount,
+      totalEpisodes: totalEpisodes,
+      topAnime: topAnime,
+      errorCount: errCount,
+      newFeedbackCount: fbNewCount,
+      settings: getPublicGlobalSettings_(ss),
+    },
+  };
+}
+
+function exportUserWatchlistJson(gmail) {
+  requireAdmin_('exportUserWatchlistJson');
+  var targetEmail = normalizeEmail_(gmail);
+  var peek = peekUserWatchlist(targetEmail);
+  appendAuditLog_('exportUserWatchlist', targetEmail, 'ok', 'records=' + ((peek.records || []).length));
+  return {
+    ok: true,
+    success: true,
+    exportedAt: new Date().toISOString(),
+    user: peek.user,
+    sheetName: peek.sheetName,
+    records: peek.records || [],
+  };
+}
+
+function resetUserWatchlist(gmail, confirmed) {
+  requireAdmin_('resetUserWatchlist');
+  if (!parseBoolFlag_(confirmed, false)) {
+    throw makeError_('Explicit confirmation required to reset user watchlist.', 'validation_rule_error', 422);
+  }
+  var targetEmail = normalizeEmail_(gmail);
+  if (isAdminEmail_(targetEmail)) {
+    throw makeError_('Master admin watchlist cannot be reset via user reset tool.', 'validation_rule_error', 422);
+  }
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var found = findAppUserByGmail_(ss, targetEmail, false);
+    if (!found.row) throw makeError_('User not found.', 'not_found', 404);
+    if (found.row.role === 'admin' || found.row.sheetName === APP_CONFIG.SHEET_NAME) {
+      throw makeError_('Master admin watchlist cannot be reset.', 'validation_rule_error', 422);
+    }
+    var sheet = found.row.sheetName ? ss.getSheetByName(found.row.sheetName) : null;
+    if (!sheet) throw makeError_('User watchlist tab not found.', 'not_found', 404);
+    var numRows = APP_CONFIG.MAX_RECORD_ROW - APP_CONFIG.MIN_RECORD_ROW + 1;
+    // Clear ONLY writable columns (A, C:E, H:P); strictly preserve protected B/F/G formulas
+    sheet.getRange(APP_CONFIG.MIN_RECORD_ROW, 1, numRows, 1).clearContent();
+    sheet.getRange(APP_CONFIG.MIN_RECORD_ROW, 3, numRows, 3).clearContent();
+    sheet.getRange(APP_CONFIG.MIN_RECORD_ROW, 8, numRows, 9).clearContent();
+    appendAuditLog_('resetUserWatchlist', targetEmail, 'ok', 'tab=' + found.row.sheetName);
+    return { ok: true, success: true, message: 'Reset writable rows on ' + found.row.sheetName + ' (formulas preserved).' };
+  });
+}
+
+function archiveUserWatchlistTab(gmail, confirmed) {
+  requireAdmin_('archiveUserWatchlistTab');
+  if (!parseBoolFlag_(confirmed, false)) {
+    throw makeError_('Explicit confirmation required to archive user tab.', 'validation_rule_error', 422);
+  }
+  var targetEmail = normalizeEmail_(gmail);
+  if (isAdminEmail_(targetEmail)) {
+    throw makeError_('Master admin watchlist cannot be archived.', 'validation_rule_error', 422);
+  }
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var found = findAppUserByGmail_(ss, targetEmail, false);
+    if (!found.row) throw makeError_('User not found.', 'not_found', 404);
+    if (found.row.role === 'admin' || found.row.sheetName === APP_CONFIG.SHEET_NAME) {
+      throw makeError_('Master admin watchlist cannot be archived.', 'validation_rule_error', 422);
+    }
+    var oldName = found.row.sheetName;
+    var sheet = oldName ? ss.getSheetByName(oldName) : null;
+    var stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    var archivedName = 'Archive_' + safeSheetNameSegment_(oldName.replace(/^Watchlist_/i, ''), 20) + '_' + stamp;
+    if (sheet && typeof sheet.setName === 'function') {
+      sheet.setName(archivedName);
+      try { if (typeof sheet.hideSheet === 'function') sheet.hideSheet(); } catch (_hErr) {}
+    }
+    writeAppUserRow_(found.sheet, found.row.rowNumber, Object.assign({}, found.row, {
+      status: 'Blocked',
+      sheetName: archivedName,
+      sessionHash: '',
+      sessionExpiresAt: '',
+      lastActiveAt: new Date().toISOString(),
+    }));
+    appendAuditLog_('archiveUserWatchlistTab', targetEmail, 'ok', oldName + ' -> ' + archivedName);
+    return { ok: true, success: true, archivedName: archivedName, message: 'Archived ' + oldName + ' to ' + archivedName + ' (data preserved).' };
+  });
+}
+
+function exportMyWatchlist() {
+  var user = requireUser_('exportMyWatchlist');
+  var boot = handleBootstrap_({ bypassCache: true });
+  appendAuditLog_('exportMyWatchlist', user.sheetName, 'ok', 'records=' + ((boot.records || []).length));
+  return {
+    ok: true,
+    success: true,
+    exportedAt: new Date().toISOString(),
+    sheetName: user.role === 'admin' ? APP_CONFIG.SHEET_NAME : user.sheetName,
+    records: boot.records || [],
+    kpis: boot.kpis || {},
+  };
+}
+
+function requestDeleteMyData(confirmed) {
+  var user = requireUser_('requestDeleteMyData');
+  if (!parseBoolFlag_(confirmed, false)) {
+    throw makeError_('Please confirm data deletion request.', 'validation_rule_error', 422);
+  }
+  if (user.role === 'admin') {
+    throw makeError_('Admin master watchlist cannot be deleted from self-service.', 'validation_rule_error', 422);
+  }
+  var fb = submitUserFeedback({
+    type: 'feedback',
+    title: 'Data Deletion Request',
+    message: 'User requested account/tab deletion (tab: ' + user.sheetName + '). Soft-hold active for admin review & undo window.',
+  });
+  appendAuditLog_('requestDeleteMyData', user.gmail, 'ok', 'ticket=' + fb.id);
+  return {
+    ok: true,
+    success: true,
+    ticketId: fb.id,
+    message: 'Your deletion request was submitted for admin review. Nothing is deleted immediately (undo window active).',
+  };
+}
+
+function saveSocialSettings(optIn) {
+  var user = requireUser_('saveSocialSettings');
+  var enabled = parseBoolFlag_(optIn, false);
+  var propKey = 'omniverse:social_optin:' + getCurrentUserKey_();
+  try {
+    if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function') {
+      PropertiesService.getScriptProperties().setProperty(propKey, enabled ? '1' : '0');
+    }
+  } catch (_e) {}
+  appendAuditLog_('saveSocialSettings', user.gmail, 'ok', 'optIn=' + enabled);
+  return { ok: true, success: true, optIn: enabled };
+}
+
+function getOptInLeaderboard() {
+  requireUser_('getOptInLeaderboard');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+  var reg = readAppUsersRows_(ss, false);
+  var props = typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function'
+    ? PropertiesService.getScriptProperties()
+    : null;
+  var entries = [];
+  for (var i = 0; i < reg.rows.length; i++) {
+    var u = reg.rows[i];
+    if (u.status !== 'Active') continue;
+    var uk = u.role === 'admin' ? 'admin' : sha256Hex_(u.gmail).slice(0, 12);
+    var optedIn = props ? props.getProperty('omniverse:social_optin:' + uk) === '1' : false;
+    if (!optedIn) continue;
+    var epCount = 0;
+    try {
+      var tn = u.role === 'admin' ? APP_CONFIG.SHEET_NAME : u.sheetName;
+      var sh = tn ? ss.getSheetByName(tn) : null;
+      if (sh) epCount = Number(String(sh.getRange('D5').getDisplayValue() || '0').replace(/,/g, '')) || 0;
+    } catch (_epErr) {}
+    // Privacy: NEVER expose user emails on leaderboard
+    entries.push({
+      displayName: u.displayName || 'Viewer',
+      episodesWatched: epCount,
+      isAdmin: u.role === 'admin',
+    });
+  }
+  entries.sort(function (a, b) { return b.episodesWatched - a.episodesWatched; });
+  return { ok: true, success: true, defaultEnabled: false, leaderboard: entries.slice(0, 25) };
+}
+
+function getWeeklyDigestPreview() {
+  var user = requireUser_('getWeeklyDigestPreview');
+  var boot = handleBootstrap_();
+  var ongoing = (boot.records || []).filter(function (r) { return r.status === 'Ongoing'; });
+  var hasTelegram = false;
+  var hasResend = false;
+  try {
+    var sp = PropertiesService.getScriptProperties();
+    hasTelegram = Boolean(sp.getProperty('TELEGRAM_BOT_TOKEN') && sp.getProperty('TELEGRAM_CHAT_ID'));
+    hasResend = Boolean(sp.getProperty('RESEND_API_KEY'));
+  } catch (_e) {}
+  return {
+    ok: true,
+    success: true,
+    deliveryConfigured: { telegram: hasTelegram, email: hasResend },
+    preview: {
+      user: user.displayName,
+      totalSeasons: (boot.kpis && boot.kpis.total_seasons) || 0,
+      episodesWatched: (boot.kpis && boot.kpis.episodes_watched) || 0,
+      ongoingCount: ongoing.length,
+      ongoingTitles: ongoing.slice(0, 5).map(function (r) { return r.name; }),
+    },
+  };
+}
 
 var APP_USERS_HEADERS_ = [
   'gmail',
@@ -1951,6 +2597,17 @@ var ADMIN_ONLY_ACTIONS_ = {
   omniverseSyncMetadataIds: true,
   getMetadataIds: true,
   omniverseGetMetadataIds: true,
+  runSecuritySelfTest: true,
+  getGlobalSettings: true,
+  saveGlobalSettings: true,
+  listFeedback: true,
+  updateFeedbackStatus: true,
+  getAuditLog: true,
+  getErrorLog: true,
+  getAdminDashboardStats: true,
+  exportUserWatchlistJson: true,
+  resetUserWatchlist: true,
+  archiveUserWatchlistTab: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -1973,6 +2630,7 @@ var RATE_LIMITED_WRITE_ACTIONS_ = {
   omniverseSetCustomTags: true,
   saveUserWatchState: true,
   saveMovieUserWatchState: true,
+  submitUserFeedback: true,
 };
 
 function normalizeEmail_(email) {
@@ -2205,7 +2863,7 @@ function sanitizeDisplayName_(raw) {
   if (clean.length > 32) {
     clean = clean.slice(0, 32).trim();
   }
-  return clean;
+  return clean.replace(/^[=+\-@]+/, '').trim() || 'User';
 }
 
 function safeSheetNameSegment_(raw, maxLen) {
@@ -2624,6 +3282,7 @@ function handleGetAuthConfig_() {
     isAdminConfigured: adminInfo.emails.length > 0,
     adminEmailSource: adminInfo.source,
     authRequired: clientIds.length > 0 || hasMobileKey,
+    publicSettings: getPublicGlobalSettings_(),
   };
 }
 
@@ -2660,6 +3319,7 @@ function handleAuthGoogleSignIn_(payload) {
         sheetName: APP_CONFIG.SHEET_NAME,
         proxyAllowed: true,
       });
+      appendAuditLog_('login', APP_CONFIG.SHEET_NAME, 'ok', 'admin_google_signin', { gmail: verifiedGmail, role: 'admin' });
       return Object.assign(
         { ok: true, success: true, needsOnboarding: false, duplicateAdminTabs: duplicateTabs, authDiag: authDiag },
         adminIssued
@@ -2670,7 +3330,36 @@ function handleAuthGoogleSignIn_(payload) {
       throw makeError_('Access restricted by admin.', 'blocked', 403);
     }
 
+    var globalSettings = getPublicGlobalSettings_(ss);
+    if (globalSettings.maintenanceMode) {
+      throw makeError_(globalSettings.maintenanceMessage || 'Maintenance in progress.', 'maintenance', 503);
+    }
+
     if (!existing || !existing.sheetName) {
+      var rawSettings = readGlobalSettings_(ss);
+      if (rawSettings.signupMode === 'invite_only' && !isEmailInAllowlist_(verifiedGmail, rawSettings.inviteAllowlist)) {
+        appendAuditLog_('signup_blocked', verifiedGmail, 'denied', 'invite_only_not_allowlisted', { gmail: verifiedGmail, role: 'guest' });
+        throw makeError_('This app is currently invite-only. Ask the admin to add your Gmail.', 'invite_required', 403);
+      }
+      if (rawSettings.signupMode === 'approval_required') {
+        upsertAppUser_(ss, {
+          gmail: verifiedGmail,
+          displayName: verified.googleName || verifiedGmail.split('@')[0],
+          role: 'user',
+          status: 'Pending',
+          sheetName: '',
+          proxyAllowed: false,
+        });
+        appendAuditLog_('signup_pending', verifiedGmail, 'ok', 'awaiting_admin_approval', { gmail: verifiedGmail, role: 'pending' });
+        return {
+          ok: true,
+          success: true,
+          needsOnboarding: false,
+          pendingApproval: true,
+          gmail: verifiedGmail,
+          message: 'Your account is waiting for admin approval. Check back soon!',
+        };
+      }
       var pendingDiag = buildAuthDiag_(verifiedGmail, false, '', adminInfo);
       return {
         ok: true,
@@ -2685,6 +3374,7 @@ function handleAuthGoogleSignIn_(payload) {
 
     var userDiag = buildAuthDiag_(verifiedGmail, false, existing.sheetName, adminInfo);
     var issued = issueSessionForUser_(ss, existing);
+    appendAuditLog_('login', existing.sheetName, 'ok', 'user_google_signin', { gmail: verifiedGmail, role: 'user' });
     return Object.assign({ ok: true, success: true, needsOnboarding: false, authDiag: userDiag }, issued);
   });
 }
@@ -2981,6 +3671,7 @@ function setUserProxyAccess(gmail, allowed) {
       lastActiveAt: new Date().toISOString(),
     });
     writeAppUserRow_(found.sheet, found.row.rowNumber, updated);
+    appendAuditLog_('forceSignOutUser', targetEmail, 'ok', 'session_revoked');
     return {
       ok: true,
       success: true,
@@ -3007,6 +3698,7 @@ function forceSignOutUser(gmail) {
       lastActiveAt: new Date().toISOString(),
     });
     writeAppUserRow_(found.sheet, found.row.rowNumber, updated);
+    appendAuditLog_('forceSignOutUser', targetEmail, 'ok', 'session_revoked');
     return {
       ok: true,
       success: true,
@@ -3041,6 +3733,7 @@ function peekUserWatchlist(gmail) {
       if (rec) records.push(rec);
     } catch (_rErr) {}
   }
+  appendAuditLog_('view_as', targetEmail, 'ok', 'read_only_peek:' + tabName);
   return {
     ok: true,
     success: true,
@@ -3108,6 +3801,7 @@ function setUserAccessStatus(gmail, status) {
       lastActiveAt: new Date().toISOString(),
     });
     writeAppUserRow_(found.sheet, found.row.rowNumber, updatedRec);
+    appendAuditLog_('setUserAccessStatus', targetEmail, 'ok', 'status=' + normalizedStatus);
     return {
       ok: true,
       success: true,
@@ -3129,8 +3823,10 @@ function doGet(e) {
   var wantsJson = String(params.mode || '').toLowerCase() === 'json' || Boolean(params.action);
   if (wantsJson) {
     var prevCtx = AUTH_CONTEXT_;
+    var prevAction = CURRENT_ACTION_;
     try {
       var action = String(params.action || 'diagnostics').trim();
+      CURRENT_ACTION_ = action;
       AUTH_CONTEXT_ = resolveRequestAuth_(e, params, action);
       if (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'admin' && params && typeof params === 'object') {
         delete params.sheetName;
@@ -3146,6 +3842,7 @@ function doGet(e) {
       return jsonErrorOutput_(err);
     } finally {
       AUTH_CONTEXT_ = prevCtx;
+      CURRENT_ACTION_ = prevAction;
     }
   }
   return renderHtmlTracker_(e);
@@ -3156,12 +3853,14 @@ function doGet(e) {
  */
 function doPost(e) {
   var prevCtx = AUTH_CONTEXT_;
+  var prevAction = CURRENT_ACTION_;
   try {
     var payload = parsePostPayload_(e);
     var action = String(payload.action || '').trim();
     if (!action) {
       throw makeError_("Missing required 'action' field in POST payload.", 'validation_rule_error', 422);
     }
+    CURRENT_ACTION_ = action;
     AUTH_CONTEXT_ = resolveRequestAuth_(e, payload, action);
     if (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'admin' && payload && typeof payload === 'object') {
       delete payload.sheetName;
@@ -3177,6 +3876,7 @@ function doPost(e) {
     return jsonErrorOutput_(err);
   } finally {
     AUTH_CONTEXT_ = prevCtx;
+    CURRENT_ACTION_ = prevAction;
   }
 }
 
@@ -3279,6 +3979,51 @@ function dispatchAction_(action, payload) {
       return peekUserWatchlist(args ? args[0] : (payload && payload.gmail));
     case 'getAdminActivityFeed':
       return getAdminActivityFeed();
+    case 'runSecuritySelfTest':
+      return runSecuritySelfTest();
+    case 'checkPlayerHost':
+      return {
+        ok: true,
+        allowed: isAllowedPlayerHost_(args ? args[0] : (payload && payload.url)),
+      };
+    case 'getGlobalSettings':
+      return getGlobalSettings();
+    case 'saveGlobalSettings':
+      return saveGlobalSettings(args ? args[0] : payload);
+    case 'getPublicSettings':
+      return { ok: true, success: true, settings: getPublicGlobalSettings_() };
+    case 'submitUserFeedback':
+      return submitUserFeedback(args ? args[0] : payload);
+    case 'listFeedback':
+      return listFeedback();
+    case 'updateFeedbackStatus':
+      return updateFeedbackStatus(
+        args ? args[0] : (payload && payload.id),
+        args ? args[1] : (payload && payload.status),
+        args ? args[2] : (payload && payload.adminNote)
+      );
+    case 'getAuditLog':
+      return getAuditLog(args ? args[0] : (payload && payload.limit));
+    case 'getErrorLog':
+      return getErrorLog(args ? args[0] : (payload && payload.limit));
+    case 'getAdminDashboardStats':
+      return getAdminDashboardStats();
+    case 'exportUserWatchlistJson':
+      return exportUserWatchlistJson(args ? args[0] : (payload && payload.gmail));
+    case 'resetUserWatchlist':
+      return resetUserWatchlist(args ? args[0] : (payload && payload.gmail), args ? args[1] : (payload && payload.confirmed));
+    case 'archiveUserWatchlistTab':
+      return archiveUserWatchlistTab(args ? args[0] : (payload && payload.gmail), args ? args[1] : (payload && payload.confirmed));
+    case 'exportMyWatchlist':
+      return exportMyWatchlist();
+    case 'requestDeleteMyData':
+      return requestDeleteMyData(args ? args[0] : (payload && payload.confirmed));
+    case 'saveSocialSettings':
+      return saveSocialSettings(args ? args[0] : (payload && payload.optIn));
+    case 'getOptInLeaderboard':
+      return getOptInLeaderboard();
+    case 'getWeeklyDigestPreview':
+      return getWeeklyDigestPreview();
     case 'ping':
     case 'mobilePing':
       return {
@@ -4482,13 +5227,18 @@ function jsonOutput_(obj) {
 
 function jsonErrorOutput_(err) {
   var errCode = (err && err.code) || 'apps_script_error';
+  var statusCode = (err && err.statusCode) || 400;
+  var safeMsg = redactInternalError_(err && err.message ? err.message : String(err));
+  if (statusCode >= 500 || (statusCode !== 401 && statusCode !== 403 && statusCode !== 422)) {
+    appendErrorLog_(CURRENT_ACTION_ || 'unknown', errCode, err && err.message ? err.message : String(err));
+  }
   return jsonOutput_({
     ok: false,
     success: false,
-    error: err && err.message ? err.message : String(err),
+    error: safeMsg,
     code: errCode,
     error_code: errCode,
-    status_code: (err && err.statusCode) || 400,
+    status_code: statusCode,
     context: (err && err.context) || {},
   });
 }
