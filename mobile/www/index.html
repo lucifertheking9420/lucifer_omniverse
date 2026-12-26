@@ -4762,21 +4762,99 @@
         display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;
         font-variant-numeric: tabular-nums;
       }
-      /* Chrome-style vertical Omniverse Hub Menu & Offline Downloads */
-      .omni-menu-backdrop {
-        position: fixed; inset: 0; z-index: 9980;
-        background: rgba(0, 0, 0, 0.56); backdrop-filter: blur(4px);
+      /* Full-screen docked Omniverse Hub Tab & Offline Downloads */
+      body.omni-hub-tab-active #main-content > :not(#omni-hub-docked-panel) {
+        display: none !important;
       }
-      .omni-menu-backdrop.hidden { display: none !important; }
-      .omni-chrome-menu {
-        position: fixed; left: 50%; transform: translateX(-50%);
-        bottom: calc(76px + var(--nav-bar-height, 0px));
-        width: min(320px, calc(100vw - 24px)); z-index: 9985;
-        background: linear-gradient(180deg, #101522 0%, #090c13 100%);
-        border: 1px solid rgba(34,211,238,0.22);
-        border-radius: 22px; overflow: hidden;
-        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.90), 0 0 32px rgba(225,29,72,0.14), 0 0 24px rgba(34,211,238,0.10);
-        animation: omniMenuPop 160ms ease-out;
+      body.omni-hub-tab-active .bottom-nav .nav-btn:not(#nav-hub-btn).active {
+        color: var(--muted, #94a3b8);
+      }
+      body.omni-hub-tab-active .bottom-nav .nav-btn:not(#nav-hub-btn).active::after {
+        display: none;
+      }
+      body.omni-hub-tab-active .bottom-nav .nav-btn:not(#nav-hub-btn).active .nav-icon {
+        transform: none;
+      }
+      .omni-hub-view {
+        width: 100%; display: flex; flex-direction: column; gap: 12px; color: #f1f5f9;
+        padding-bottom: 12px;
+      }
+      .omni-hub-header {
+        display: flex; align-items: center; justify-content: space-between; gap: 10px;
+        padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.08);
+      }
+      .omni-hub-title {
+        font-size: 20px; font-weight: 900; letter-spacing: -0.02em; color: #f8fafc; margin: 0;
+      }
+      .omni-hub-subtitle {
+        font-size: 12px; color: #94a3b8; margin: 2px 0 0;
+      }
+      .omni-hub-quick {
+        display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px;
+      }
+      .omni-hub-quick-btn {
+        display: flex; align-items: center; justify-content: center; gap: 8px;
+        min-height: 48px; padding: 10px 12px; border-radius: 14px;
+        background: linear-gradient(135deg, #121620 0%, #0b0d12 100%);
+        border: 1px solid rgba(255,255,255,0.10); color: #f1f5f9;
+        font-size: 13px; font-weight: 700; cursor: pointer;
+        transition: border-color 160ms ease, transform 160ms ease;
+      }
+      .omni-hub-quick-btn:active {
+        border-color: rgba(34,211,238,0.55); transform: scale(0.98);
+      }
+      .omni-hub-quick-ico {
+        font-size: 15px; color: #22d3ee; line-height: 1;
+      }
+      .omni-hub-list {
+        display: flex; flex-direction: column; gap: 8px;
+      }
+      .omni-hub-card-row {
+        width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px;
+        min-height: 58px; padding: 12px 16px; border-radius: 16px;
+        background: linear-gradient(180deg, #121620 0%, #0b0d12 100%);
+        border: 1px solid rgba(255,255,255,0.08);
+        color: #f8fafc; font-size: 15px; font-weight: 700; text-align: left; cursor: pointer;
+        transition: border-color 160ms ease, background 160ms ease, transform 160ms ease;
+      }
+      .omni-hub-card-row:active {
+        border-color: rgba(34,211,238,0.45);
+        background: linear-gradient(180deg, #151c2c 0%, #0e131e 100%);
+        transform: scale(0.99);
+      }
+      .omni-hub-card-row.is-admin {
+        border-color: rgba(225,29,72,0.34);
+        background: linear-gradient(135deg, #14101a 0%, #0b0d12 100%);
+      }
+      .omni-hub-card-left {
+        display: flex; align-items: center; gap: 14px; min-width: 0;
+      }
+      .omni-hub-ico-box {
+        width: 36px; height: 36px; border-radius: 11px; flex-shrink: 0;
+        display: inline-flex; align-items: center; justify-content: center;
+        background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.08);
+        font-size: 17px;
+      }
+      .omni-hub-card-row.is-admin .omni-hub-ico-box {
+        background: rgba(225,29,72,0.14); border-color: rgba(225,29,72,0.35);
+      }
+      .omni-hub-card-meta {
+        display: flex; flex-direction: column; min-width: 0;
+      }
+      .omni-hub-card-label {
+        font-size: 14px; font-weight: 800; color: #f8fafc;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .omni-hub-card-desc {
+        font-size: 11px; font-weight: 500; color: #94a3b8; margin-top: 1px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+      }
+      .omni-hub-sub-header {
+        display: flex; align-items: center; gap: 10px;
+        padding-bottom: 10px; border-bottom: 1px solid rgba(255,255,255,0.08);
+      }
+      .omni-hub-sub-title {
+        font-size: 18px; font-weight: 900; color: #f8fafc; margin: 0;
       }
       .nav-together-dock.active { color: #22d3ee; }
       .nav-together-dock.active .nav-icon { color: #ff2a4b; }
@@ -4790,40 +4868,6 @@
         background: rgba(34,211,238,0.12); border: 1px solid rgba(34,211,238,0.32);
         color: #a5f3fc; font-size: 11px; font-weight: 700;
       }
-      body.has-mini-resume .omni-chrome-menu {
-        bottom: calc(146px + var(--nav-bar-height, 0px));
-      }
-      @keyframes omniMenuPop {
-        from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
-        to { opacity: 1; transform: translate(-50%, 0) scale(1); }
-      }
-      .omni-chrome-quick {
-        display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
-        padding: 12px 10px 10px; background: rgba(255,255,255,0.03);
-        border-bottom: 1px solid rgba(255,255,255,0.08);
-      }
-      .omni-quick-btn {
-        display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
-        background: transparent; border: 0; color: #e2e8f0; cursor: pointer;
-        font-size: 10px; font-weight: 700; min-height: 48px; padding: 4px;
-      }
-      .omni-quick-circle {
-        width: 38px; height: 38px; border-radius: 999px;
-        display: inline-flex; align-items: center; justify-content: center;
-        background: rgba(255,255,255,0.08); border: 1px solid rgba(255,255,255,0.12);
-        font-size: 15px; color: #f8fafc;
-      }
-      .omni-menu-list { display: flex; flex-direction: column; padding: 4px 0; }
-      .omni-menu-row {
-        width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 12px;
-        min-height: 46px; padding: 10px 16px; background: transparent; border: 0;
-        border-bottom: 1px solid rgba(255,255,255,0.06);
-        color: #f1f5f9; font-size: 14px; font-weight: 600; text-align: left; cursor: pointer;
-      }
-      .omni-menu-row:last-child { border-bottom: 0; }
-      .omni-menu-row:active { background: rgba(34,211,238,0.12); }
-      .omni-menu-row-left { display: flex; align-items: center; gap: 12px; min-width: 0; }
-      .omni-menu-ico { width: 22px; text-align: center; font-size: 16px; flex-shrink: 0; }
       .omni-dl-bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.10); overflow: hidden; margin-top: 6px; }
       .omni-dl-fill { height: 100%; background: linear-gradient(90deg, #06b6d4, #e11d48); border-radius: 999px; }
       .omni-offline-player {
@@ -5463,7 +5507,7 @@
           },
         };
 
-        // Self-Service Hub: Chrome-style vertical menu + dedicated full-screen sub-views
+        // Self-Service Hub: Full-screen docked tab inside <main id="main-content">
         var SelfServiceHub = {
           _tab: "leaderboard",
           _open: false,
@@ -5479,84 +5523,121 @@
           isMenuOpen: function () { return Boolean(this._menuOpen); },
           isSubViewOpen: function () { return Boolean(this._open); },
           getTab: function () { return this._tab; },
-          openMenu: function () {
-            if (this._menuOpen) { this.closeMenu(); return; }
+          _ensureDockedPanel: function () {
+            var main = doc.getElementById("main-content");
+            if (!main) return null;
+            var panel = doc.getElementById("omni-hub-docked-panel");
+            if (!panel) {
+              panel = doc.createElement("section");
+              panel.id = "omni-hub-docked-panel";
+              panel.className = "omni-hub-view";
+              panel.setAttribute("aria-label", "Omniverse Hub");
+            }
+            if (panel.parentNode !== main) {
+              main.appendChild(panel);
+            }
+            return panel;
+          },
+          _removeDockedPanel: function () {
+            var panel = doc.getElementById("omni-hub-docked-panel");
+            if (panel && panel.parentNode) panel.parentNode.removeChild(panel);
+            var staleBd = doc.getElementById("omni-menu-backdrop");
+            if (staleBd && staleBd.parentNode) staleBd.parentNode.removeChild(staleBd);
+            var staleOv = doc.getElementById("omni-hub-overlay");
+            if (staleOv) staleOv.classList.add("hidden");
+          },
+          _goDashboard: function () {
+            var dashBtn = doc.querySelector('[data-tab-btn="dashboard"]');
+            if (dashBtn && typeof dashBtn.click === "function") dashBtn.click();
+          },
+          openTab: function () {
+            if (WatchTogether && WatchTogether.isOpen()) WatchTogether.close(true);
+            var wasAny = this._open || this._menuOpen;
+            this._open = false;
             this._menuOpen = true;
+            if (!wasAny && !this._historyPushed) {
+              this._historyPushed = pushOverlayHistory("hub");
+            }
             this.syncNavActive();
-            if (!this._historyPushed) this._historyPushed = pushOverlayHistory("hub");
             this.renderMenu();
+            try { if (win.scrollTo) win.scrollTo(0, 0); } catch (_sErr) {}
             void OfflineManager.refresh();
           },
+          openMenu: function () {
+            this.openTab();
+          },
           closeMenu: function (fromPopState) {
-            if (!this._menuOpen) return;
-            this._menuOpen = false;
-            var bd = doc.getElementById("omni-menu-backdrop");
-            if (bd) bd.classList.add("hidden");
-            this.syncNavActive();
-            if (!this._open && this._historyPushed) {
-              this._historyPushed = false;
-              if (!fromPopState) popOverlayHistory("hub");
-            }
+            this.close(Boolean(fromPopState));
           },
           syncNavActive: function () {
+            var active = Boolean(this._open || this._menuOpen);
+            if (doc.body && doc.body.classList) {
+              doc.body.classList.toggle("omni-hub-tab-active", active);
+            }
             var navBtn = doc.getElementById("nav-hub-btn");
-            if (navBtn) navBtn.classList.toggle("active", Boolean(this._open || this._menuOpen));
+            if (navBtn) navBtn.classList.toggle("active", active);
           },
           renderMenu: function () {
             var self = this;
-            var bd = ensureEl("omni-menu-backdrop", "omni-menu-backdrop hidden");
-            if (!bd) return;
-            if (!this._menuOpen) { bd.classList.add("hidden"); return; }
-            bd.classList.remove("hidden");
+            if (!this._menuOpen) {
+              if (!this._open) this._removeDockedPanel();
+              return;
+            }
+            var panel = this._ensureDockedPanel();
+            if (!panel) return;
             var admUnread = (win.OmniverseModules && win.OmniverseModules.AdminConsole && win.OmniverseModules.AdminConsole._unreadFeedback) || 0;
             var dlCount = (OfflineManager._downloads || []).filter(function (d) { return d.status === "completed" || d.status === "downloading"; }).length;
             var rows = [
-              { id: "leaderboard", icon: "🏆", label: "Leaderboard", badge: "" },
-              { id: "downloads", icon: "⬇", label: "Downloads", badge: dlCount > 0 ? String(dlCount) : "" },
-              { id: "profile", icon: "👤", label: "Profile", badge: "" },
-              { id: "wrapped", icon: "✨", label: "Wrapped & Achievements", badge: "" },
-              { id: "tools", icon: "⏱", label: "Timer & Notes", badge: "" },
-              { id: "feedback", icon: "💬", label: "Feedback & Bug Report", badge: "" },
-              { id: "help", icon: "❓", label: "Help & News", badge: "" },
+              { id: "leaderboard", icon: "🏆", label: "Leaderboard", desc: "Weekly & monthly watch rankings", badge: "" },
+              { id: "downloads", icon: "⬇", label: "Downloads", desc: "Offline episodes & storage", badge: dlCount > 0 ? String(dlCount) : "" },
+              { id: "profile", icon: "👤", label: "Profile", desc: "Library stats & data export", badge: "" },
+              { id: "wrapped", icon: "✨", label: "Wrapped & Achievements", desc: "Highlights & unlocked milestones", badge: "" },
+              { id: "tools", icon: "⏱", label: "Timer & Notes", desc: "Sleep timer & episode bookmarks", badge: "" },
+              { id: "feedback", icon: "💬", label: "Feedback & Bug Report", desc: "Report bugs or request anime", badge: "" },
+              { id: "help", icon: "❓", label: "Help & News", desc: "Release notes & FAQ", badge: "" },
             ];
             if (isAdminUser()) {
-              rows.push({ id: "admin", icon: "🛡", label: "Admin Command Center", badge: admUnread > 0 ? String(admUnread) : "", errBadge: admUnread > 0 });
+              rows.push({ id: "admin", icon: "🛡", label: "Admin Command Center", desc: "Users, inbox, logs & sheet health", badge: admUnread > 0 ? String(admUnread) : "", errBadge: admUnread > 0, isAdmin: true });
             }
-            bd.innerHTML =
-              '<div class="omni-chrome-menu" id="omni-chrome-menu-card" role="menu">' +
-              '<div class="omni-chrome-quick">' +
-              '<button type="button" class="omni-quick-btn" id="omni-qk-add"><span class="omni-quick-circle">＋</span><span>Add</span></button>' +
-              '<button type="button" class="omni-quick-btn" id="omni-qk-refresh"><span class="omni-quick-circle">↻</span><span>Refresh</span></button>' +
-              '<button type="button" class="omni-quick-btn" id="omni-qk-surprise"><span class="omni-quick-circle">🎲</span><span>Surprise</span></button>' +
-              '<button type="button" class="omni-quick-btn" id="omni-qk-close"><span class="omni-quick-circle">✕</span><span>Close</span></button>' +
+            panel.innerHTML =
+              '<div class="omni-hub-header">' +
+              '<div><h2 class="omni-hub-title">Omniverse Hub</h2>' +
+              '<p class="omni-hub-subtitle">Rankings, offline downloads, tools &amp; profile</p></div>' +
               '</div>' +
-              '<div class="omni-menu-list">' +
+              '<div class="omni-hub-quick">' +
+              '<button type="button" class="omni-hub-quick-btn" id="omni-qk-add"><span class="omni-hub-quick-ico">＋</span><span>Add</span></button>' +
+              '<button type="button" class="omni-hub-quick-btn" id="omni-qk-refresh"><span class="omni-hub-quick-ico">↻</span><span>Refresh</span></button>' +
+              '<button type="button" class="omni-hub-quick-btn" id="omni-qk-surprise"><span class="omni-hub-quick-ico">🎲</span><span>Surprise</span></button>' +
+              '</div>' +
+              '<div class="omni-hub-list">' +
               rows.map(function (r) {
                 var badgeHtml = r.badge
                   ? '<span class="omni-badge ' + (r.errBadge ? "omni-badge-err" : "") + '">' + esc(r.badge) + '</span>'
-                  : '<span style="color:#64748b;font-size:15px;">›</span>';
-                return '<button type="button" class="omni-menu-row" data-omni-menu="' + r.id + '">' +
-                  '<span class="omni-menu-row-left"><span class="omni-menu-ico">' + r.icon + '</span><span>' + esc(r.label) + '</span></span>' +
+                  : '<span style="color:#64748b;font-size:18px;line-height:1;">›</span>';
+                return '<button type="button" class="omni-hub-card-row' + (r.isAdmin ? " is-admin" : "") + '" data-omni-menu="' + r.id + '">' +
+                  '<span class="omni-hub-card-left">' +
+                  '<span class="omni-hub-ico-box">' + r.icon + '</span>' +
+                  '<span class="omni-hub-card-meta">' +
+                  '<span class="omni-hub-card-label">' + esc(r.label) + '</span>' +
+                  '<span class="omni-hub-card-desc">' + esc(r.desc) + '</span>' +
+                  '</span></span>' +
                   badgeHtml + '</button>';
               }).join("") +
-              '</div></div>';
+              '</div>';
 
-            bd.onclick = function (e) { if (e.target === bd) self.closeMenu(); };
-            doc.getElementById("omni-qk-close").onclick = function () { self.closeMenu(); };
             var qkAdd = doc.getElementById("omni-qk-add");
             if (qkAdd) qkAdd.onclick = function () {
-              self.closeMenu();
               var addTrigger = doc.getElementById("fab-add-btn");
               if (addTrigger && typeof addTrigger.click === "function") addTrigger.click();
             };
-            doc.getElementById("omni-qk-refresh").onclick = function () {
-              self.closeMenu();
+            var qkRef = doc.getElementById("omni-qk-refresh");
+            if (qkRef) qkRef.onclick = function () {
               var refBtn = doc.getElementById("header-refresh-btn") || doc.getElementById("refresh-btn");
               if (refBtn && typeof refBtn.click === "function") refBtn.click();
               else if (win.location && win.location.reload) win.location.reload();
             };
-            doc.getElementById("omni-qk-surprise").onclick = function () {
-              self.closeMenu(true);
+            var qkSur = doc.getElementById("omni-qk-surprise");
+            if (qkSur) qkSur.onclick = function () {
               var st = self.computeStats();
               var pool = st.recs.filter(function (r) { return r.status === "Plan to Watch"; });
               if (!pool.length) pool = st.recs;
@@ -5564,18 +5645,13 @@
               self._statusMsg = pick ? ("🎲 Tonight's pick: " + pick.name) : "Add an anime first!";
               self.open("profile");
             };
-            bd.querySelectorAll("[data-omni-menu]").forEach(function (btn) {
+            panel.querySelectorAll("[data-omni-menu]").forEach(function (btn) {
               btn.onclick = function () {
                 var target = btn.getAttribute("data-omni-menu");
                 if (target === "admin") {
-                  self._menuOpen = false;
-                  bd.classList.add("hidden");
-                  self._historyPushed = false;
                   if (win.OmniverseModules && win.OmniverseModules.AdminConsole) win.OmniverseModules.AdminConsole.open("users");
                   return;
                 }
-                self._menuOpen = false;
-                bd.classList.add("hidden");
                 self.open(target);
               };
             });
@@ -5591,17 +5667,17 @@
               .finally(function () { self._lbLoading = false; self.render(); });
           },
           open: function (tab) {
+            if (WatchTogether && WatchTogether.isOpen()) WatchTogether.close(true);
             var wasOpen = this._open || this._menuOpen;
             this._menuOpen = false;
-            var bd = doc.getElementById("omni-menu-backdrop");
-            if (bd) bd.classList.add("hidden");
             if (tab) this._tab = tab;
             this._open = true;
             if (!wasOpen && !this._historyPushed) {
               this._historyPushed = pushOverlayHistory("hub");
             }
-            this.render();
             this.syncNavActive();
+            this.render();
+            try { if (win.scrollTo) win.scrollTo(0, 0); } catch (_sErr) {}
             if (this._tab === "leaderboard") this.loadLeaderboard();
             else if (this._tab === "downloads") void OfflineManager.refresh();
           },
@@ -5612,34 +5688,33 @@
             }
             if (this._open) {
               this._open = false;
-              var el = doc.getElementById("omni-hub-overlay");
-              if (el) el.classList.add("hidden");
+              this._statusMsg = "";
               this._menuOpen = true;
               if (fromPopState && this._historyPushed) {
                 this._historyPushed = pushOverlayHistory("hub");
               }
+              this.syncNavActive();
               this.renderMenu();
+              try { if (win.scrollTo) win.scrollTo(0, 0); } catch (_sErr) {}
               return "hub-subview";
             }
             if (this._menuOpen) {
-              this.closeMenu(Boolean(fromPopState));
-              return "hub-menu";
+              this.close(Boolean(fromPopState));
+              this._goDashboard();
+              return "home";
             }
             return "";
           },
           close: function (fromPopState) {
             var wasAny = this._open || this._menuOpen;
-            if (!wasAny) return;
             this._open = false;
             this._menuOpen = false;
-            var el = doc.getElementById("omni-hub-overlay");
-            if (el) el.classList.add("hidden");
-            var bd = doc.getElementById("omni-menu-backdrop");
-            if (bd) bd.classList.add("hidden");
+            this._statusMsg = "";
+            this._removeDockedPanel();
             var hadHist = this._historyPushed;
             this._historyPushed = false;
             this.syncNavActive();
-            if (hadHist && !fromPopState) {
+            if (wasAny && hadHist && !fromPopState) {
               popOverlayHistory("hub");
             }
           },
@@ -5680,9 +5755,12 @@
           },
           render: function () {
             var self = this;
-            var el = ensureEl("omni-hub-overlay", "omni-sprint-overlay hidden");
-            if (!this._open) { el.classList.add("hidden"); return; }
-            el.classList.remove("hidden");
+            if (!this._open) {
+              if (!this._menuOpen) this._removeDockedPanel();
+              return;
+            }
+            var el = this._ensureDockedPanel();
+            if (!el) return;
             var u = currentUser() || { displayName: "Viewer", role: "admin", sheetName: "Anime Watchlist" };
             var st = this.computeStats();
             var body = "";
@@ -5844,15 +5922,13 @@
               help: "Help & News",
             };
             el.innerHTML =
-              '<div class="omni-sprint-header">' +
-              '<div style="display:flex;align-items:center;gap:8px;">' +
-              '<button id="omni-hub-back" type="button" class="omni-btn" style="min-height:38px;padding:4px 10px;">← Menu</button>' +
-              '<strong>' + esc(subTitles[this._tab] || "Omniverse Hub") + '</strong></div>' +
-              '<button id="omni-hub-close" type="button" class="omni-btn" style="min-height:38px;padding:4px 10px;">✕</button></div>' +
+              '<div class="omni-hub-sub-header">' +
+              '<button id="omni-hub-back" type="button" class="omni-btn" style="min-height:38px;padding:6px 12px;">← Hub</button>' +
+              '<h2 class="omni-hub-sub-title">' + esc(subTitles[this._tab] || "Omniverse Hub") + '</h2>' +
+              '</div>' +
               body;
 
             doc.getElementById("omni-hub-back").onclick = function () { self.handleBack(false); };
-            doc.getElementById("omni-hub-close").onclick = function () { self.close(); };
             var dlClear = doc.getElementById("omni-dl-clear");
             if (dlClear) dlClear.onclick = function () {
               if (!win.confirm("Delete ALL offline downloaded episodes?")) return;
@@ -6391,20 +6467,48 @@
           var navTogether = doc.getElementById("nav-together-btn");
           if (navTogether && !navTogether._wtBound) {
             navTogether._wtBound = true;
-            navTogether.onclick = function () { WatchTogether.open(); };
+            navTogether.onclick = function () {
+              if (SelfServiceHub.isOpen()) SelfServiceHub.close(true);
+              WatchTogether.open();
+            };
           }
           var staleFab = doc.getElementById("omni-hub-fab");
           if (staleFab && typeof staleFab.remove === "function") staleFab.remove();
           var navHub = doc.getElementById("nav-hub-btn");
           if (navHub && !navHub._hubBound) {
             navHub._hubBound = true;
-            navHub.onclick = function () { SelfServiceHub.openMenu(); };
+            navHub.onclick = function () { SelfServiceHub.openTab(); };
           }
-          // Mount one-tap "+ Add" button cleanly inside Watchlist & Discover section headers
+          // Capture-phase exit when navigating to any other root tab/control while Hub tab is active
+          var exitRoot = doc.body || doc;
+          if (exitRoot && typeof exitRoot.addEventListener === "function" && !exitRoot.__omniHubTabExitBound) {
+            exitRoot.__omniHubTabExitBound = true;
+            exitRoot.addEventListener("click", function (ev) {
+              if (!SelfServiceHub.isOpen() || !ev || !ev.target || typeof ev.target.closest !== "function") return;
+              if (ev.target.closest("#nav-hub-btn") || ev.target.closest("#omni-hub-docked-panel")) return;
+              if (
+                ev.target.closest("[data-tab-btn]") ||
+                ev.target.closest("#brand-home-btn") ||
+                ev.target.closest("[data-quick-filter]") ||
+                ev.target.closest("[data-quick-nav]") ||
+                ev.target.closest("#header-search-btn") ||
+                ev.target.closest("#header-admin-btn")
+              ) {
+                SelfServiceHub.close(true);
+              }
+            }, true);
+          }
+          // Keep Hub panel mounted inside #main-content across background bootstrap re-renders & mount "+ Add" in Watchlist/Discover headers
           if (typeof MutationObserver !== "undefined" && doc.body) {
             var ensureInlineAdd = function () {
               var main = doc.getElementById("main-content");
-              if (!main || doc.getElementById("omni-inline-add-btn")) return;
+              if (!main) return;
+              if (SelfServiceHub.isOpen() && !doc.getElementById("omni-hub-docked-panel")) {
+                if (SelfServiceHub.isSubViewOpen()) SelfServiceHub.render();
+                else SelfServiceHub.renderMenu();
+                return;
+              }
+              if (SelfServiceHub.isOpen() || doc.getElementById("omni-inline-add-btn")) return;
               var hdr = main.querySelector(".section-header");
               var txt = hdr && hdr.textContent ? hdr.textContent : "";
               if (hdr && /Watchlist|Discover/i.test(txt)) {

@@ -1610,9 +1610,15 @@ test('Android hardware back closes WatchTogether, AdminSuite and Omniverse Hub s
   const mainAct = fs.readFileSync(path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'lucifer', 'omniverse', 'MainActivity.java'), 'utf8');
   assert.ok(mainAct.includes('registerPlugin(OfflineDownloaderPlugin.class)'), 'MainActivity must register OfflineDownloaderPlugin');
   const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
-  assert.ok(indexHtml.indexOf('id: "leaderboard"') < indexHtml.indexOf('id: "downloads"'), 'Leaderboard must be first in Chrome-style Hub menu');
+  assert.ok(indexHtml.indexOf('id: "leaderboard"') < indexHtml.indexOf('id: "downloads"'), 'Leaderboard must be first in docked Hub tab');
   assert.ok(indexHtml.includes('id="nav-hub-btn"'), 'Docked center Hub tab must exist in bottom nav');
   assert.ok(indexHtml.includes('id="nav-together-btn"'), 'Watch Together tab must replace Health in bottom nav');
+  assert.ok(indexHtml.includes('omni-hub-docked-panel'), 'Hub must render as a docked panel inside main-content');
+  assert.ok(indexHtml.includes('body.omni-hub-tab-active'), 'Active Hub tab must keep bottom nav visible and hide non-Hub panels');
+  assert.equal(indexHtml.includes('class="omni-chrome-menu"'), false, 'Floating Hub popup menu must be removed');
+  assert.equal(indexHtml.includes('class="omni-menu-backdrop"'), false, 'Blurred Hub backdrop must be removed');
+  assert.equal(indexHtml.includes('id="omni-qk-close"'), false, 'Hub popup Close button must be removed');
+  assert.equal(indexHtml.includes('id="omni-hub-close"'), false, 'Hub sub-view popup Close button must be removed');
   assert.equal(/1 movie\s*=\s*1 ep/i.test(indexHtml), false, 'Leaderboard UI must not show "1 movie = 1 ep" copy');
   assert.equal(indexHtml.includes('class="omni-hub-fab"'), false, 'Floating Hub pill must be removed');
 });
