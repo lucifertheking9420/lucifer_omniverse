@@ -17,7 +17,8 @@
     "@capacitor/core": "^7.2.0",
     "@capacitor/preferences": "^7.0.4",
     "@capacitor/screen-orientation": "^7.0.1",
-    "@capacitor/status-bar": "^7.0.1"
+    "@capacitor/status-bar": "^7.0.1",
+    "@capgo/capacitor-updater": "7.54.14"
   },
   "devDependencies": {
     "@capacitor/cli": "^7.2.0"

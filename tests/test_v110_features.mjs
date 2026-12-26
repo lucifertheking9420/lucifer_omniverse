@@ -256,12 +256,12 @@ test('v1.1.0 Android Back Gesture: Discover detail -> NavStack -> Leaderboard->H
   assert.equal(win.MobileNativeUX.handleHardwareBack(), 'minimize');
   assert.equal(minimized, 1);
 
-  // Version bumped monotonically (v1.1.3 / versionCode 5) with release signing config
+  // Version bumped monotonically (v1.2.0 / versionCode 7) with release signing config
   const gradle = fs.readFileSync(path.join(ROOT, 'mobile', 'android', 'app', 'build.gradle'), 'utf8');
   const vcMatch = gradle.match(/versionCode\s+(\d+)/);
   const vnMatch = gradle.match(/versionName\s+"([^"]+)"/);
-  assert.ok(vcMatch && Number(vcMatch[1]) >= 5, 'versionCode must be >= 5');
-  assert.ok(vnMatch && /^1\.1\.\d+$/.test(vnMatch[1]), 'versionName must be 1.1.x');
+  assert.ok(vcMatch && Number(vcMatch[1]) >= 7, 'versionCode must be >= 7');
+  assert.ok(vnMatch && /^\d+\.\d+\.\d+$/.test(vnMatch[1]), 'versionName must be semver');
   assert.ok(gradle.includes('signingConfigs'));
   assert.ok(gradle.includes('keystore.properties'));
   assert.ok(gradle.includes('ANDROID_KEYSTORE_PATH'));

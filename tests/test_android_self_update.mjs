@@ -591,4 +591,13 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   assert.ok(html.includes('showRelTab ?'));
   assert.ok(html.includes('renderAdminReleaseHtml()'));
   assert.ok(html.includes('bindAdminReleaseEvents(el)'));
+  assert.ok(html.includes('notifyAppReady'));
+  assert.ok(html.includes('CapacitorUpdater'));
+
+  // Capgo self-hosted manual mode config verified
+  const capCfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'mobile', 'capacitor.config.json'), 'utf8'));
+  assert.equal(capCfg.plugins.CapacitorUpdater.autoUpdate, 'off');
+  assert.equal(capCfg.plugins.CapacitorUpdater.statsUrl, '');
+  assert.equal(capCfg.plugins.CapacitorUpdater.resetWhenUpdate, true);
+  assert.equal(capCfg.plugins.CapacitorUpdater.appReadyTimeout, 10000);
 });

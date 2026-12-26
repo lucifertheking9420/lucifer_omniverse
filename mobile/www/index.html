@@ -5684,8 +5684,47 @@
             }
             if (this._initialized) return;
             this._initialized = true;
+            this.notifyOtaReady();
             this.attachListener();
             void this.check(false);
+          },
+          notifyOtaReady: function () {
+            if (!isStrictNativeAndroid()) return;
+            try {
+              var capUpd = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.CapacitorUpdater;
+              if (capUpd && typeof capUpd.notifyAppReady === "function") {
+                void Promise.resolve(capUpd.notifyAppReady()).catch(function () {});
+              }
+            } catch (_e) {}
+          },
+          applyOtaBundle: function (bundle) {
+            if (!isStrictNativeAndroid() || !bundle || !bundle.url || !bundle.version) return Promise.resolve(null);
+            var capUpd = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.CapacitorUpdater;
+            if (!capUpd || typeof capUpd.download !== "function" || typeof capUpd.set !== "function") {
+              return Promise.reject(new Error("CapacitorUpdater plugin is unavailable in this build."));
+            }
+            var self = this;
+            this._downloading = true;
+            this._error = "";
+            this._message = "Downloading live OTA update v" + String(bundle.version) + "...";
+            this._rerenderViews();
+            return Promise.resolve(capUpd.download({
+              url: String(bundle.url),
+              version: String(bundle.version),
+              checksum: bundle.checksum ? String(bundle.checksum) : undefined,
+            }))
+              .then(function (dl) {
+                self._message = "Applying live OTA update...";
+                self._rerenderViews();
+                return capUpd.set(dl);
+              })
+              .catch(function (err) {
+                self._downloading = false;
+                self._error = (err && err.message) ? err.message : "Live OTA update failed.";
+                self._message = "";
+                self._rerenderViews();
+                return null;
+              });
           },
           attachListener: function () {
             if (this._listenerAttached) return;
