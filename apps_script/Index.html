@@ -6920,8 +6920,13 @@
               setSyncing(-1);
             });
           },
+          _proxyStatusReason: "",
+          setProxyStatusReason: function (reason) {
+            this._proxyStatusReason = String(reason || "").trim();
+          },
           renderDebugPanelHtml: function () {
             var logs = this.getLogs();
+            var proxyReason = this._proxyStatusReason || "UNKNOWN";
             var rowsHtml = logs.length
               ? logs
                   .map(function (l) {
@@ -6941,6 +6946,7 @@
             return (
               '<details id="settings-debug-panel" class="details-box" style="margin-top:4px;">' +
               '<summary>Developer Debug &amp; Error Log (' + logs.length + ")</summary>" +
+              '<div style="margin-top:8px;font-size:11px;color:var(--muted);">Proxy Status: <code style="color:var(--cyan);">' + esc(proxyReason) + "</code></div>" +
               '<div style="margin-top:10px;display:flex;flex-direction:column;gap:8px;">' +
               '<div class="btn-group">' +
               '<button id="settings-copy-logs-btn" type="button" class="btn-ghost" style="height:28px;padding:0 10px;font-size:11px;">Copy Logs</button>' +
@@ -11436,15 +11442,33 @@
             }
             return list.findIndex(function (_, idx) { return idx > curIdx && !failed[idx]; });
           },
+          isSignedTokenExpiringSoon: function (tok, bufferMs) {
+            var s = String(tok || "").trim();
+            if (!s) return true;
+            if (s.indexOf("oms_p1.") !== 0) return false;
+            var parts = s.split(".");
+            if (parts.length !== 3) return true;
+            var expMs = Number(parts[1]);
+            if (!isFinite(expMs)) return true;
+            return expMs <= Date.now() + Number(bufferMs || 5 * 60 * 1000);
+          },
           ensureIosProxyConfig: function (stateObj, gasCallFn, isConfiguredFn) {
-            if (!this.isIOSWeb() || !stateObj || !gasCallFn || (isConfiguredFn && isConfiguredFn())) {
+            if (!this.isIOSWeb() || !stateObj || !gasCallFn) {
+              return Promise.resolve();
+            }
+            var curTok = stateObj.proxyConfig && stateObj.proxyConfig.proxyToken;
+            var needsRefresh = !(isConfiguredFn && isConfiguredFn()) || this.isSignedTokenExpiringSoon(curTok, 5 * 60 * 1000);
+            if (!needsRefresh) {
               return Promise.resolve();
             }
             return Promise.resolve(gasCallFn("getWatchProxyConfig", [], ""))
               .then(function (pCfg) {
-                if (pCfg && pCfg.proxyUrl && pCfg.proxyToken) {
+                if (pCfg && typeof pCfg === "object") {
                   stateObj.proxyConfig = pCfg;
                   stateObj.proxyConfigLoaded = true;
+                  if (win.OmniverseModules && win.OmniverseModules.Reliability && win.OmniverseModules.Reliability.setProxyStatusReason) {
+                    win.OmniverseModules.Reliability.setProxyStatusReason(pCfg.proxyStatusReason || "");
+                  }
                 }
               })
               .catch(function () {});
@@ -12914,6 +12938,16 @@
             if (userSummary) {
               userSummary.classList.toggle("hidden", isAdmin);
               userSummary.style.display = isAdmin ? "none" : "";
+              if (!isAdmin) {
+                var pcReason = (pc && pc.proxyStatusReason) || (win.OmniverseModules && win.OmniverseModules.Reliability && win.OmniverseModules.Reliability._proxyStatusReason) || "";
+                var isReady = Boolean(pc && pc.proxyUrl && pc.proxyToken);
+                var statusBadge = isReady
+                  ? '<div class="alert-success">✓ Proxy ON (Mode A Native HLS Ready)</div>'
+                  : '<div class="empty-box" style="border-color:rgba(245,158,11,0.45);color:#fcd34d;">Proxy OFF' + (pcReason ? ' • Reason: <code>' + esc(pcReason) + '</code>' : '') + '</div>';
+                userSummary.innerHTML =
+                  statusBadge +
+                  '<p class="muted-note" style="margin:0;">Streaming &amp; movie metadata are managed securely server-side after Google Sign-In. No manual API keys or proxy tokens are required.</p>';
+              }
             }
             return isAdmin;
           },

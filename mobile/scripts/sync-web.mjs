@@ -578,6 +578,9 @@ export function buildMobileHtml(rawHtml) {
       '              if (state.tab === "health" && state.domain === "anime") void loadHealth();\n' +
       '              void loadBootstrap(false, state.domain);\n' +
       '            }\n' +
+      '            if (window.MobileApiClient?.hasSession?.()) {\n' +
+      '              void window.OmniverseModules?.PlayerHelpers?.ensureIosProxyConfig?.(state, gasCall, isProxyConfigured);\n' +
+      '            }\n' +
       '          };\n' +
       '          if (window.MobileApiClient && typeof window.MobileApiClient.ready === "function") {\n' +
       '            void window.MobileApiClient.ready().then(startMobileBootstrap, startMobileBootstrap);\n' +
@@ -685,6 +688,9 @@ export function buildMobileHtml(rawHtml) {
       '              state.proxyConfigLoaded = true;\n' +
       '            }',
     '            if (boot.proxyConfig) {\n' +
+      '              if (boot.proxyConfig.proxyStatusReason || boot.proxyStatusReason) {\n' +
+      '                try { Reliability.setProxyStatusReason(boot.proxyConfig.proxyStatusReason || boot.proxyStatusReason); } catch {}\n' +
+      '              }\n' +
       '              const isIosProxySession = Boolean(window.OmniverseModules?.PlayerHelpers?.isIOSWeb?.());\n' +
       '              if (boot.proxyConfig.proxyUrl && boot.proxyConfig.proxyToken) {\n' +
       '                state.proxyConfig = boot.proxyConfig;\n' +

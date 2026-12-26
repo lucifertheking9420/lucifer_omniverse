@@ -5875,7 +5875,10 @@ function mintShortLivedProxyToken_(masterSecret, ttlMs) {
   }
   var expMs = Date.now() + Number(ttlMs || 6 * 60 * 60 * 1000);
   var payload = 'oms_p1.' + expMs;
-  var sigBytes = Utilities.computeHmacSha256Signature(payload, secret);
+  var sigBytes =
+    Utilities.Charset && Utilities.Charset.UTF_8
+      ? Utilities.computeHmacSha256Signature(payload, secret, Utilities.Charset.UTF_8)
+      : Utilities.computeHmacSha256Signature(payload, secret);
   var hex = sigBytes
     .map(function (b) {
       var v = b < 0 ? b + 256 : b;
@@ -5886,10 +5889,9 @@ function mintShortLivedProxyToken_(masterSecret, ttlMs) {
 }
 
 /**
- * Returns Cloudflare Worker HLS proxy settings from Script Properties.
- * Never logs or exposes the token in error messages.
- * Admin receives proxy config; non-admin opted-in users receive a short-lived
- * HMAC-signed token when PROXY_SIGNED_TOKENS_ENABLED is true (never raw PROXY_TOKEN).
+ * Returns Cloudflare Worker HLS proxy settings from Script Properties
+ * with a non-secret `proxyStatusReason` code on every branch.
+ * Never logs or exposes WATCH_PROXY_TOKEN to non-admin clients.
  */
 function getWatchProxyConfig() {
   var isAdmin = isCurrentUserAdmin_();
@@ -5899,7 +5901,18 @@ function getWatchProxyConfig() {
     props = PropertiesService.getScriptProperties();
     autoForUsers =
       String(props.getProperty('AUTO_SIGNED_PROXY_FOR_USERS') || '').trim().toLowerCase() === 'true';
-  } catch (_pErr) {}
+  } catch (_pErr) {
+    return {
+      success: false,
+      ok: false,
+      configured: false,
+      proxyUrl: '',
+      proxyToken: '',
+      hasToken: false,
+      proxyStatusReason: 'MISSING_SECRET',
+      error: 'Failed to read Script Properties.',
+    };
+  }
   var proxyAllowed = isAdmin || Boolean(AUTH_CONTEXT_ && AUTH_CONTEXT_.proxyAllowed) || Boolean(AUTH_CONTEXT_ && autoForUsers);
   if (!proxyAllowed) {
     return {
@@ -5910,16 +5923,39 @@ function getWatchProxyConfig() {
       proxyToken: '',
       hasToken: false,
       restricted: true,
+      proxyStatusReason: AUTH_CONTEXT_ ? 'USER_NOT_ALLOWED' : 'EXPIRED_SESSION',
     };
   }
   try {
     if (!props) props = PropertiesService.getScriptProperties();
-    var proxyUrl = String(props.getProperty(WATCH_PROXY_PROPS.URL_KEY) || '').trim();
+    var proxyUrl = String(props.getProperty(WATCH_PROXY_PROPS.URL_KEY) || '').trim().replace(/\/+$/, '');
     var proxyToken = String(props.getProperty(WATCH_PROXY_PROPS.TOKEN_KEY) || '').trim();
     var signedEnabled =
       String(props.getProperty('PROXY_SIGNED_TOKENS_ENABLED') || '').trim().toLowerCase() === 'true';
+    if (!proxyUrl || !/^https:\/\/[^/?#]+/i.test(proxyUrl)) {
+      return {
+        success: true,
+        ok: true,
+        configured: false,
+        proxyUrl: '',
+        proxyToken: '',
+        hasToken: false,
+        proxyStatusReason: 'MISSING_WORKER_URL',
+      };
+    }
+    if (!proxyToken) {
+      return {
+        success: true,
+        ok: true,
+        configured: false,
+        proxyUrl: proxyUrl,
+        proxyToken: '',
+        hasToken: false,
+        proxyStatusReason: 'MISSING_SECRET',
+      };
+    }
     if (!isAdmin) {
-      if (signedEnabled && proxyUrl && proxyToken) {
+      if (signedEnabled) {
         var signedTok = mintShortLivedProxyToken_(proxyToken, 6 * 60 * 60 * 1000);
         return {
           success: true,
@@ -5928,21 +5964,23 @@ function getWatchProxyConfig() {
           proxyUrl: proxyUrl,
           proxyToken: signedTok,
           hasToken: Boolean(signedTok),
-          shortLived: true,
+          shortLived: Boolean(signedTok),
+          proxyStatusReason: signedTok ? 'READY_SIGNED' : 'MINT_FAILED',
         };
       }
       return {
         success: true,
         ok: true,
-        configured: Boolean(proxyUrl && proxyToken),
+        configured: true,
         proxyUrl: proxyUrl,
         proxyToken: '',
         hasToken: false,
         shortLived: false,
         managedServerSide: true,
+        proxyStatusReason: 'DISABLED_BY_FLAG',
       };
     }
-    if (AUTH_CONTEXT_ && signedEnabled && proxyUrl && proxyToken) {
+    if (AUTH_CONTEXT_ && signedEnabled) {
       var adminSignedTok = mintShortLivedProxyToken_(proxyToken, 6 * 60 * 60 * 1000);
       return {
         success: true,
@@ -5951,16 +5989,18 @@ function getWatchProxyConfig() {
         proxyUrl: proxyUrl,
         proxyToken: adminSignedTok,
         hasToken: Boolean(adminSignedTok),
-        shortLived: true,
+        shortLived: Boolean(adminSignedTok),
+        proxyStatusReason: adminSignedTok ? 'READY_SIGNED' : 'MINT_FAILED',
       };
     }
     return {
       success: true,
       ok: true,
-      configured: Boolean(proxyUrl && proxyToken),
+      configured: true,
       proxyUrl: proxyUrl,
       proxyToken: proxyToken,
-      hasToken: Boolean(proxyToken),
+      hasToken: true,
+      proxyStatusReason: 'READY_RAW',
     };
   } catch (err) {
     return {
@@ -5970,6 +6010,7 @@ function getWatchProxyConfig() {
       proxyUrl: '',
       proxyToken: '',
       hasToken: false,
+      proxyStatusReason: 'MINT_FAILED',
       error: 'Failed to read watch proxy settings: ' + err.message,
     };
   }
@@ -6363,6 +6404,7 @@ function getOmniverseWebAppBootstrap() {
     var boot = handleBootstrap_();
     var proxyCfg = getWatchProxyConfig();
     boot.proxyConfig = proxyCfg;
+    boot.proxyStatusReason = (proxyCfg && proxyCfg.proxyStatusReason) || 'UNKNOWN';
     return boot;
   } catch (err) {
     return {
@@ -6420,6 +6462,7 @@ function omniverseDiagnostics() {
     diag.watch_proxy = {
       configured: Boolean(proxyCfg && proxyCfg.configured),
       proxy_url: (proxyCfg && proxyCfg.proxyUrl) || null,
+      proxy_status_reason: (proxyCfg && proxyCfg.proxyStatusReason) || 'UNKNOWN',
     };
     return diag;
   } catch (err) {
@@ -9891,11 +9934,13 @@ function getMoviesBootstrapData(options) {
         if (rawCached) {
           var cachedBoot = JSON.parse(rawCached);
           if (cachedBoot && Array.isArray(cachedBoot.records)) {
+            var movProxyCached = getWatchProxyConfig();
             return Object.assign({}, cachedBoot, {
               cached: true,
               userWatchState: getMovieUserWatchState(),
               providerConfig: getMovieProviderConfig(),
-              proxyConfig: getWatchProxyConfig(),
+              proxyConfig: movProxyCached,
+              proxyStatusReason: (movProxyCached && movProxyCached.proxyStatusReason) || 'UNKNOWN',
             });
           }
         }
@@ -9955,7 +10000,11 @@ function getMoviesBootstrapData(options) {
       }
     } catch (_putErr) {}
 
-    return Object.assign({}, result, { proxyConfig: getWatchProxyConfig() });
+    var movProxyFresh = getWatchProxyConfig();
+    return Object.assign({}, result, {
+      proxyConfig: movProxyFresh,
+      proxyStatusReason: (movProxyFresh && movProxyFresh.proxyStatusReason) || 'UNKNOWN',
+    });
   } catch (err) {
     return {
       ok: false,

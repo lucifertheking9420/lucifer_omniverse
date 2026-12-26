@@ -1889,3 +1889,56 @@ test('isIOSWeb isolates native <video> HLS playback, smart HLS-first failover, a
   assert.equal(attrs.controls, '');
   assert.ok(fakeVideo.src.includes('token=oms_p1.123.abc'));
 });
+
+test('getWatchProxyConfig reports non-secret proxyStatusReason across all branches and AUTO_SIGNED_PROXY_FOR_USERS issues oms_p1 tokens', () => {
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
+  const mintMatch = codeGs.match(/function mintShortLivedProxyToken_\(masterSecret, ttlMs\) \{[\s\S]*?\n\}/);
+  const cfgMatch = codeGs.match(/function getWatchProxyConfig\(\) \{[\s\S]*?\n\}/);
+  assert.ok(mintMatch && cfgMatch);
+
+  const runCfg = (propsMap, authCtx) => {
+    const sb = {
+      AUTH_CONTEXT_: authCtx,
+      WATCH_PROXY_PROPS: { URL_KEY: 'WATCH_PROXY_URL', TOKEN_KEY: 'WATCH_PROXY_TOKEN' },
+      isCurrentUserAdmin_: () => Boolean(authCtx && authCtx.role === 'admin'),
+      PropertiesService: {
+        getScriptProperties: () => ({
+          getProperty: (k) => (Object.prototype.hasOwnProperty.call(propsMap, k) ? propsMap[k] : ''),
+        }),
+      },
+      Utilities: {
+        Charset: { UTF_8: 'UTF_8' },
+        computeHmacSha256Signature: (val, key) => {
+          const buf = crypto.createHmac('sha256', key).update(val, 'utf8').digest();
+          return Array.from(buf).map((b) => (b > 127 ? b - 256 : b));
+        },
+      },
+    };
+    vm.runInNewContext(`${mintMatch[0]}\n${cfgMatch[0]}`, sb);
+    return sb.getWatchProxyConfig();
+  };
+
+  const userCtx = { role: 'user', proxyAllowed: false };
+  const adminCtx = { role: 'admin', proxyAllowed: true };
+
+  // 1. User not allowed when AUTO_SIGNED_PROXY_FOR_USERS is unset
+  assert.equal(runCfg({ WATCH_PROXY_URL: 'https://w.example', WATCH_PROXY_TOKEN: 'sec' }, userCtx).proxyStatusReason, 'USER_NOT_ALLOWED');
+  // 2. Missing Worker URL
+  assert.equal(runCfg({ AUTO_SIGNED_PROXY_FOR_USERS: 'true', PROXY_SIGNED_TOKENS_ENABLED: 'true', WATCH_PROXY_TOKEN: 'sec' }, userCtx).proxyStatusReason, 'MISSING_WORKER_URL');
+  // 3. Missing secret
+  assert.equal(runCfg({ AUTO_SIGNED_PROXY_FOR_USERS: 'true', PROXY_SIGNED_TOKENS_ENABLED: 'true', WATCH_PROXY_URL: 'https://w.example' }, userCtx).proxyStatusReason, 'MISSING_SECRET');
+  // 4. Disabled by flag
+  const disabled = runCfg({ AUTO_SIGNED_PROXY_FOR_USERS: 'true', WATCH_PROXY_URL: 'https://w.example', WATCH_PROXY_TOKEN: 'sec' }, userCtx);
+  assert.equal(disabled.proxyStatusReason, 'DISABLED_BY_FLAG');
+  assert.equal(disabled.proxyToken, '');
+  // 5. Ready signed for user when both flags true (never returns raw secret)
+  const readyUser = runCfg({ AUTO_SIGNED_PROXY_FOR_USERS: 'true', PROXY_SIGNED_TOKENS_ENABLED: 'true', WATCH_PROXY_URL: 'https://w.example/', WATCH_PROXY_TOKEN: 'super-secret' }, userCtx);
+  assert.equal(readyUser.proxyStatusReason, 'READY_SIGNED');
+  assert.equal(readyUser.shortLived, true);
+  assert.match(readyUser.proxyToken, /^oms_p1\.\d+\.[0-9a-f]{64}$/);
+  assert.equal(readyUser.proxyToken.includes('super-secret'), false);
+  // 6. Ready signed for admin too when PROXY_SIGNED_TOKENS_ENABLED = true
+  const readyAdmin = runCfg({ PROXY_SIGNED_TOKENS_ENABLED: 'true', WATCH_PROXY_URL: 'https://w.example', WATCH_PROXY_TOKEN: 'super-secret' }, adminCtx);
+  assert.equal(readyAdmin.proxyStatusReason, 'READY_SIGNED');
+  assert.equal(readyAdmin.proxyToken.includes('super-secret'), false);
+});
