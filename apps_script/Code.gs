@@ -3180,6 +3180,7 @@ var ADMIN_ONLY_ACTIONS_ = {
   promoteCanaryToStable: true,
   setStableVersion: true,
   rollbackStableVersion: true,
+  syncGitHubReleases: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -4640,6 +4641,8 @@ function dispatchAction_(action, payload) {
       return setStableVersion(args ? args[0] : payload);
     case 'rollbackStableVersion':
       return rollbackStableVersion(args ? args[0] : (payload && payload.versionCode));
+    case 'syncGitHubReleases':
+      return syncGitHubReleases();
     case 'ping':
     case 'mobilePing':
       return {
@@ -11269,6 +11272,155 @@ function pushReleaseHistory_(history, entry, channel) {
   return filtered.slice(0, ANDROID_RELEASE_MAX_HISTORY_);
 }
 
+var GITHUB_RELEASES_API_URL_ = 'https://api.github.com/repos/lucifertheking9420/lucifer_omniverse/releases?per_page=20';
+var GITHUB_RELEASES_CACHE_KEY_ = 'omniverse_gh_releases_v1';
+var GITHUB_RELEASES_CACHE_TTL_SEC_ = 300;
+
+function fetchGitHubReleasesList_(forceRefresh) {
+  try {
+    var cache = (typeof CacheService !== 'undefined') ? CacheService.getScriptCache() : null;
+    if (cache && !forceRefresh) {
+      var cached = cache.get(GITHUB_RELEASES_CACHE_KEY_);
+      if (cached) {
+        var parsed = JSON.parse(cached);
+        if (Array.isArray(parsed)) return parsed;
+      }
+    }
+    if (typeof UrlFetchApp === 'undefined' || typeof UrlFetchApp.fetch !== 'function') return [];
+    var resp = UrlFetchApp.fetch(GITHUB_RELEASES_API_URL_, {
+      muteHttpExceptions: true,
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'LuciferOmniverseUpdater/1.0',
+      },
+    });
+    if (resp.getResponseCode() !== 200) return [];
+    var rawList = JSON.parse(resp.getContentText() || '[]');
+    if (!Array.isArray(rawList)) return [];
+    var out = [];
+    for (var i = 0; i < rawList.length; i++) {
+      var rel = rawList[i];
+      if (!rel || rel.draft) continue;
+      var assets = Array.isArray(rel.assets) ? rel.assets : [];
+      var apkAsset = null;
+      var manifestAsset = null;
+      for (var a = 0; a < assets.length; a++) {
+        var as = assets[a];
+        var nm = String((as && as.name) || '').toLowerCase();
+        if (!apkAsset && nm.slice(-4) === '.apk' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
+          apkAsset = as;
+        } else if (!manifestAsset && nm === 'version.json' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
+          manifestAsset = as;
+        }
+      }
+      if (!apkAsset) continue;
+      var tag = String(rel.tag_name || '').trim();
+      var vName = tag.replace(/^v/i, '') || '1.0.0';
+      var vCode = 0;
+      var sha256 = '';
+      var changelog = String(rel.body || '').trim().slice(0, 500);
+      if (manifestAsset) {
+        try {
+          var mResp = UrlFetchApp.fetch(manifestAsset.browser_download_url, {
+            muteHttpExceptions: true,
+            headers: { 'User-Agent': 'LuciferOmniverseUpdater/1.0' },
+          });
+          if (mResp.getResponseCode() === 200) {
+            var mText = String(mResp.getContentText() || '');
+            if (mText.length <= 8192) {
+              var mJson = JSON.parse(mText);
+              if (mJson && Number(mJson.versionCode) >= 1) vCode = Math.floor(Number(mJson.versionCode));
+              if (mJson && mJson.versionName) vName = String(mJson.versionName).replace(/^v/i, '').slice(0, 32);
+              if (mJson && /^[0-9a-f]{64}$/i.test(String(mJson.sha256 || '').trim())) {
+                sha256 = String(mJson.sha256).trim().toLowerCase();
+              }
+              if (mJson && mJson.changelog) changelog = String(mJson.changelog).trim().slice(0, 500);
+            }
+          }
+        } catch (_mErr) {}
+      }
+      if (!vCode) {
+        var codeMatch = String(rel.body || '').match(/versionCode\s*[:=]\s*(\d+)/i);
+        vCode = codeMatch ? Number(codeMatch[1]) : Math.max(1, rawList.length - i);
+      }
+      if (!sha256) {
+        var shaMatch = String(rel.body || '').match(/\b([0-9a-f]{64})\b/i);
+        if (shaMatch) sha256 = shaMatch[1].toLowerCase();
+      }
+      out.push({
+        versionCode: vCode,
+        versionName: vName,
+        tag: tag,
+        apkUrl: String(apkAsset.browser_download_url),
+        sha256: sha256,
+        changelog: changelog,
+        publishedAt: String(rel.published_at || rel.created_at || ''),
+        source: 'github',
+      });
+    }
+    if (cache) {
+      try { cache.put(GITHUB_RELEASES_CACHE_KEY_, JSON.stringify(out), GITHUB_RELEASES_CACHE_TTL_SEC_); } catch (_cErr) {}
+    }
+    return out;
+  } catch (_err) {
+    return [];
+  }
+}
+
+function mergeAndroidReleases_(ghList, historyList) {
+  var byKey = {};
+  var merged = [];
+  var add = function (item) {
+    if (!item || !item.versionCode || !item.apkUrl) return;
+    var key = String(item.versionCode) + '|' + String(item.apkUrl);
+    if (byKey[key]) {
+      if (!byKey[key].sha256 && item.sha256) byKey[key].sha256 = item.sha256;
+      if (!byKey[key].publishedAt && (item.publishedAt || item.recordedAt)) byKey[key].publishedAt = item.publishedAt || item.recordedAt;
+      return;
+    }
+    var clean = {
+      versionCode: Number(item.versionCode),
+      versionName: String(item.versionName || '').replace(/^v/i, '') || String(item.versionCode),
+      tag: String(item.tag || ('v' + String(item.versionName || '').replace(/^v/i, ''))),
+      apkUrl: String(item.apkUrl),
+      sha256: String(item.sha256 || '').toLowerCase(),
+      changelog: String(item.changelog || '').slice(0, 500),
+      publishedAt: String(item.publishedAt || item.recordedAt || ''),
+      channel: String(item.channel || ''),
+      source: String(item.source || 'history'),
+    };
+    byKey[key] = clean;
+    merged.push(clean);
+  };
+  (Array.isArray(ghList) ? ghList : []).forEach(add);
+  (Array.isArray(historyList) ? historyList : []).forEach(add);
+  merged.sort(function (a, b) {
+    if (b.versionCode !== a.versionCode) return b.versionCode - a.versionCode;
+    return String(b.publishedAt || '').localeCompare(String(a.publishedAt || ''));
+  });
+  return merged;
+}
+
+function syncGitHubReleases() {
+  var admin = requireAdmin_('syncGitHubReleases');
+  var st = readAndroidReleaseState_();
+  var gh = fetchGitHubReleasesList_(true);
+  var merged = mergeAndroidReleases_(gh, st.history);
+  appendAuditLog_('syncGitHubReleases', 'android_release', 'ok', 'github=' + gh.length + ' merged=' + merged.length, admin);
+  return {
+    ok: true,
+    success: true,
+    isAdmin: true,
+    channel: 'admin',
+    message: 'Synced ' + gh.length + ' GitHub release(s).',
+    stable: st.stable,
+    canary: st.canary,
+    history: st.history,
+    releases: merged,
+    downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
+  };
+}
+
 function getAndroidReleaseState() {
   var user = requireUser_('getAndroidReleaseState');
   var st = readAndroidReleaseState_();
@@ -11282,6 +11434,8 @@ function getAndroidReleaseState() {
       stable: st.stable,
     };
   }
+  var gh = fetchGitHubReleasesList_(false);
+  var merged = mergeAndroidReleases_(gh, st.history);
   return {
     ok: true,
     success: true,
@@ -11290,6 +11444,7 @@ function getAndroidReleaseState() {
     stable: st.stable,
     canary: st.canary,
     history: st.history,
+    releases: merged,
     downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
   };
 }
