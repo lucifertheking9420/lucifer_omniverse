@@ -35,7 +35,6 @@ import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
-import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
 import java.util.Locale;
 import org.json.JSONObject;
 
@@ -229,7 +228,7 @@ public class MainActivity extends BridgeActivity {
                                     try {
                                         GoogleIdTokenCredential tokenCred = GoogleIdTokenCredential.createFrom(credential.getData());
                                         emitResult(tokenCred.getIdToken(), "");
-                                    } catch (GoogleIdTokenParsingException parseErr) {
+                                    } catch (RuntimeException parseErr) {
                                         emitResult("", "Invalid Google ID token: " + parseErr.getMessage());
                                     }
                                 } else {
