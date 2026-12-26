@@ -5978,11 +5978,13 @@
           },
           _formatReleaseOption: function (r, stable, canary) {
             var nm = String(r.versionName || "").replace(/^v/i, "") || String(r.versionCode || 0);
+            var semMatch = nm.match(/^(\d+)\.(\d+)\.(\d+)/);
+            var isPatch = Boolean(semMatch && Number(semMatch[3]) > 0);
             var dt = this._formatReleaseDate(r.publishedAt || r.recordedAt || "");
             var isCurrent = stable && Number(stable.versionCode) === Number(r.versionCode) && String(stable.apkUrl || "") === String(r.apkUrl || "");
             var isCanary = canary && Number(canary.versionCode) === Number(r.versionCode) && String(canary.apkUrl || "") === String(r.apkUrl || "");
             var suffix = isCurrent ? " — Current" : (isCanary ? " — Canary" : "");
-            return "v" + nm + " (code " + Number(r.versionCode || 0) + ")" + (dt ? " • " + dt : "") + suffix;
+            return "v" + nm + " (code " + Number(r.versionCode || 0) + ")" + (dt ? " • " + dt : "") + (isPatch ? " • Patch" : "") + suffix;
           },
           renderAdminReleaseHtml: function () {
             if (!this.isAdminReleaseControlVisible()) return '';
@@ -6022,7 +6024,7 @@
 
             var pickerBody = rels.length
               ? (
-                '<label style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Release (Published GitHub Releases with lucifer-omniverse.apk)</label>' +
+                '<label style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Release (Published GitHub Releases • v1.1.1+ Patch &amp; History)</label>' +
                 '<select id="adm-rel-select" class="omni-select" style="width:100%;margin-bottom:8px;">' + histOptionsHtml + '</select>' +
                 (selected && selected.changelog ? '<div style="font-size:11px;color:#cbd5e1;margin-bottom:8px;line-height:1.45;white-space:pre-line;">' + esc(selected.changelog) + '</div>' : '') +
                 (selected && selected.sha256 ? '<div style="font-size:10px;color:#94a3b8;margin-bottom:10px;font-family:monospace;word-break:break-all;">SHA-256: ' + esc(selected.sha256.slice(0, 16)) + '…' + esc(selected.sha256.slice(-8)) + '</div>' : '') +

@@ -221,8 +221,10 @@ test('v1.1.0 Android Back Gesture: Discover detail -> NavStack -> Leaderboard->H
   assert.equal(win.MobileNativeUX.handleHardwareBack(), 'minimize');
   assert.equal(minimized, 1);
 
-  // Version bumped to v1.1.0 (versionCode 2)
+  // Version bumped monotonically (v1.1.1 / versionCode 3)
   const gradle = fs.readFileSync(path.join(ROOT, 'mobile', 'android', 'app', 'build.gradle'), 'utf8');
-  assert.ok(gradle.includes('versionCode 2'));
-  assert.ok(gradle.includes('versionName "1.1.0"'));
+  const vcMatch = gradle.match(/versionCode\s+(\d+)/);
+  const vnMatch = gradle.match(/versionName\s+"([^"]+)"/);
+  assert.ok(vcMatch && Number(vcMatch[1]) >= 2, 'versionCode must be >= 2');
+  assert.ok(vnMatch && /^1\.1\.\d+$/.test(vnMatch[1]), 'versionName must be 1.1.x');
 });

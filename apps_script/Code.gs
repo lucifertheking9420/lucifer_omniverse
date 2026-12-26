@@ -11412,10 +11412,11 @@ function verifyAndroidApkUrlReachable_(rawUrl) {
   }
   try {
     var resp = UrlFetchApp.fetch(u, {
-      method: 'head',
+      method: 'get',
       followRedirects: true,
       muteHttpExceptions: true,
       headers: {
+        Range: 'bytes=0-0',
         'User-Agent': 'LuciferOmniverseUpdater/1.0',
       },
     });
@@ -11564,16 +11565,20 @@ function fetchGitHubReleasesList_(forceRefresh) {
       if (!rel || rel.draft) continue;
       var assets = Array.isArray(rel.assets) ? rel.assets : [];
       var apkAsset = null;
+      var fallbackApkAsset = null;
       var manifestAsset = null;
       for (var a = 0; a < assets.length; a++) {
         var as = assets[a];
         var nm = String((as && as.name) || '').toLowerCase();
         if (!apkAsset && nm === 'lucifer-omniverse.apk' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
           apkAsset = as;
+        } else if (!fallbackApkAsset && nm.slice(-4) === '.apk' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
+          fallbackApkAsset = as;
         } else if (!manifestAsset && nm === 'version.json' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
           manifestAsset = as;
         }
       }
+      if (!apkAsset) apkAsset = fallbackApkAsset;
       if (!apkAsset) continue;
       var tag = String(rel.tag_name || '').trim();
       var vName = tag.replace(/^v/i, '') || '1.0.0';

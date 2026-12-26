@@ -254,14 +254,16 @@ test('Android self-update: AppUpdaterPlugin registered, CSS marquee & reduced-mo
   assert.ok(wwwHtml.includes('isStrictNativeAndroid'));
 });
 
-test('Android rollout backend: non-admin blocked; HEAD check rejects 404 and allows 200/206; auto-clears dead canary; dropdown only lists published GitHub releases with lucifer-omniverse.apk', () => {
+test('Android rollout backend: non-admin blocked; Range-GET check rejects 404 and allows 200/206; auto-clears dead canary; keeps v1.0.0/v1.1.0/v1.1.1 published history', () => {
   const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
   assert.ok(codeGs.includes('publishCanaryRelease: true'));
   assert.ok(codeGs.includes('promoteCanaryToStable: true'));
   assert.ok(codeGs.includes('setStableVersion: true'));
   assert.ok(codeGs.includes('rollbackStableVersion: true'));
   assert.ok(codeGs.includes('clearCanaryRelease: true'));
-  assert.ok(codeGs.includes("method: 'head'"));
+  assert.ok(codeGs.includes("method: 'get'"));
+  assert.ok(codeGs.includes("Range: 'bytes=0-0'"));
+  assert.equal(codeGs.includes("method: 'head'"), false);
   assert.ok(codeGs.includes('followRedirects: true'));
   assert.ok(codeGs.includes('muteHttpExceptions: true'));
   // Must NOT be in PUBLIC_AUTH_ACTIONS_ so session tokens resolve cleanly
@@ -275,16 +277,33 @@ test('Android rollout backend: non-admin blocked; HEAD check rejects 404 and all
 
   const props = new Map();
   const auditLogs = [];
-  const headCalls = [];
+  const probeCalls = [];
   let activeUser = { gmail: 'friend@gmail.com', role: 'user' };
 
   const statusMap = {
     'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/lucifer-omniverse.apk': 200,
     'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk': 206,
+    'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/lucifer-omniverse.apk': 206,
     'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk': 404,
   };
 
   const ghReleasesPayload = [
+    {
+      tag_name: 'v1.1.1',
+      draft: false,
+      published_at: '2026-12-26T16:00:00Z',
+      body: 'versionCode: 3 — Patch release',
+      assets: [
+        {
+          name: 'lucifer-omniverse.apk',
+          browser_download_url: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/lucifer-omniverse.apk',
+        },
+        {
+          name: 'version.json',
+          browser_download_url: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/version.json',
+        },
+      ],
+    },
     {
       tag_name: 'v1.1.0',
       draft: false,
@@ -305,7 +324,7 @@ test('Android rollout backend: non-admin blocked; HEAD check rejects 404 and all
       tag_name: 'v1.0.0',
       draft: false,
       published_at: '2026-12-26T15:12:30Z',
-      body: 'Initial release without lucifer-omniverse.apk asset name',
+      body: 'versionCode: 1 — Initial release',
       assets: [
         {
           name: 'app-debug.apk',
@@ -326,13 +345,24 @@ test('Android rollout backend: non-admin blocked; HEAD check rejects 404 and all
     UrlFetchApp: {
       fetch: (url, opts) => {
         const u = String(url);
-        if (opts && String(opts.method || '').toLowerCase() === 'head') {
-          headCalls.push({ url: u, opts });
+        if (opts && String(opts.method || '').toLowerCase() === 'get' && opts.headers && opts.headers.Range === 'bytes=0-0') {
+          probeCalls.push({ url: u, opts });
           const code = Object.prototype.hasOwnProperty.call(statusMap, u) ? statusMap[u] : 404;
           return { getResponseCode: () => code, getContentText: () => '' };
         }
         if (u.includes('api.github.com/repos/lucifertheking9420/lucifer_omniverse/releases')) {
           return { getResponseCode: () => 200, getContentText: () => JSON.stringify(ghReleasesPayload) };
+        }
+        if (u.endsWith('/v1.1.1/version.json')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              versionCode: 3,
+              versionName: '1.1.1',
+              sha256: '3'.repeat(64),
+              changelog: 'Patch fix for Range-GET reachability',
+            }),
+          };
         }
         if (u.endsWith('/v1.1.0/version.json')) {
           return {
@@ -379,10 +409,11 @@ test('Android rollout backend: non-admin blocked; HEAD check rejects 404 and all
     () => sb.publishCanaryRelease({ versionCode: 3, versionName: '2.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk' }),
     /HTTP 404/
   );
-  assert.ok(headCalls.length >= 1);
-  assert.equal(headCalls[0].opts.method, 'head');
-  assert.equal(headCalls[0].opts.followRedirects, true);
-  assert.equal(headCalls[0].opts.muteHttpExceptions, true);
+  assert.ok(probeCalls.length >= 1);
+  assert.equal(probeCalls[0].opts.method, 'get');
+  assert.equal(probeCalls[0].opts.headers.Range, 'bytes=0-0');
+  assert.equal(probeCalls[0].opts.followRedirects, true);
+  assert.equal(probeCalls[0].opts.muteHttpExceptions, true);
 
   // Simulate broken pre-existing v2.0.0 (3) canary in Script Properties -> auto-cleared on getAndroidReleaseState!
   props.set('ANDROID_RELEASE_STATE_JSON', JSON.stringify({
@@ -401,10 +432,15 @@ test('Android rollout backend: non-admin blocked; HEAD check rejects 404 and all
   const adminView = sb.getAndroidReleaseState();
   assert.equal(adminView.canary, null);
   assert.ok(adminView.canaryClearedNotice.includes('HTTP 404'));
-  // Releases dropdown contains ONLY real GitHub Releases with lucifer-omniverse.apk (no v2.0.0 phantom, no v1.0.0 app-debug.apk)
-  assert.equal(adminView.releases.length, 1);
-  assert.equal(adminView.releases[0].versionName, '1.1.0');
-  assert.equal(adminView.releases[0].versionCode, 2);
+  // Releases dropdown contains real GitHub Releases: v1.1.1 (3), v1.1.0 (2), and legacy v1.0.0 (1) app-debug.apk (no phantom v2.0.0!)
+  assert.deepEqual(
+    Array.from(adminView.releases, (r) => r.versionName),
+    ['1.1.1', '1.1.0', '1.0.0']
+  );
+  assert.deepEqual(
+    Array.from(adminView.releases, (r) => r.versionCode),
+    [3, 2, 1]
+  );
 
   // promoteCanaryToStable also rejects if stored canary turned 404
   props.set('ANDROID_RELEASE_STATE_JSON', JSON.stringify({
@@ -483,29 +519,53 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   assert.ok(emptyHtml.includes('No published GitHub Releases with'));
   assert.ok(emptyHtml.includes('lucifer-omniverse.apk'));
 
-  // Real published GitHub release populates dropdown as "v1.1.0 (code 2) • Dec 26"
+  // Real published GitHub releases populate dropdown with Patch label on v1.1.1 and keep v1.1.0 + v1.0.0 selectable
   ctx.mod.AppUpdater._applyStatePayload({
     ok: true,
     isAdmin: true,
     canary: {
-      versionCode: 2,
-      versionName: '1.1.0',
-      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk',
+      versionCode: 3,
+      versionName: '1.1.1',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/lucifer-omniverse.apk',
     },
-    releases: [{
-      versionCode: 2,
-      versionName: '1.1.0',
-      tag: 'v1.1.0',
-      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk',
-      sha256: '4'.repeat(64),
-      changelog: 'Discover Top 10 & Leaderboard',
-      publishedAt: '2026-12-26T15:43:41Z',
-      source: 'github',
-    }],
+    releases: [
+      {
+        versionCode: 3,
+        versionName: '1.1.1',
+        tag: 'v1.1.1',
+        apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/lucifer-omniverse.apk',
+        sha256: '3'.repeat(64),
+        changelog: 'Patch release',
+        publishedAt: '2026-12-26T16:00:00Z',
+        source: 'github',
+      },
+      {
+        versionCode: 2,
+        versionName: '1.1.0',
+        tag: 'v1.1.0',
+        apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk',
+        sha256: '4'.repeat(64),
+        changelog: 'Discover Top 10 & Leaderboard',
+        publishedAt: '2026-12-26T15:43:41Z',
+        source: 'github',
+      },
+      {
+        versionCode: 1,
+        versionName: '1.0.0',
+        tag: 'v1.0.0',
+        apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/app-debug.apk',
+        sha256: '6'.repeat(64),
+        changelog: 'Initial release',
+        publishedAt: '2026-12-26T15:12:30Z',
+        source: 'github',
+      },
+    ],
   }, { versionCode: 1, versionName: '1.0.0' });
   const relHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
   assert.ok(relHtml.includes('id="adm-rel-select"'));
-  assert.ok(relHtml.includes('v1.1.0 (code 2) • Dec 26 — Canary'));
+  assert.ok(relHtml.includes('v1.1.1 (code 3) • Dec 26 • Patch — Canary'));
+  assert.ok(relHtml.includes('v1.1.0 (code 2) • Dec 26'));
+  assert.ok(relHtml.includes('v1.0.0 (code 1) • Dec 26'));
   assert.ok(relHtml.includes('Stage Canary (Admin)'));
   assert.ok(relHtml.includes('Promote Canary to Stable'));
   assert.ok(relHtml.includes('Clear Canary'));
