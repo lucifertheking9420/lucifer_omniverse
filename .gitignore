@@ -53,3 +53,13 @@ mobile/android/local.properties
 Thumbs.db
 *.swp
 *.swo
+
+# Local backups, clasp config & scratch captures (NEVER commit)
+backup/
+.clasp.json
+.clasprc.json
+*.idsig
+*.local-backup.json
+Pasted image.png
+screencap*.png
+
