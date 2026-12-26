@@ -12,6 +12,9 @@
  *   and full CORS + OPTIONS preflight support.
  * - Rewrites relative & absolute segment, variant playlist, #EXT-X-KEY, and #EXT-X-MAP
  *   URIs inside .m3u8 playlists back through this Worker preserving token, referer, and origin.
+ * - Caches raw .m3u8 playlists (60s) and media responses (300s) in Cloudflare caches.default
+ *   keyed by normalized target URL + Range (never including token), re-rewriting cached
+ *   playlists with the caller's current token/origin on every cache HIT.
  */
 
 const USER_AGENT =
@@ -21,9 +24,17 @@ const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
   'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS',
   'Access-Control-Allow-Headers': 'Range, Content-Type, Accept, Origin, X-Proxy-Token, X-Proxy-Referer, X-Proxy-Origin',
-  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Content-Type, Accept-Ranges',
+  'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Content-Type, Accept-Ranges, X-Omniverse-Cache',
   'Access-Control-Max-Age': '86400',
 };
+
+const M3U8_CACHE_TTL_SECONDS = 60;
+const MEDIA_CACHE_TTL_SECONDS = 300;
+const CACHE_KEY_ORIGIN = 'https://cache.lucifer-hls-proxy.local/';
+const INTERNAL_KIND_HEADER = 'X-Omniverse-Kind';
+const INTERNAL_FINAL_URL_HEADER = 'X-Omniverse-Final-Url';
+const INTERNAL_STATUS_HEADER = 'X-Omniverse-Status';
+const CACHE_STATUS_HEADER = 'X-Omniverse-Cache';
 
 const URI_ATTR_RE = /URI="([^"]+)"/gi;
 
@@ -277,7 +288,51 @@ function resolveMediaContentType(upstreamCt, targetUrl) {
   return upstreamCt || 'application/octet-stream';
 }
 
-export async function handleRequest(request, env = {}, fetchImpl = fetch) {
+/**
+ * Builds a deterministic Cache API key strictly from normalized target URL + Range.
+ * Never includes proxy token, referer, or origin so credentials never enter the cache.
+ */
+export function buildCacheKey(targetUrl, rangeHeader = '') {
+  const normalizedUrl = new URL(targetUrl).toString();
+  const normalizedRange = String(rangeHeader || '').trim().toLowerCase();
+  const keyUrl = new URL(CACHE_KEY_ORIGIN);
+  keyUrl.searchParams.set('url', normalizedUrl);
+  if (normalizedRange) {
+    keyUrl.searchParams.set('range', normalizedRange);
+  }
+  return new Request(keyUrl.toString(), { method: 'GET' });
+}
+
+function getDefaultCache() {
+  try {
+    if (typeof caches !== 'undefined' && caches && caches.default) {
+      return caches.default;
+    }
+  } catch {
+    // Cache API unavailable (e.g. non-Workers Node runtime)
+  }
+  return null;
+}
+
+function scheduleCachePut(cache, cacheKey, response, ctx) {
+  if (!cache || !cacheKey || !response) return;
+  const putPromise = Promise.resolve()
+    .then(() => cache.put(cacheKey, response))
+    .catch(() => {
+      // Cache write failure must never break playback
+    });
+  if (ctx && typeof ctx.waitUntil === 'function') {
+    ctx.waitUntil(putPromise);
+  }
+}
+
+export async function handleRequest(
+  request,
+  env = {},
+  fetchImpl = fetch,
+  ctx = null,
+  cacheOverride = undefined
+) {
   if (request.method === 'OPTIONS') {
     return new Response(null, { status: 204, headers: CORS_HEADERS });
   }
@@ -341,14 +396,70 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
     return textResponse(err.message || 'Invalid referer or origin URL.', err.statusCode || 422);
   }
 
+  const clientRange = request.headers.get('Range') || '';
+  const workerBaseUrl = `${reqUrl.origin}${reqUrl.pathname}`;
+  const isHead = request.method === 'HEAD';
+  const cache = cacheOverride !== undefined ? cacheOverride : getDefaultCache();
+  const cacheKey = cache ? buildCacheKey(targetUrl, clientRange) : null;
+
+  if (cache && cacheKey) {
+    let cachedResp = null;
+    try {
+      cachedResp = await cache.match(cacheKey);
+    } catch {
+      cachedResp = null;
+    }
+    if (cachedResp) {
+      const kind = (cachedResp.headers.get(INTERNAL_KIND_HEADER) || '').toLowerCase();
+      if (kind === 'm3u8') {
+        const cachedFinalUrl = cachedResp.headers.get(INTERNAL_FINAL_URL_HEADER) || targetUrl;
+        let finalUrlSafe = targetUrl;
+        try {
+          finalUrlSafe = validatePublicHttpsUrl(cachedFinalUrl);
+        } catch {
+          finalUrlSafe = targetUrl;
+        }
+        const rawPlaylist = await cachedResp.text();
+        const rewritten = rewriteM3u8(rawPlaylist, finalUrlSafe, workerBaseUrl, {
+          token: providedToken,
+          referer: safeReferer,
+          origin: safeOrigin,
+        });
+        return new Response(isHead ? null : rewritten, {
+          status: 200,
+          headers: {
+            ...CORS_HEADERS,
+            'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+            'Cache-Control': `public, max-age=${M3U8_CACHE_TTL_SECONDS}`,
+            [CACHE_STATUS_HEADER]: 'HIT',
+          },
+        });
+      }
+
+      const rawStatus = Number(cachedResp.headers.get(INTERNAL_STATUS_HEADER) || cachedResp.status || 200);
+      const outStatus = rawStatus === 206 ? 206 : cachedResp.status;
+      const hitHeaders = new Headers(cachedResp.headers);
+      hitHeaders.delete(INTERNAL_KIND_HEADER);
+      hitHeaders.delete(INTERNAL_FINAL_URL_HEADER);
+      hitHeaders.delete(INTERNAL_STATUS_HEADER);
+      for (const [k, v] of Object.entries(CORS_HEADERS)) {
+        hitHeaders.set(k, v);
+      }
+      hitHeaders.set('Cache-Control', `public, max-age=${MEDIA_CACHE_TTL_SECONDS}`);
+      hitHeaders.set(CACHE_STATUS_HEADER, 'HIT');
+      return new Response(isHead ? null : cachedResp.body, {
+        status: outStatus,
+        headers: hitHeaders,
+      });
+    }
+  }
+
   const upstreamHeaders = new Headers({
     'User-Agent': USER_AGENT,
     Accept: '*/*',
   });
   if (safeReferer) upstreamHeaders.set('Referer', safeReferer);
   if (safeOrigin) upstreamHeaders.set('Origin', safeOrigin);
-
-  const clientRange = request.headers.get('Range');
   if (clientRange) upstreamHeaders.set('Range', clientRange);
 
   let upstreamResp;
@@ -375,43 +486,72 @@ export async function handleRequest(request, env = {}, fetchImpl = fetch) {
   }
 
   const upstreamCt = upstreamResp.headers.get('content-type') || 'application/octet-stream';
-  const workerBaseUrl = `${reqUrl.origin}${reqUrl.pathname}`;
 
   if (isM3u8Response(upstreamCt, finalUrl)) {
     const playlistText = await upstreamResp.text();
+
+    // Cache the raw upstream playlist (never token-rewritten output) on GET 200 responses
+    if (cache && cacheKey && !isHead && upstreamResp.status === 200) {
+      const cacheHeaders = new Headers({
+        'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
+        'Cache-Control': `public, max-age=${M3U8_CACHE_TTL_SECONDS}`,
+        [INTERNAL_KIND_HEADER]: 'm3u8',
+        [INTERNAL_FINAL_URL_HEADER]: finalUrl,
+      });
+      scheduleCachePut(cache, cacheKey, new Response(playlistText, { status: 200, headers: cacheHeaders }), ctx);
+    }
+
     const rewritten = rewriteM3u8(playlistText, finalUrl, workerBaseUrl, {
       token: providedToken,
       referer: safeReferer,
       origin: safeOrigin,
     });
-    return new Response(request.method === 'HEAD' ? null : rewritten, {
+    return new Response(isHead ? null : rewritten, {
       status: 200,
       headers: {
         ...CORS_HEADERS,
         'Content-Type': 'application/vnd.apple.mpegurl; charset=utf-8',
-        'Cache-Control': 'public, max-age=60',
+        'Cache-Control': `public, max-age=${M3U8_CACHE_TTL_SECONDS}`,
+        [CACHE_STATUS_HEADER]: cache ? 'MISS' : 'BYPASS',
       },
     });
   }
 
   // Zero-buffering direct stream pass-through for .ts / .m4s / .mp4 / .vtt / keys
+  const resolvedCt = resolveMediaContentType(upstreamCt, finalUrl);
   const outHeaders = new Headers(CORS_HEADERS);
-  outHeaders.set('Content-Type', resolveMediaContentType(upstreamCt, finalUrl));
+  outHeaders.set('Content-Type', resolvedCt);
 
   for (const h of ['Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag', 'Last-Modified']) {
     const val = upstreamResp.headers.get(h);
     if (val) outHeaders.set(h, val);
   }
-  outHeaders.set('Cache-Control', 'public, max-age=300');
+  outHeaders.set('Cache-Control', `public, max-age=${MEDIA_CACHE_TTL_SECONDS}`);
 
-  return new Response(request.method === 'HEAD' ? null : upstreamResp.body, {
+  const cacheableStatus = upstreamResp.status === 200 || upstreamResp.status === 206;
+  if (cache && cacheKey && !isHead && cacheableStatus && upstreamResp.body) {
+    const [clientBody, cacheBody] = upstreamResp.body.tee();
+    const cacheHeaders = new Headers(outHeaders);
+    cacheHeaders.set(INTERNAL_KIND_HEADER, 'media');
+    cacheHeaders.set(INTERNAL_STATUS_HEADER, String(upstreamResp.status));
+    // Cloudflare caches.default rejects status 206 on put(); store as 200 and restore via X-Omniverse-Status
+    scheduleCachePut(cache, cacheKey, new Response(cacheBody, { status: 200, headers: cacheHeaders }), ctx);
+    outHeaders.set(CACHE_STATUS_HEADER, 'MISS');
+    return new Response(clientBody, {
+      status: upstreamResp.status,
+      headers: outHeaders,
+    });
+  }
+
+  outHeaders.set(CACHE_STATUS_HEADER, cache ? 'MISS' : 'BYPASS');
+  return new Response(isHead ? null : upstreamResp.body, {
     status: upstreamResp.status,
     headers: outHeaders,
   });
 }
 
 export default {
-  async fetch(request, env) {
-    return handleRequest(request, env, fetch);
+  async fetch(request, env, ctx) {
+    return handleRequest(request, env, fetch, ctx);
   },
 };
