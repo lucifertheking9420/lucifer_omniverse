@@ -45,11 +45,11 @@ function createHarness({ isAdminConfigured = true } = {}) {
         clearContent: () => { for (let ri = 0; ri < nr; ri++) for (let ci = 0; ci < nc; ci++) { ensure(r - 1 + ri, c - 1 + ci); rows[r - 1 + ri][c - 1 + ci] = ''; } },
       };
     };
-    return {
+    const sheetObj = {
       _rows: rows,
       _isHidden: () => hidden,
       getName: () => name,
-      setName: (n) => { sheets.delete(name); name = n; sheets.set(n, this); },
+      setName: (n) => { sheets.delete(name); name = n; sheets.set(n, sheetObj); },
       hideSheet: () => { hidden = true; },
       setFrozenRows: () => {},
       getLastRow: () => {
@@ -60,11 +60,12 @@ function createHarness({ isAdminConfigured = true } = {}) {
       },
       getRange: makeRng,
     };
+    return sheetObj;
   };
 
   const adminRows = Array.from({ length: 78 }, () => Array(16).fill(''));
   adminRows[3] = ['Total Seasons', 'Completed', '', 'Episodes', '', 'Hours', '', 'Active', '', 'Avg Rating'];
-  adminRows[4] = ['=COUNTA(A9:A77)', '0', '', '=SUM(D9:D77)', '', '2.0', '', '1', '', '9.0'];
+  adminRows[4] = ['=COUNTA(A9:A77)', '0', '', '89', '', '2.0', '', '1', '', '9.0'];
   adminRows[7] = ['Name', 'Cover', 'Status', 'Ep Now', 'Ep Total', 'Progress', 'Spark', 'Genre', 'Platform', 'Rating', 'Notes', 'Franchise', 'Poster', 'Synopsis', 'Year', 'Source'];
   adminRows[8] = ['Black Clover', '=MAP(A9:A77)', 'Ongoing', '89', '170', '=IF(E9>0,D9/E9,0)', '=SPARKLINE(D9)', 'Action', 'Crunchyroll', '9.0', 'Elf', 'Black Clover', '', '', '2017', ''];
   sheets.set('Anime Watchlist', makeSheetObj('Anime Watchlist', adminRows));
@@ -180,4 +181,58 @@ test('Sprint 1: AuditLog, ErrorLog redaction, formula injection guard, player ho
   assert.equal(selfTest.checks.formulaInjectionBlocked, true);
   assert.equal(selfTest.checks.playerHostAllowlistBlocksBad, true);
   assert.equal(selfTest.checks.errorRedactionActive, true);
+});
+
+test('Sprint 2: AppSettings, Feedback inbox, AuditLog/ErrorLog viewer, Admin Dashboard, export/reset/archive', () => {
+  const { sheets, call, adminTok, userTok } = createHarness();
+
+  // Global settings: admin saves, normal user is denied 403
+  assert.equal(call({ action: 'saveGlobalSettings', signupMode: 'approval_required' }, userTok).status_code, 403);
+  const savedCfg = call({
+    action: 'saveGlobalSettings',
+    signupMode: 'approval_required',
+    announcementEnabled: true,
+    announcementText: 'Welcome to Sprint 2!',
+  }, adminTok);
+  assert.equal(savedCfg.ok, true);
+  assert.equal(savedCfg.settings.signupMode, 'approval_required');
+  assert.equal(call({ action: 'getAuthConfig' }).publicSettings.announcementText, 'Welcome to Sprint 2!');
+
+  // Feedback inbox: user submits (formula injection neutralized!), admin lists & updates status
+  const fb = call({ action: 'submitUserFeedback', type: 'request', title: '=HACK()', message: 'Please add Mob Psycho 100' }, userTok);
+  assert.equal(fb.ok, true);
+  assert.equal(call({ action: 'listFeedback' }, userTok).status_code, 403);
+  const fbList = call({ action: 'listFeedback' }, adminTok);
+  assert.equal(fbList.ok, true);
+  assert.equal(fbList.items.length, 1);
+  assert.equal(fbList.items[0].title, "'=HACK()");
+  const fbDone = call({ action: 'updateFeedbackStatus', id: fb.id, status: 'done', adminNote: 'Added!' }, adminTok);
+  assert.equal(fbDone.status, 'done');
+
+  // Admin dashboard stats + AuditLog
+  const dash = call({ action: 'getAdminDashboardStats' }, adminTok);
+  assert.equal(dash.ok, true);
+  assert.equal(dash.stats.totalUsers, 2);
+  assert.equal(dash.stats.totalEpisodes, 94);
+  const logs = call({ action: 'getAuditLog', limit: 20 }, adminTok);
+  assert.equal(logs.ok, true);
+  assert.ok(logs.entries.length >= 3);
+
+  // Per-user export + reset (preserves B/F/G formulas!) + refuse resetting master admin tab
+  const exp = call({ action: 'exportUserWatchlistJson', gmail: 'friend@gmail.com' }, adminTok);
+  assert.equal(exp.ok, true);
+  assert.equal(exp.records[0].name, 'Frieren');
+  assert.equal(call({ action: 'resetUserWatchlist', gmail: 'owner@gmail.com', confirmed: true }, adminTok).ok, false);
+  const rst = call({ action: 'resetUserWatchlist', gmail: 'friend@gmail.com', confirmed: true }, adminTok);
+  assert.equal(rst.ok, true);
+  const friendSheet = sheets.get('Watchlist_User_friend');
+  assert.equal(friendSheet._rows[8][0], '');
+  assert.equal(friendSheet._rows[8][5], '=IF(E9>0,D9/E9,0)');
+
+  // Archive renames & hides friend tab without deleting data
+  const arch = call({ action: 'archiveUserWatchlistTab', gmail: 'friend@gmail.com', confirmed: true }, adminTok);
+  assert.equal(arch.ok, true);
+  assert.match(arch.archivedName, /^Archive_/);
+  assert.equal(sheets.has(arch.archivedName), true);
+  assert.equal(sheets.get(arch.archivedName)._isHidden(), true);
 });

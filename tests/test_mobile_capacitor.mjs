@@ -1496,7 +1496,8 @@ test('Admin-first Google Sign-In auto-repairs drifted App Users row, skips onboa
   assert.equal(signIn.user.role, 'admin');
   assert.equal(signIn.user.status, 'Active');
   assert.equal(signIn.user.sheetName, 'Anime Watchlist');
-  assert.deepEqual(Array.from(sheets.keys()).sort(), tabsBefore);
+  const watchlistTabs = () => Array.from(sheets.keys()).filter((n) => n !== 'AuditLog' && n !== 'ErrorLog').sort();
+  assert.deepEqual(watchlistTabs(), tabsBefore);
   assert.deepEqual(signIn.duplicateAdminTabs, ['Watchlist_Owner_owner']);
 
   // 4. authCompleteOnboarding also refuses to create a tab for admin
@@ -1504,7 +1505,7 @@ test('Admin-first Google Sign-In auto-repairs drifted App Users row, skips onboa
   assert.equal(onb.ok, true);
   assert.equal(onb.user.role, 'admin');
   assert.equal(onb.user.sheetName, 'Anime Watchlist');
-  assert.deepEqual(Array.from(sheets.keys()).sort(), tabsBefore);
+  assert.deepEqual(watchlistTabs(), tabsBefore);
 
   // 5. Attempting to block admin is rejected (even uppercase)
   const blk = callPost({ action: 'setUserAccessStatus', gmail: 'OWNER@GMAIL.COM', status: 'Blocked' }, { 'X-Session-Token': onb.sessionToken });
