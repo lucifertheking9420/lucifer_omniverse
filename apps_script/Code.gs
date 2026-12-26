@@ -7988,17 +7988,21 @@ var SeriesConsolidator_ = {
     var liveFloor = typeof anikotoFloorResolver === 'function' ? Number(anikotoFloorResolver(meta0, sorted) || 0) : 0;
     var knownFloor = Math.max(meta0.knownTotalFloor || 0, liveFloor);
 
-    // If a single ongoing season row already stored the full Anikoto continuous series total (e.g. Naruto Shippuden 89/500),
-    // keep that ongoing row's cumulative episode and total without inflating (89 instead of 32+89=121, 500 instead of 532).
+    // Keep the active ongoing row's real episode count/total rather than inflating summed franchise totals
+    // (e.g. Naruto Shippuden 96/500 instead of 1095/1727).
     var mergedTotal = totalSum;
-    if (knownFloor > 0 && maxSingleTotal >= knownFloor && totalSum > maxSingleTotal) {
-      mergedTotal = Math.max(knownFloor, maxSingleTotal);
-      var fullSeriesOngoing = included.filter(function (r) {
-        return r.status === 'Ongoing' && Number(r.episodes_in_season) >= knownFloor;
+    var activeOngoingRows = included.filter(function (r) { return r.status === 'Ongoing'; });
+    if (knownFloor > 0 && activeOngoingRows.length > 0 && totalSum > knownFloor) {
+      var fullSeriesOngoing = activeOngoingRows.filter(function (r) {
+        return Number(r.episodes_in_season) >= knownFloor;
       })[0];
-      if (fullSeriesOngoing) {
-        watchedSum = Math.max(0, Number(fullSeriesOngoing.episode_watching_now) || 0);
-      }
+      var chosenOngoing = fullSeriesOngoing || activeOngoingRows.sort(function (a, b) {
+        return (Number(b.episodes_in_season) || 0) - (Number(a.episodes_in_season) || 0);
+      })[0];
+      mergedTotal = Math.max(knownFloor, Math.min(Number(chosenOngoing.episodes_in_season) || knownFloor, maxSingleTotal >= knownFloor ? maxSingleTotal : knownFloor));
+      watchedSum = Math.max(0, Number(chosenOngoing.episode_watching_now) || 0);
+    } else if (knownFloor > 0 && maxSingleTotal >= knownFloor && totalSum > maxSingleTotal) {
+      mergedTotal = Math.max(knownFloor, maxSingleTotal);
     } else if (knownFloor > mergedTotal && included.some(function (r) { return String(r.catalogue_source_url || '').indexOf('anikoto.cz') !== -1; })) {
       mergedTotal = knownFloor;
     }

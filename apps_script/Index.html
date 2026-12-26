@@ -5950,14 +5950,13 @@
 
             var pickerBody = rels.length
               ? (
-                '<label style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Release (Published GitHub Releases • v1.1.1+ Patch &amp; History)</label>' +
+                '<label style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Release (Admin Only • Published GitHub Releases)</label>' +
                 '<select id="adm-rel-select" class="omni-select" style="width:100%;margin-bottom:8px;">' + histOptionsHtml + '</select>' +
                 (selected && selected.changelog ? '<div style="font-size:11px;color:#cbd5e1;margin-bottom:8px;line-height:1.45;white-space:pre-line;">' + esc(selected.changelog) + '</div>' : '') +
                 (selected && selected.sha256 ? '<div style="font-size:10px;color:#94a3b8;margin-bottom:10px;font-family:monospace;word-break:break-all;">SHA-256: ' + esc(selected.sha256.slice(0, 16)) + '…' + esc(selected.sha256.slice(-8)) + '</div>' : '') +
                 (this._downloading ? '<div class="omni-dl-bar" style="margin-bottom:10px;"><div class="omni-dl-fill" style="width:' + esc(this._progressPct || 0) + '%;"></div></div>' : '') +
                 '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
-                '<button id="adm-rel-stage-canary-btn" type="button" class="omni-btn omni-btn-primary"' + (this._busyAdmin ? ' disabled' : '') + '>Stage Canary (Admin)</button>' +
-                '<button id="adm-rel-promote-sel" type="button" class="omni-btn"' + (this._busyAdmin ? ' disabled' : '') + '>Set as Stable (All Users)</button>' +
+                '<button id="adm-rel-stage-canary-btn" type="button" class="omni-btn omni-btn-primary"' + (this._busyAdmin ? ' disabled' : '') + '>Stage Canary (Admin Only)</button>' +
                 '<button id="adm-rel-install-sel" type="button" class="omni-btn"' + (this._downloading ? ' disabled' : '') + '>Install on This Phone</button>' +
                 '</div>'
               )
@@ -11701,6 +11700,15 @@
           _heroTimer: null,
           _heroPaused: false,
           _lastHeroSwipeAt: 0,
+          getKnownSeriesEpisodeCap: function (title) {
+            var s = String(title || "").toLowerCase();
+            if (/^naruto[\s:]*shippuden\b/.test(s)) return 500;
+            if (s === "naruto" || /^naruto\s+(?:season|s\d|\()/.test(s)) return 220;
+            if (/^bleach\b/.test(s) && !/thousand[- ]year/.test(s)) return 366;
+            if (/^fullmetal alchemist[:\s]+brotherhood\b/.test(s)) return 64;
+            if (/^death note\b/.test(s)) return 37;
+            return 0;
+          },
           pickSpotlightCandidates: function (records, maxCount, userWatchState) {
             var recs = Array.isArray(records) ? records : [];
             var uws = userWatchState || ClientCache.readUserWatchState();
@@ -11727,12 +11735,25 @@
                 },
                 uws
               );
+              var knownCap = HomeFeedCore.getKnownSeriesEpisodeCap((matched && matched.name) || lw.name);
               var sheetEp = matched ? Number(matched.episode_watching_now || 0) : 0;
+              var sheetTotal = matched ? Math.max(0, Number(matched.episodes_in_season) || 0) : 0;
               var rawLwEp = Number(lw.episode || 0);
-              var lwEp = matched && matched.status !== "Completed" && sheetEp > 0
-                ? (rawLwEp >= sheetEp && rawLwEp <= sheetEp + 5 ? rawLwEp : sheetEp)
-                : Math.max(1, rawLwEp || sheetEp || 1);
-              var lwTotal = Math.max(0, Number(matched && matched.episodes_in_season) || Number(lw.totalEpisodes) || 0);
+              var rawLwTotal = Math.max(0, Number(lw.totalEpisodes) || 0);
+              var sheetIsInflated = Boolean(knownCap > 0 && sheetTotal > knownCap && sheetEp > knownCap);
+              var lwEp;
+              var lwTotal;
+              var franchiseMeta = "";
+              if (sheetIsInflated && rawLwEp >= 1 && rawLwEp <= knownCap) {
+                lwEp = rawLwEp;
+                lwTotal = knownCap;
+                franchiseMeta = "Franchise total: " + sheetEp + " / " + sheetTotal;
+              } else {
+                lwEp = matched && matched.status !== "Completed" && sheetEp > 0
+                  ? (rawLwEp >= sheetEp && rawLwEp <= sheetEp + 5 ? rawLwEp : sheetEp)
+                  : Math.max(1, rawLwEp || sheetEp || 1);
+                lwTotal = sheetTotal || rawLwTotal || 0;
+              }
               var lwPoster = (matched && (matched.resolved_poster_url || matched.catalogue_poster_url)) || lw.posterUrl || "";
               var lwSourceUrl = (matched && matched.catalogue_source_url) || lw.sourceUrl || (lw.tmdbId ? "https://netmirror.live/watch-tmdb/" + lw.tmdbId + "?type=" + (lw.mediaType === "tv" ? "tv" : "movie") : buildAnikotoWatchUrl(lwSlug)) || "";
               var lwPct = lwTotal > 0 ? Math.min(100, Math.max(0, (lwEp / lwTotal) * 100)) : (matched ? matched.progress_percent : 0);
@@ -11756,6 +11777,7 @@
                 _isLastWatched: true,
                 _lastWatched: lw,
                 _savedAudio: lwPrefs.audio || "sub",
+                _franchiseMeta: franchiseMeta,
               });
               push(lwSpotlight);
               if (matched && matched.row_number) {
@@ -11844,7 +11866,9 @@
               (rec.catalogue_release_year ? "<span>" + rec.catalogue_release_year + "</span>" : "") +
               (rec.genre ? "<span>• " + esc(rec.genre) + "</span>" : "") +
               '</div><div class="spotlight-progress"><div class="progress-row" style="margin-top:0;"><span>' + progressLeft + "</span><span>" + pct + '%</span></div>' +
-              '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div></div>' +
+              '<div class="progress-track"><div class="progress-fill" style="width:' + pct + '%"></div></div>' +
+              (rec._franchiseMeta ? '<div style="font-size:10px;color:#94a3b8;margin-top:4px;">' + esc(rec._franchiseMeta) + '</div>' : '') +
+              '</div>' +
               '<div class="spotlight-actions"><button type="button" class="btn-watch" ' + watchAttr + '>' + primaryLabel + "</button>" +
               '<button type="button" class="btn-ghost" ' + infoAttr + '>ⓘ More Info</button></div></div></div></div>'
             );

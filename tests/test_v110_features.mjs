@@ -256,15 +256,57 @@ test('v1.1.0 Android Back Gesture: Discover detail -> NavStack -> Leaderboard->H
   assert.equal(win.MobileNativeUX.handleHardwareBack(), 'minimize');
   assert.equal(minimized, 1);
 
-  // Version bumped monotonically (v1.1.2 / versionCode 4) with release signing config
+  // Version bumped monotonically (v1.1.3 / versionCode 5) with release signing config
   const gradle = fs.readFileSync(path.join(ROOT, 'mobile', 'android', 'app', 'build.gradle'), 'utf8');
   const vcMatch = gradle.match(/versionCode\s+(\d+)/);
   const vnMatch = gradle.match(/versionName\s+"([^"]+)"/);
-  assert.ok(vcMatch && Number(vcMatch[1]) >= 4, 'versionCode must be >= 4');
+  assert.ok(vcMatch && Number(vcMatch[1]) >= 5, 'versionCode must be >= 5');
   assert.ok(vnMatch && /^1\.1\.\d+$/.test(vnMatch[1]), 'versionName must be 1.1.x');
   assert.ok(gradle.includes('signingConfigs'));
   assert.ok(gradle.includes('keystore.properties'));
   assert.ok(gradle.includes('ANDROID_KEYSTORE_PATH'));
+});
+
+test('v1.1.3 Naruto Shippuden rollup guard keeps active Ep 96 / 500 instead of inflated 1095 / 1727', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  const m = html.match(/<script id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(m);
+  const win = { localStorage: { getItem: () => null, setItem() {}, removeItem() {} }, location: { origin: 'https://example.com' } };
+  const doc = { body: null, getElementById: () => null, querySelector: () => null };
+  const sb = {
+    window: win, document: doc, console, JSON, Math, Date, Object, Array, String, Number, Boolean, RegExp, Map, Set, URL,
+  };
+  vm.runInNewContext(m[1], sb);
+  const hf = win.OmniverseModules.HomeFeedCore;
+  assert.equal(hf.getKnownSeriesEpisodeCap('Naruto Shippuden'), 500);
+  const recs = [{
+    row_number: 54,
+    name: 'Naruto Shippuden',
+    status: 'Ongoing',
+    episode_watching_now: 1095,
+    episodes_in_season: 1727,
+    progress_percent: 63.4,
+    catalogue_source_url: 'https://anikoto.cz/watch/naruto-shippuden-c8gov',
+  }];
+  const uws = {
+    lastWatched: {
+      rowNumber: 54,
+      name: 'Naruto Shippuden',
+      slug: 'naruto-shippuden-c8gov',
+      episode: 96,
+      totalEpisodes: 500,
+      updatedAt: Date.now(),
+    },
+    playerPrefs: { audio: 'sub', captionsEnabled: true, captionLang: 'English', playbackSpeed: 1, perAnime: {} },
+  };
+  const candidates = hf.pickSpotlightCandidates(recs, 3, uws);
+  assert.equal(candidates[0].episode_watching_now, 96);
+  assert.equal(candidates[0].episodes_in_season, 500);
+  assert.equal(candidates[0]._franchiseMeta, 'Franchise total: 1095 / 1727');
+  const slideHtml = hf._renderSpotlightSlideHtml(candidates[0], 0);
+  assert.ok(slideHtml.includes('Ep 96 / 500'));
+  assert.ok(slideHtml.includes('▶ Resume Ep 96'));
+  assert.ok(slideHtml.includes('Franchise total: 1095 / 1727'));
 });
 
 test('v1.1.2 OmniDBCache SWR helper scopes by user, detects hash changes, and enforces smart TTLs', () => {

@@ -566,10 +566,10 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   assert.ok(relHtml.includes('v1.1.1 (code 3) • Dec 26 • Patch — Canary'));
   assert.ok(relHtml.includes('v1.1.0 (code 2) • Dec 26'));
   assert.ok(relHtml.includes('v1.0.0 (code 1) • Dec 26'));
-  assert.ok(relHtml.includes('Stage Canary (Admin)'));
+  assert.ok(relHtml.includes('Stage Canary (Admin Only)'));
   assert.ok(relHtml.includes('Promote Canary to Stable'));
   assert.ok(relHtml.includes('Clear Canary'));
-  assert.ok(relHtml.includes('Set as Stable (All Users)'));
+  assert.equal(relHtml.includes('Set as Stable (All Users)'), false);
   assert.ok(relHtml.includes('Install on This Phone'));
   assert.ok(relHtml.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
 
