@@ -353,21 +353,21 @@ public class OfflineDownloaderPlugin extends Plugin {
         JSONObject copy;
         try {
             copy = new JSONObject(raw.toString());
+            String id = copy.optString("id");
+            String mainFile = copy.optString("mainFile");
+            if (!baseUrl.isEmpty() && !mainFile.isEmpty()) {
+                copy.put("localPlayUrl", baseUrl + "/" + id + "/" + mainFile);
+            }
+            String subFile = copy.optString("subFile");
+            if (!baseUrl.isEmpty() && !subFile.isEmpty()) {
+                copy.put("localSubtitleUrl", baseUrl + "/" + id + "/" + subFile);
+            }
+            String coverFile = copy.optString("coverFile");
+            if (!baseUrl.isEmpty() && !coverFile.isEmpty()) {
+                copy.put("localCoverUrl", baseUrl + "/" + id + "/" + coverFile);
+            }
         } catch (Exception e) {
             return raw;
-        }
-        String id = copy.optString("id");
-        String mainFile = copy.optString("mainFile");
-        if (!baseUrl.isEmpty() && !mainFile.isEmpty()) {
-            copy.put("localPlayUrl", baseUrl + "/" + id + "/" + mainFile);
-        }
-        String subFile = copy.optString("subFile");
-        if (!baseUrl.isEmpty() && !subFile.isEmpty()) {
-            copy.put("localSubtitleUrl", baseUrl + "/" + id + "/" + subFile);
-        }
-        String coverFile = copy.optString("coverFile");
-        if (!baseUrl.isEmpty() && !coverFile.isEmpty()) {
-            copy.put("localCoverUrl", baseUrl + "/" + id + "/" + coverFile);
         }
         return copy;
     }
