@@ -12102,6 +12102,26 @@
               win.parent.postMessage({ type: "OMNIVERSE_CLOSE_TOP_PLAYER" }, (stateObj.pwaBridge && stateObj.pwaBridge.origin) || "*");
             } catch (_e) {}
           },
+          NO_SANDBOX_EMBED_HOST_RE: /^([a-z0-9-]+\.)?(megaplay\.buzz|anikoto\.cz|netmirror\.live|vidgold\.net|moonflix\.(website|info)|vidbolt\.(xyz|st)|vidrift\.net|vidly\.pro|vumeto\.xyz|playapi1\.pages\.dev|playapi\.cyou|vidfast\.pro|vidcore\.org|vidnest\.fun|vidvault\.tech|filmu\.in|peachify\.net|megacloud\.[a-z]+|rapid-cloud\.[a-z]+|rabbitstream\.[a-z]+|vidcloud\.[a-z]+|vidplay\.[a-z]+|vidstream\.[a-z]+|filemoon\.[a-z]+|streamwish\.[a-z]+|dokicloud\.[a-z]+|hianime\.[a-z]+)$/i,
+          isNoSandboxEmbedUrl: function (rawUrl) {
+            try {
+              var u = new URL(String(rawUrl || "").trim());
+              return u.protocol === "https:" && this.NO_SANDBOX_EMBED_HOST_RE.test(u.hostname);
+            } catch (_e) {
+              return false;
+            }
+          },
+          shouldSandboxEmbed: function (p, activeSrv) {
+            if (!p || !p.popupBlockEnabled) return false;
+            if (p._manualSandboxForceOn) return true;
+            if (activeSrv && (activeSrv.allow_sandbox === false || activeSrv.sandbox === false || activeSrv.no_sandbox === true)) {
+              return false;
+            }
+            if (activeSrv && activeSrv.embed_url && this.isNoSandboxEmbedUrl(activeSrv.embed_url)) {
+              return false;
+            }
+            return true;
+          },
           renderEmbedStageHtml: function (p, activeSrv, stateObj, openExternalUrl) {
             if (!activeSrv || !activeSrv.embed_url) {
               return '<div class="player-loading-overlay"><span>No playable source found for this server.</span></div>';
@@ -12115,11 +12135,12 @@
                 '<p class="muted-note" style="margin:0;">Opened above Google Apps Script sandbox on <strong>' + esc(activeSrv.provider_server_name || activeSrv.server_label) + "</strong>.</p>" +
                 '<div class="btn-group" style="justify-content:center;margin-top:6px;">' +
                 '<button id="watch-reopen-top-btn" type="button" class="btn-primary">▶ Launch Theater</button>' +
-                (openExternalUrl ? '<a class="btn-ghost" href="' + esc(openExternalUrl) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Source ↗</a>' : "") +
+                (openExternalUrl ? '<a class="btn-ghost" href="' + esc(openExternalUrl) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open in External Tab ↗</a>' : "") +
                 "</div></div>"
               );
             }
-            var sbAttr = p.popupBlockEnabled ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' : "";
+            var useSandbox = this.shouldSandboxEmbed(p, activeSrv);
+            var sbAttr = useSandbox ? 'sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"' : "";
             return (
               '<div id="iframe-loading-cue" class="player-loading-overlay">' +
               '<span class="sync-spinner"></span>' +
@@ -18694,8 +18715,8 @@
                   : ""
               }
               ${
-                !p.loading && !p.error && isMovOpen && !useModeA && activeSrv?.embed_url && !state.pwaBridge?.active
-                  ? `<div class="fallback-banner"><span>Using browser embed. If blocked by Google&apos;s sandbox, pick <strong>Server 1 (Direct HLS)</strong>, open in the installed <strong>PWA</strong>, or tap <strong>Source ↗</strong>.</span></div>`
+                !p.loading && !p.error && !useModeA && activeSrv?.embed_url && !state.pwaBridge?.active
+                  ? `<div class="fallback-banner"><span>Using embed player (auto-unsandboxed for compatible hosts). If blocked on iOS, switch to <strong>Server 1 (HLS)</strong> or open externally.</span>${openExternalUrl ? `<a class="btn-chip btn-chip-cyan" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open in External Tab ↗</a>` : ""}</div>`
                   : ""
               }
             `;
@@ -18955,6 +18976,7 @@
             document.getElementById("watch-hint-proxy-btn")?.addEventListener("click", () => void openProxyModal());
             document.getElementById("watch-popup-block-btn")?.addEventListener("click", () => {
               state.player.popupBlockEnabled = !state.player.popupBlockEnabled;
+              state.player._manualSandboxForceOn = state.player.popupBlockEnabled;
               const srv = PlayerState.getActiveServer();
               this.render();
               if (!PlayerState.shouldUseModeA(srv)) this.mountMedia();

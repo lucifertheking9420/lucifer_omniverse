@@ -1779,3 +1779,49 @@ test('Strict fail-closed Admin UI and zero-manual-setup non-admin settings modal
   assert.ok(codeGs.includes('getUsers: true'));
   assert.ok(codeGs.includes('getFeedback: true'));
 });
+
+test('iOS PWA Mode B omits sandbox on anti-sandbox embed hosts (e.g. megaplay.buzz / One Piece) and keeps external-tab fallback', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
+
+  // Extract shouldSandboxEmbed / NO_SANDBOX_EMBED_HOST_RE / isNoSandboxEmbedUrl / renderEmbedStageHtml from Index.html
+  const m = indexHtml.match(/(NO_SANDBOX_EMBED_HOST_RE:[\s\S]*?renderEmbedStageHtml: function[\s\S]*?\n          \},)/);
+  assert.ok(m, 'renderEmbedStageHtml with NO_SANDBOX_EMBED_HOST_RE must exist');
+  const sandboxCtx = {
+    URL,
+    esc: (v) => String(v ?? '').replace(/"/g, '&quot;'),
+    isAllowedTopPlayerUrl: () => false,
+  };
+  const helper = vm.runInNewContext(`({ ${m[1]} })`, sandboxCtx);
+
+  // One Piece / megaplay.buzz auto-omits sandbox even when popupBlockEnabled is true
+  const mpHtml = helper.renderEmbedStageHtml(
+    { mediaType: 'anime', popupBlockEnabled: true },
+    { embed_url: 'https://megaplay.buzz/stream/s-2/12345/sub', server_label: 'Server 2', provider_server_name: 'HD-2' },
+    {},
+    'https://anikoto.cz/watch/one-piece'
+  );
+  assert.equal(mpHtml.includes('sandbox='), false, 'megaplay.buzz embed must NOT carry sandbox attribute');
+
+  // Per-server allow_sandbox: false omits sandbox on any host
+  const perSrvHtml = helper.renderEmbedStageHtml(
+    { mediaType: 'anime', popupBlockEnabled: true },
+    { embed_url: 'https://unknown-player.example/embed/1', allow_sandbox: false, server_label: 'Server 3', provider_server_name: 'Embed' },
+    {},
+    'https://unknown-player.example/embed/1'
+  );
+  assert.equal(perSrvHtml.includes('sandbox='), false, 'allow_sandbox: false must omit sandbox attribute');
+
+  // Unknown sandbox-friendly host still keeps strict sandbox when popupBlockEnabled is true
+  const safeHtml = helper.renderEmbedStageHtml(
+    { mediaType: 'anime', popupBlockEnabled: true },
+    { embed_url: 'https://generic-safe.example/embed/1', server_label: 'Server 4', provider_server_name: 'Safe' },
+    {},
+    'https://generic-safe.example/embed/1'
+  );
+  assert.ok(safeHtml.includes('sandbox="allow-scripts allow-same-origin allow-forms allow-presentation"'));
+
+  // Code.gs marks third-party anime embeds allow_sandbox: false
+  assert.ok(codeGs.includes('allow_sandbox: false'));
+  assert.ok(indexHtml.includes('Open in External Tab ↗'));
+});
