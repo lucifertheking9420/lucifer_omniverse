@@ -10613,6 +10613,7 @@
           _tab: "users",
           _users: [],
           _counts: { total: 0, active: 0, blocked: 0 },
+          _duplicateAdminTabs: [],
           _activity: [],
           _diag: null,
           _peek: null,
@@ -10623,8 +10624,13 @@
           isOpen: function () { return this._open; },
           syncHeaderButton: function () {
             var adminBtn = win && win.document ? win.document.getElementById("header-admin-btn") : null;
-            if (!adminBtn) return;
             var u = this._hooks.state && this._hooks.state.currentUser;
+            if (u && u.role === "admin" && win.OmniverseModules && win.OmniverseModules.AuthGate) {
+              if (u.sheetName !== "Anime Watchlist" || u.status !== "Active" || this._hooks.state.authGateMode === "onboarding") {
+                win.OmniverseModules.AuthGate.enforceAdminSession(u);
+              }
+            }
+            if (!adminBtn) return;
             adminBtn.classList.toggle("hidden", Boolean(u && u.role !== "admin"));
             if (!adminBtn._admBound) {
               adminBtn._admBound = true;
@@ -10670,11 +10676,13 @@
                 self._diag = pair[0] || null;
                 var ur = pair[1] || {};
                 self._users = Array.isArray(ur.users) ? ur.users : [];
+                self._duplicateAdminTabs = Array.isArray(ur.duplicateAdminTabs) ? ur.duplicateAdminTabs : [];
                 self._counts = { total: ur.totalCount || self._users.length, active: ur.activeCount || 0, blocked: ur.blockedCount || 0 };
               });
             } else {
               task = Promise.resolve(callFn("listAppUsers", [], "")).then(function (res) {
                 self._users = (res && Array.isArray(res.users)) ? res.users : [];
+                self._duplicateAdminTabs = Array.isArray(res && res.duplicateAdminTabs) ? res.duplicateAdminTabs : [];
                 self._counts = { total: res.totalCount || self._users.length, active: res.activeCount || 0, blocked: res.blockedCount || 0 };
               });
             }
@@ -10699,6 +10707,12 @@
             var el = this.getOverlay();
             if (!el || !this._open) return;
             var body = "";
+            var dupBanner = this._duplicateAdminTabs.length
+              ? '<div class="admin-card" style="border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);">' +
+                '<div class="admin-user-name" style="color:#fbbf24;">Duplicate Admin Tab(s) Detected (Not Deleted)</div>' +
+                '<div class="admin-user-sub" style="margin-top:4px;color:#e2e8f0;">Your admin account is routed strictly to <strong>Anime Watchlist</strong>. You can safely review and delete these old tab(s) manually in Google Sheets: <strong>' +
+                esc(this._duplicateAdminTabs.join(", ")) + '</strong></div></div>'
+              : '';
             if (this._error) {
               body += '<div class="alert-error" style="margin-bottom:12px;">' + esc(this._error) + '</div>';
             }
@@ -10735,6 +10749,7 @@
               var f = d.formulas || {};
               var k = d.kpis || {};
               body +=
+                dupBanner +
                 '<div class="admin-kpi-grid">' +
                 '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.active) + '</div><div class="lbl">Active Users</div></div>' +
                 '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.blocked) + '</div><div class="lbl">Blocked Users</div></div>' +
@@ -10750,6 +10765,7 @@
                 '</div></div>';
             } else {
               body +=
+                dupBanner +
                 '<div class="admin-kpi-grid">' +
                 '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.total) + '</div><div class="lbl">Total Users</div></div>' +
                 '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.active) + '</div><div class="lbl">Active</div></div>' +
@@ -11076,12 +11092,64 @@
               win.document.head.appendChild(s);
             });
           },
+          enforceAdminSession: function (user) {
+            if (!user || user.role !== "admin") return user;
+            var fixed = Object.assign({}, user, {
+              role: "admin",
+              status: "Active",
+              sheetName: "Anime Watchlist",
+            });
+            if (this._hooks.state) {
+              this._hooks.state.currentUser = fixed;
+              if (this._hooks.state.authGateMode === "onboarding") {
+                this.hide();
+              }
+            }
+            try {
+              if (win.MobileApiClient && win.MobileApiClient.getSession && win.MobileApiClient.saveSession) {
+                var ses = win.MobileApiClient.getSession();
+                if (ses && ses.sessionToken) {
+                  var prev = ses.user || {};
+                  if (prev.role !== "admin" || prev.sheetName !== "Anime Watchlist" || prev.status !== "Active") {
+                    win.MobileApiClient.saveSession(ses.sessionToken, fixed);
+                  }
+                }
+              }
+            } catch (_sesErr) {}
+            try {
+              var ls = win.localStorage;
+              if (ls) {
+                ["omniverse:bootstrap:v1", "omniverse:movies:bootstrap:v1"].forEach(function (k) {
+                  var raw = ls.getItem(k);
+                  if (!raw) return;
+                  var parsed = JSON.parse(raw);
+                  var cachedUser = parsed && (parsed.user || (parsed.data && parsed.data.user));
+                  if (cachedUser && cachedUser.role && cachedUser.role !== "admin") {
+                    ls.removeItem(k);
+                  }
+                });
+              }
+            } catch (_lsErr) {}
+            if (win.OmniverseModules && win.OmniverseModules.AdminConsole) {
+              win.OmniverseModules.AdminConsole.syncHeaderButton();
+            }
+            return fixed;
+          },
           handleGoogleCredential: function (idToken) {
             var self = this;
             var errEl = win.document.getElementById("auth-login-err");
             if (errEl) errEl.classList.add("hidden");
             return win.MobileApiClient.signInWithGoogle(idToken)
               .then(function (res) {
+                if (res && res.user && res.user.role === "admin") {
+                  self.enforceAdminSession(res.user);
+                  if (Array.isArray(res.duplicateAdminTabs) && res.duplicateAdminTabs.length && win.OmniverseModules && win.OmniverseModules.AdminConsole) {
+                    win.OmniverseModules.AdminConsole._duplicateAdminTabs = res.duplicateAdminTabs;
+                  }
+                  self.hide();
+                  if (typeof self._hooks.onAuthenticated === "function") self._hooks.onAuthenticated();
+                  return;
+                }
                 if (res && res.needsOnboarding) {
                   self.showOnboarding({ idToken: idToken, gmail: res.gmail, suggestedName: res.suggestedName });
                   return;

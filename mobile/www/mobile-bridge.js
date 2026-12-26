@@ -276,7 +276,12 @@
     if (!raw) return null;
     try {
       var parsed = JSON.parse(raw);
-      return parsed && typeof parsed === 'object' ? parsed : null;
+      if (!parsed || typeof parsed !== 'object') return null;
+      if (parsed.role === 'admin') {
+        parsed.sheetName = 'Anime Watchlist';
+        parsed.status = 'Active';
+      }
+      return parsed;
     } catch (_err) {
       return null;
     }
@@ -295,8 +300,13 @@
 
   function saveSession(token, user) {
     var cleanToken = String(token || '').trim();
+    var normalizedUser = user && typeof user === 'object' ? Object.assign({}, user) : null;
+    if (normalizedUser && normalizedUser.role === 'admin') {
+      normalizedUser.sheetName = 'Anime Watchlist';
+      normalizedUser.status = 'Active';
+    }
     writeSetting(STORAGE_KEYS.SESSION_TOKEN, cleanToken);
-    writeSetting(STORAGE_KEYS.USER_PROFILE, user && typeof user === 'object' ? JSON.stringify(user) : '');
+    writeSetting(STORAGE_KEYS.USER_PROFILE, normalizedUser ? JSON.stringify(normalizedUser) : '');
     return getSession();
   }
 
@@ -899,6 +909,14 @@
         [{ idToken: String(idToken || '').trim() }],
         Object.assign({}, opts || {}, { execUrl: getEffectiveAuthExecUrl(opts && opts.execUrl), apiKey: '', sessionToken: '' })
       ).then(function (res) {
+        if (res && res.user && res.user.role === 'admin') {
+          res.needsOnboarding = false;
+          res.user = Object.assign({}, res.user, {
+            role: 'admin',
+            status: 'Active',
+            sheetName: 'Anime Watchlist',
+          });
+        }
         if (res && res.ok && !res.needsOnboarding && res.sessionToken) {
           writeSetting(STORAGE_KEYS.EXEC_URL, getEffectiveAuthExecUrl(opts && opts.execUrl));
           saveSession(res.sessionToken, res.user || null);
@@ -912,6 +930,14 @@
         [{ idToken: String(idToken || '').trim(), displayName: String(displayName || '').trim() }],
         Object.assign({}, opts || {}, { execUrl: getEffectiveAuthExecUrl(opts && opts.execUrl), apiKey: '', sessionToken: '' })
       ).then(function (res) {
+        if (res && res.user && res.user.role === 'admin') {
+          res.needsOnboarding = false;
+          res.user = Object.assign({}, res.user, {
+            role: 'admin',
+            status: 'Active',
+            sheetName: 'Anime Watchlist',
+          });
+        }
         if (res && res.ok && res.sessionToken) {
           writeSetting(STORAGE_KEYS.EXEC_URL, getEffectiveAuthExecUrl(opts && opts.execUrl));
           saveSession(res.sessionToken, res.user || null);

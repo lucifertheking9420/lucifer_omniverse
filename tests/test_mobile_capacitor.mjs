@@ -1054,6 +1054,7 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
     },
     Session: {
       getEffectiveUser: () => ({ getEmail: () => 'owner@gmail.com' }),
+      getActiveUser: () => ({ getEmail: () => '' }),
     },
     UrlFetchApp: {
       fetch: (url) => {
@@ -1067,6 +1068,7 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
     SpreadsheetApp: {
       flush: () => {},
       getActiveSpreadsheet: () => ({
+        getSheets: () => Array.from(sheets.values()),
         getSheetByName: (n) => sheets.get(n) || null,
         insertSheet: (n) => {
           const s = makeSheetObj(n);
@@ -1283,4 +1285,233 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
   }, /Access restricted by admin/);
   assert.equal(win.MobileApiClient.hasSession(), false);
   assert.equal(authErrCaught?.code, 'blocked');
+});
+
+test('Admin-first Google Sign-In auto-repairs drifted App Users row, skips onboarding, refuses blocking admin, and reports duplicate tabs without deleting them', () => {
+  const code = fs.readFileSync(CODE_GS_PATH, 'utf8');
+  const sheets = new Map();
+  const makeSheetObj = (name, initialRows = null) => {
+    const rows = initialRows || Array.from({ length: 78 }, () => Array(16).fill(''));
+    const ensureCell = (r, c) => {
+      while (rows.length <= r) rows.push(Array(16).fill(''));
+      while (rows[r].length <= c) rows[r].push('');
+    };
+    const makeRng = (r, c, nr = 1, nc = 1) => {
+      if (typeof r === 'string') {
+        const m = r.match(/^([A-Z]+)(\d+)$/i);
+        const colIdx = m ? m[1].toUpperCase().charCodeAt(0) - 64 : 1;
+        const rowIdx = m ? Number(m[2]) : 1;
+        return {
+          getFormula: () => { ensureCell(rowIdx - 1, colIdx - 1); const v = String(rows[rowIdx - 1][colIdx - 1] || ''); return v.startsWith('=') ? v : ''; },
+          getDisplayValue: () => { ensureCell(rowIdx - 1, colIdx - 1); return String(rows[rowIdx - 1][colIdx - 1] ?? ''); },
+          getValue: () => { ensureCell(rowIdx - 1, colIdx - 1); return rows[rowIdx - 1][colIdx - 1]; },
+          setValue: (v) => { ensureCell(rowIdx - 1, colIdx - 1); rows[rowIdx - 1][colIdx - 1] = v; },
+        };
+      }
+      return ({
+      getValues: () =>
+        Array.from({ length: nr }, (_, ri) =>
+          Array.from({ length: nc }, (__, ci) => {
+            ensureCell(r - 1 + ri, c - 1 + ci);
+            return rows[r - 1 + ri][c - 1 + ci];
+          })
+        ),
+      getDisplayValues: () =>
+        Array.from({ length: nr }, (_, ri) =>
+          Array.from({ length: nc }, (__, ci) => {
+            ensureCell(r - 1 + ri, c - 1 + ci);
+            const v = rows[r - 1 + ri][c - 1 + ci];
+            return v === null || v === undefined ? '' : String(v);
+          })
+        ),
+      getValue: () => { ensureCell(r - 1, c - 1); return rows[r - 1][c - 1]; },
+      getFormula: () => { ensureCell(r - 1, c - 1); const v = String(rows[r - 1][c - 1] || ''); return v.startsWith('=') ? v : ''; },
+      getFormulas: () =>
+        Array.from({ length: nr }, (_, ri) =>
+          Array.from({ length: nc }, (__, ci) => {
+            ensureCell(r - 1 + ri, c - 1 + ci);
+            const v = String(rows[r - 1 + ri][c - 1 + ci] || '');
+            return v.startsWith('=') ? v : '';
+          })
+        ),
+      getFormulaR1C1: () => '=IF(RC[1]>0, MIN(1, RC[-1]/RC[1]), 0)',
+      setValue: (v) => { ensureCell(r - 1, c - 1); rows[r - 1][c - 1] = v; },
+      setValues: (vals) => {
+        vals.forEach((rowArr, ri) => rowArr.forEach((v, ci) => { ensureCell(r - 1 + ri, c - 1 + ci); rows[r - 1 + ri][c - 1 + ci] = v; }));
+      },
+      setFormula: (f) => { ensureCell(r - 1, c - 1); rows[r - 1][c - 1] = f; },
+      setFormulas: (vals) => {
+        vals.forEach((rowArr, ri) => rowArr.forEach((v, ci) => { ensureCell(r - 1 + ri, c - 1 + ci); rows[r - 1 + ri][c - 1 + ci] = v; }));
+      },
+      setFormulasR1C1: (vals) => {
+        vals.forEach((rowArr, ri) => rowArr.forEach((v, ci) => { ensureCell(r - 1 + ri, c - 1 + ci); rows[r - 1 + ri][c - 1 + ci] = v; }));
+      },
+      setNumberFormat: () => {},
+      setFontWeight: () => {},
+      clearContent: () => {
+        for (let ri = 0; ri < nr; ri++) for (let ci = 0; ci < nc; ci++) { ensureCell(r - 1 + ri, c - 1 + ci); rows[r - 1 + ri][c - 1 + ci] = ''; }
+      },
+    });
+    };
+    return {
+      _rows: rows,
+      getName: () => name,
+      hideSheet: () => {},
+      setFrozenRows: () => {},
+      getLastRow: () => {
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (rows[i].some((v) => String(v || '').trim() !== '')) return i + 1;
+        }
+        return 1;
+      },
+      getRange: makeRng,
+    };
+  };
+
+  const adminRows = Array.from({ length: 78 }, () => Array(16).fill(''));
+  adminRows[3] = ['Total Seasons', 'Completed', '', 'Episodes', '', 'Hours', '', 'Active', '', 'Avg Rating'];
+  adminRows[4] = ['=COUNTA(A9:A77)', '0', '', '=SUM(D9:D77)', '', '2.0', '', '1', '', '8.9'];
+  adminRows[7] = ['Name', 'Cover', 'Status', 'Ep Now', 'Ep Total', 'Progress', 'Spark', 'Genre', 'Platform', 'Rating', 'Notes', 'Franchise', 'Poster', 'Synopsis', 'Year', 'Source'];
+  adminRows[8] = ['Black Clover', '=MAP(A9:A77)', 'Ongoing', '89', '170', '=IF(E9>0,D9/E9,0)', '=SPARKLINE(D9)', 'Action', 'Crunchyroll', '8.9', 'Elf', 'Black Clover', '', '', '2017', ''];
+  sheets.set('Anime Watchlist', makeSheetObj('Anime Watchlist', adminRows));
+  // Simulate a duplicate Watchlist_* tab previously created for admin email
+  sheets.set('Watchlist_Owner_owner', makeSheetObj('Watchlist_Owner_owner'));
+  // Simulate a friend tab that must NOT be flagged
+  sheets.set('Watchlist_Alex_alex_friend', makeSheetObj('Watchlist_Alex_alex_friend'));
+
+  // Simulate App Users row where admin was previously drifted to role='user', status='Blocked', sheetName='Watchlist_Owner_owner'
+  const appUsersRows = Array.from({ length: 10 }, () => Array(13).fill(''));
+  appUsersRows[0] = ['gmail', 'displayName', 'role', 'status', 'sheetName', 'proxyAllowed', 'currentAnime', 'currentEpLabel', 'lastWatchingAt', 'sessionHash', 'sessionExpiresAt', 'createdAt', 'lastActiveAt'];
+  const driftedToken = 'oms_drifted_admin_tok';
+  const driftedHash = crypto.createHash('sha256').update(driftedToken).digest('hex');
+  const futureIso = new Date(Date.now() + 86400_000).toISOString();
+  appUsersRows[1] = ['owner@gmail.com', 'Owner', 'user', 'Blocked', 'Watchlist_Owner_owner', 'Off', '', '', '', driftedHash, futureIso, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'];
+  appUsersRows[2] = ['alex.friend@gmail.com', 'Alex', 'user', 'Active', 'Watchlist_Alex_alex_friend', 'Off', '', '', '', '', '', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'];
+  sheets.set('App Users', makeSheetObj('App Users', appUsersRows));
+
+  const propsStore = {
+    GOOGLE_CLIENT_ID: 'web-client-123.apps.googleusercontent.com',
+    ADMIN_EMAIL: '  SecondaryAdmin@gmail.com , OWNER@GMAIL.COM ',
+    MOBILE_API_KEY: 'admin-mobile-key-999',
+  };
+  const userPropsStore = {};
+  const cacheStore = new Map();
+  const makeProps = (store) => ({
+    getProperty: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+    setProperty: (k, v) => { store[k] = String(v); },
+    setProperties: (obj) => { Object.entries(obj).forEach(([k, v]) => { store[k] = String(v); }); },
+    deleteProperty: (k) => { delete store[k]; },
+  });
+  const futureExp = String(Math.floor(Date.now() / 1000) + 3600);
+  const sandbox = {
+    console, Date, JSON, Math, Object, Array, String, Number, Boolean, RegExp, Error,
+    parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+    Logger: { log: () => {} },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'SHA_256' },
+      Charset: { UTF_8: 'UTF_8' },
+      computeDigest: (_alg, text) => [...crypto.createHash('sha256').update(String(text)).digest()],
+      getUuid: () => crypto.randomUUID(),
+    },
+    Session: {
+      getEffectiveUser: () => ({ getEmail: () => '' }),
+      getActiveUser: () => ({ getEmail: () => '' }),
+    },
+    UrlFetchApp: {
+      fetch: () => ({
+        getResponseCode: () => 200,
+        getContentText: () => JSON.stringify({
+          iss: 'https://accounts.google.com',
+          aud: 'web-client-123.apps.googleusercontent.com',
+          exp: futureExp,
+          email_verified: true,
+          email: 'Owner@Gmail.com',
+          name: 'Lucifer Owner',
+        }),
+      }),
+    },
+    SpreadsheetApp: {
+      flush: () => {},
+      getActiveSpreadsheet: () => ({
+        getSheets: () => Array.from(sheets.values()),
+        getSheetByName: (n) => sheets.get(n) || null,
+        insertSheet: (n) => { const s = makeSheetObj(n); sheets.set(n, s); return s; },
+      }),
+    },
+    PropertiesService: {
+      getScriptProperties: () => makeProps(propsStore),
+      getUserProperties: () => makeProps(userPropsStore),
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (cacheStore.has(k) ? cacheStore.get(k) : null),
+        put: (k, v) => cacheStore.set(k, String(v)),
+        remove: (k) => cacheStore.delete(k),
+      }),
+    },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }) },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (txt) => ({ setMimeType() { return this; }, getContent: () => txt }),
+    },
+  };
+  vm.runInNewContext(code, sandbox, { filename: 'apps_script/Code.gs' });
+  const callPost = (body, headers = {}) =>
+    JSON.parse(sandbox.doPost({ parameter: {}, headers, postData: { contents: JSON.stringify(body) } }).getContent());
+
+  const tabsBefore = Array.from(sheets.keys()).sort();
+
+  // 1. getAuthConfig exposes isAdminConfigured: true without leaking any email
+  const cfg = callPost({ action: 'getAuthConfig' });
+  assert.equal(cfg.isAdminConfigured, true);
+  assert.equal(JSON.stringify(cfg).toLowerCase().includes('owner@gmail.com'), false);
+
+  // 2. Existing drifted session token auto-repairs row to role='admin', Active, 'Anime Watchlist'
+  const repairedBoot = callPost({ action: 'bootstrap', bypassCache: true }, { 'X-Session-Token': driftedToken });
+  assert.equal(repairedBoot.ok, true);
+  assert.equal(repairedBoot.user.role, 'admin');
+  assert.equal(repairedBoot.user.sheetName, 'Anime Watchlist');
+  assert.equal(repairedBoot.records[0].name, 'Black Clover');
+  assert.equal(appUsersRows[1][2], 'admin');
+  assert.equal(appUsersRows[1][3], 'Active');
+  assert.equal(appUsersRows[1][4], 'Anime Watchlist');
+  assert.equal(appUsersRows[1][5], 'On');
+
+  // 3. Re-drift row & verify authGoogleSignIn skips onboarding, repairs row, creates ZERO new tabs, reports duplicate
+  appUsersRows[1][2] = 'user';
+  appUsersRows[1][3] = 'Blocked';
+  appUsersRows[1][4] = 'Watchlist_Owner_owner';
+  const signIn = callPost({ action: 'authGoogleSignIn', idToken: 'hdr.owner.sig' });
+  assert.equal(signIn.ok, true);
+  assert.equal(signIn.needsOnboarding, false);
+  assert.equal(signIn.user.role, 'admin');
+  assert.equal(signIn.user.status, 'Active');
+  assert.equal(signIn.user.sheetName, 'Anime Watchlist');
+  assert.deepEqual(Array.from(sheets.keys()).sort(), tabsBefore);
+  assert.deepEqual(signIn.duplicateAdminTabs, ['Watchlist_Owner_owner']);
+
+  // 4. authCompleteOnboarding also refuses to create a tab for admin
+  const onb = callPost({ action: 'authCompleteOnboarding', idToken: 'hdr.owner.sig', displayName: 'Lucifer' });
+  assert.equal(onb.ok, true);
+  assert.equal(onb.user.role, 'admin');
+  assert.equal(onb.user.sheetName, 'Anime Watchlist');
+  assert.deepEqual(Array.from(sheets.keys()).sort(), tabsBefore);
+
+  // 5. Attempting to block admin is rejected (even uppercase)
+  const blk = callPost({ action: 'setUserAccessStatus', gmail: 'OWNER@GMAIL.COM', status: 'Blocked' }, { 'X-Session-Token': onb.sessionToken });
+  assert.equal(blk.ok, false);
+  assert.equal(appUsersRows[1][3], 'Active');
+
+  // 6. listAppUsers reports duplicateAdminTabs without deleting it
+  const usersRes = callPost({ action: 'listAppUsers' }, { 'X-Session-Token': onb.sessionToken });
+  assert.equal(usersRes.ok, true);
+  assert.deepEqual(usersRes.duplicateAdminTabs, ['Watchlist_Owner_owner']);
+  assert.equal(sheets.has('Watchlist_Owner_owner'), true);
+  assert.equal(sheets.has('Watchlist_Alex_alex_friend'), true);
+
+  // 7. MobileApiClient normalizes admin sheetName to 'Anime Watchlist' on saveSession/getUserProfile
+  const { win } = loadMobileBridgeContext();
+  win.MobileApiClient.saveSession('tok-adm', { gmail: 'owner@gmail.com', role: 'admin', status: 'Blocked', sheetName: 'Watchlist_Owner_owner' });
+  assert.equal(win.MobileApiClient.getUserProfile().sheetName, 'Anime Watchlist');
+  assert.equal(win.MobileApiClient.getUserProfile().status, 'Active');
 });

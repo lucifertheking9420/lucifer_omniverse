@@ -1997,21 +1997,101 @@ function getConfiguredGoogleClientIds_() {
   }
 }
 
-function getAdminEmail_() {
+function getAdminEmails_() {
+  var seen = {};
+  var out = [];
+  function pushEmail(raw) {
+    var clean = normalizeEmail_(raw);
+    if (!clean || clean.indexOf('@') === -1 || seen[clean]) return;
+    seen[clean] = true;
+    out.push(clean);
+  }
   try {
     if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function') {
-      var propEmail = normalizeEmail_(
-        PropertiesService.getScriptProperties().getProperty(APP_CONFIG.ADMIN_EMAIL_PROP || 'ADMIN_EMAIL')
+      var rawProp = String(
+        PropertiesService.getScriptProperties().getProperty(APP_CONFIG.ADMIN_EMAIL_PROP || 'ADMIN_EMAIL') || ''
       );
-      if (propEmail) return propEmail;
+      if (rawProp) {
+        rawProp.split(/[,;\n]+/).forEach(pushEmail);
+      }
     }
   } catch (_err) {}
   try {
     if (typeof Session !== 'undefined' && typeof Session.getEffectiveUser === 'function') {
-      return normalizeEmail_(Session.getEffectiveUser().getEmail());
+      pushEmail(Session.getEffectiveUser().getEmail());
     }
   } catch (_e2) {}
-  return '';
+  try {
+    if (typeof Session !== 'undefined' && typeof Session.getActiveUser === 'function') {
+      pushEmail(Session.getActiveUser().getEmail());
+    }
+  } catch (_e3) {}
+  return out;
+}
+
+function getAdminEmail_() {
+  var list = getAdminEmails_();
+  return list.length > 0 ? list[0] : '';
+}
+
+function isAdminEmail_(email) {
+  var normalized = normalizeEmail_(email);
+  if (!normalized) return false;
+  var admins = getAdminEmails_();
+  for (var i = 0; i < admins.length; i++) {
+    if (constantTimeEqualStr_(normalized, admins[i])) return true;
+  }
+  return false;
+}
+
+function findDuplicateAdminWatchlistTabs_(ss, adminEmails, appUserRows) {
+  if (!ss || typeof ss.getSheets !== 'function') return [];
+  var allSheets = ss.getSheets() || [];
+  var prefixes = {};
+  var seenTabs = {};
+  var flagged = [];
+  var explicitAdminTabs = {};
+
+  (adminEmails || []).forEach(function (em) {
+    var seg = safeSheetNameSegment_(String(normalizeEmail_(em)).split('@')[0], 12).toLowerCase();
+    if (seg && seg.length >= 3) prefixes[seg] = true;
+  });
+  (appUserRows || []).forEach(function (row) {
+    if (!row) return;
+    if (row.role === 'admin' || isAdminEmail_(row.gmail)) {
+      var seg = safeSheetNameSegment_(String(normalizeEmail_(row.gmail)).split('@')[0], 12).toLowerCase();
+      if (seg && seg.length >= 3) prefixes[seg] = true;
+      if (row.sheetName && /^Watchlist_/i.test(row.sheetName)) {
+        explicitAdminTabs[row.sheetName] = true;
+      }
+    }
+  });
+
+  var prefixKeys = Object.keys(prefixes);
+  for (var i = 0; i < allSheets.length; i++) {
+    var s = allSheets[i];
+    if (!s || typeof s.getName !== 'function') continue;
+    var tabName = String(s.getName() || '').trim();
+    if (!tabName || tabName === APP_CONFIG.SHEET_NAME || !/^Watchlist_/i.test(tabName) || seenTabs[tabName]) {
+      continue;
+    }
+    var lower = tabName.toLowerCase();
+    var matched = Boolean(explicitAdminTabs[tabName]);
+    if (!matched) {
+      for (var p = 0; p < prefixKeys.length; p++) {
+        var escPrefix = prefixKeys[p].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (new RegExp('(?:^|_)' + escPrefix + '(?:_\\d+)?$').test(lower)) {
+          matched = true;
+          break;
+        }
+      }
+    }
+    if (matched) {
+      seenTabs[tabName] = true;
+      flagged.push(tabName);
+    }
+  }
+  return flagged;
 }
 
 function sha256Hex_(input) {
@@ -2499,6 +2579,7 @@ function handleGetAuthConfig_() {
     googleClientId: webClientId,
     clientIdCount: clientIds.length,
     hasGoogleClientId: clientIds.length > 0,
+    isAdminConfigured: getAdminEmails_().length > 0,
     authRequired: clientIds.length > 0 || hasMobileKey,
   };
 }
@@ -2506,30 +2587,42 @@ function handleGetAuthConfig_() {
 function handleAuthGoogleSignIn_(payload) {
   var p = payload || {};
   var verified = verifyGoogleIdToken_(p.idToken || p.credential || '');
-  var adminEmail = getAdminEmail_();
-  var isAdmin = Boolean(adminEmail && constantTimeEqualStr_(verified.gmail, adminEmail));
+  var verifiedGmail = normalizeEmail_(verified.gmail);
+  var adminMatchedByEmail = isAdminEmail_(verifiedGmail);
 
   return withScriptLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) {
       throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
     }
-    var found = findAppUserByGmail_(ss, verified.gmail, true);
+    var found = findAppUserByGmail_(ss, verifiedGmail, true);
     var existing = found.row;
+    var isAdmin = adminMatchedByEmail || Boolean(existing && existing.role === 'admin');
 
-    if (!isAdmin && existing && existing.status === 'Blocked') {
-      throw makeError_('Access restricted by admin.', 'blocked', 403);
-    }
-
+    // Admin-first resolution: NEVER trigger onboarding, block, or tab provisioning for admin
     if (isAdmin) {
+      var duplicateTabs = [];
+      try {
+        var adminList = getAdminEmails_();
+        if (adminList.indexOf(verifiedGmail) === -1) adminList.push(verifiedGmail);
+        duplicateTabs = findDuplicateAdminWatchlistTabs_(ss, adminList, existing ? [existing] : []);
+      } catch (_dupErr) {}
       var adminIssued = issueSessionForUser_(ss, {
-        gmail: verified.gmail,
+        gmail: verifiedGmail,
         displayName: (existing && existing.displayName) || verified.googleName || 'Admin',
         role: 'admin',
         status: 'Active',
         sheetName: APP_CONFIG.SHEET_NAME,
+        proxyAllowed: true,
       });
-      return Object.assign({ ok: true, success: true, needsOnboarding: false }, adminIssued);
+      return Object.assign(
+        { ok: true, success: true, needsOnboarding: false, duplicateAdminTabs: duplicateTabs },
+        adminIssued
+      );
+    }
+
+    if (existing && existing.status === 'Blocked') {
+      throw makeError_('Access restricted by admin.', 'blocked', 403);
     }
 
     if (!existing || !existing.sheetName) {
@@ -2537,8 +2630,8 @@ function handleAuthGoogleSignIn_(payload) {
         ok: true,
         success: true,
         needsOnboarding: true,
-        gmail: verified.gmail,
-        suggestedName: verified.googleName || verified.gmail.split('@')[0],
+        gmail: verifiedGmail,
+        suggestedName: verified.googleName || verifiedGmail.split('@')[0],
         role: 'user',
       };
     }
@@ -2551,30 +2644,41 @@ function handleAuthGoogleSignIn_(payload) {
 function handleAuthCompleteOnboarding_(payload) {
   var p = payload || {};
   var verified = verifyGoogleIdToken_(p.idToken || p.credential || '');
+  var verifiedGmail = normalizeEmail_(verified.gmail);
   var displayName = sanitizeDisplayName_(p.displayName || p.name || '');
-  var adminEmail = getAdminEmail_();
-  var isAdmin = Boolean(adminEmail && constantTimeEqualStr_(verified.gmail, adminEmail));
+  var adminMatchedByEmail = isAdminEmail_(verifiedGmail);
 
   return withScriptLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) {
       throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
     }
-    var found = findAppUserByGmail_(ss, verified.gmail, true);
+    var found = findAppUserByGmail_(ss, verifiedGmail, true);
     var existing = found.row;
+    var isAdmin = adminMatchedByEmail || Boolean(existing && existing.role === 'admin');
 
-    if (!isAdmin && existing && existing.status === 'Blocked') {
+    if (isAdmin) {
+      var adminIssued = issueSessionForUser_(ss, {
+        gmail: verifiedGmail,
+        displayName: displayName || (existing && existing.displayName) || verified.googleName || 'Admin',
+        role: 'admin',
+        status: 'Active',
+        sheetName: APP_CONFIG.SHEET_NAME,
+        proxyAllowed: true,
+      });
+      return Object.assign({ ok: true, success: true, needsOnboarding: false }, adminIssued);
+    }
+
+    if (existing && existing.status === 'Blocked') {
       throw makeError_('Access restricted by admin.', 'blocked', 403);
     }
 
-    var targetSheetName = isAdmin
-      ? APP_CONFIG.SHEET_NAME
-      : (existing && existing.sheetName) || provisionUserWatchlistTab_(ss, displayName, verified.gmail);
+    var targetSheetName = (existing && existing.sheetName) || provisionUserWatchlistTab_(ss, displayName, verifiedGmail);
 
     var issued = issueSessionForUser_(ss, {
-      gmail: verified.gmail,
+      gmail: verifiedGmail,
       displayName: displayName,
-      role: isAdmin ? 'admin' : 'user',
+      role: 'user',
       status: 'Active',
       sheetName: targetSheetName,
     });
@@ -2673,7 +2777,8 @@ function resolveRequestAuth_(e, payloadOrParams, action) {
       throw makeError_('Session invalid or revoked. Please sign in again.', 'unauthorized', 403);
     }
     var userRow = found.row;
-    if (userRow.role !== 'admin' && userRow.status === 'Blocked') {
+    var isAdmin = isAdminEmail_(userRow.gmail) || userRow.role === 'admin';
+    if (!isAdmin && userRow.status === 'Blocked') {
       // Immediately clear sessionHash so any active or copied token dies permanently
       try {
         writeAppUserRow_(found.sheet, userRow.rowNumber, Object.assign({}, userRow, {
@@ -2688,9 +2793,28 @@ function resolveRequestAuth_(e, payloadOrParams, action) {
     if (!expMs || !isFinite(expMs) || expMs <= Date.now()) {
       throw makeError_('Session expired. Please sign in again.', 'session_expired', 403);
     }
-    touchUserLastActiveThrottled_(found.sheet, userRow);
+    // Auto-repair any drifted admin row in App Users back to master 'Anime Watchlist'
+    if (
+      isAdmin &&
+      (userRow.role !== 'admin' ||
+        userRow.status !== 'Active' ||
+        userRow.sheetName !== APP_CONFIG.SHEET_NAME ||
+        !userRow.proxyAllowed)
+    ) {
+      try {
+        userRow = Object.assign({}, userRow, {
+          role: 'admin',
+          status: 'Active',
+          sheetName: APP_CONFIG.SHEET_NAME,
+          proxyAllowed: true,
+          lastActiveAt: new Date().toISOString(),
+        });
+        writeAppUserRow_(found.sheet, userRow.rowNumber, userRow);
+      } catch (_repairErr) {}
+    } else {
+      touchUserLastActiveThrottled_(found.sheet, userRow);
+    }
 
-    var isAdmin = userRow.role === 'admin';
     var resolvedSheetName = isAdmin ? APP_CONFIG.SHEET_NAME : userRow.sheetName;
     if (!resolvedSheetName) {
       throw makeError_('User watchlist tab is not provisioned.', 'forbidden', 403);
@@ -2771,6 +2895,10 @@ function listAppUsers() {
     if (users[i].status === 'Blocked') blockedCount += 1;
     else activeCount += 1;
   }
+  var duplicateAdminTabs = [];
+  try {
+    duplicateAdminTabs = findDuplicateAdminWatchlistTabs_(ss, getAdminEmails_(), reg.rows);
+  } catch (_dupListErr) {}
   return {
     ok: true,
     success: true,
@@ -2779,6 +2907,7 @@ function listAppUsers() {
     totalCount: users.length,
     activeCount: activeCount,
     blockedCount: blockedCount,
+    duplicateAdminTabs: duplicateAdminTabs,
   };
 }
 
@@ -2901,8 +3030,7 @@ function setUserAccessStatus(gmail, status) {
     throw makeError_("Status must be 'Active' or 'Blocked'.", 'validation_rule_error', 422);
   }
   var normalizedStatus = cleanStatus === 'blocked' ? 'Blocked' : 'Active';
-  var adminEmail = getAdminEmail_();
-  if (normalizedStatus === 'Blocked' && adminEmail && constantTimeEqualStr_(targetEmail, adminEmail)) {
+  if (normalizedStatus === 'Blocked' && isAdminEmail_(targetEmail)) {
     throw makeError_('Admin account cannot be blocked.', 'validation_rule_error', 422);
   }
 
@@ -3307,9 +3435,10 @@ function getAnimeSheet_() {
     throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
   }
   // Strictly resolve target tab from server-side AUTH_CONTEXT_ (never client payload)
-  var targetTab = (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'user' && AUTH_CONTEXT_.sheetName)
-    ? AUTH_CONTEXT_.sheetName
-    : OMNIVERSE_CONFIG.ANIME_SHEET_TAB;
+  var targetTab = OMNIVERSE_CONFIG.ANIME_SHEET_TAB;
+  if (AUTH_CONTEXT_ && AUTH_CONTEXT_.role !== 'admin' && AUTH_CONTEXT_.sheetName) {
+    targetTab = AUTH_CONTEXT_.sheetName;
+  }
   var sheet = ss.getSheetByName(targetTab);
   if (!sheet) {
     throw makeError_(
