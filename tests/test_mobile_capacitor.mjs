@@ -1130,7 +1130,7 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
   const appUsersSheet = sheets.get('App Users');
   assert.ok(appUsersSheet, 'App Users tab must exist');
   assert.equal(appUsersSheet._isHidden(), true, 'App Users tab must be hidden');
-  const storedHash = appUsersSheet._rows[1][5];
+  const storedHash = appUsersSheet._rows[1][9];
   assert.equal(storedHash, crypto.createHash('sha256').update(onboarded.sessionToken).digest('hex'));
   assert.notEqual(storedHash, onboarded.sessionToken);
 
@@ -1182,7 +1182,7 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
   );
   assert.equal(blockRes.ok, true);
   assert.equal(appUsersSheet._rows[1][3], 'Blocked');
-  assert.equal(appUsersSheet._rows[1][5], '');
+  assert.equal(appUsersSheet._rows[1][9], '');
   const blockedCall = callPost({ action: 'bootstrap' }, { 'X-Session-Token': onboarded.sessionToken });
   assert.equal(blockedCall.ok, false);
   assert.equal(blockedCall.status_code, 403);
@@ -1210,7 +1210,33 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
   assert.equal(manualBlocked.ok, false);
   assert.equal(manualBlocked.code, 'blocked');
   assert.equal(manualBlocked.status_code, 403);
-  assert.equal(appUsersSheet._rows[1][5], '');
+  assert.equal(appUsersSheet._rows[1][9], '');
+
+  // 10b. Sprint v2 Admin controls: proxyAllowed opt-in, forceSignOut, peekUserWatchlist & Live Activity Feed
+  callPost({ action: 'setUserAccessStatus', gmail: 'alex.friend@gmail.com', status: 'Active' }, { 'X-Api-Key': 'admin-mobile-key-999' });
+  const alexFresh = callPost({ action: 'authGoogleSignIn', idToken: 'hdr.alex.sig' });
+  assert.equal(alexFresh.ok, true);
+  assert.equal(callPost({ action: 'getWatchProxyConfig' }, { 'X-Session-Token': alexFresh.sessionToken }).configured, false);
+  const grantProxy = callPost({ action: 'setUserProxyAccess', gmail: 'alex.friend@gmail.com', allowed: true }, { 'X-Api-Key': 'admin-mobile-key-999' });
+  assert.equal(grantProxy.ok, true);
+  assert.equal(grantProxy.user.proxyAllowed, true);
+  assert.equal(callPost({ action: 'getWatchProxyConfig' }, { 'X-Session-Token': alexFresh.sessionToken }).configured, true);
+
+  const peekRes = callPost({ action: 'peekUserWatchlist', gmail: 'alex.friend@gmail.com' }, { 'X-Api-Key': 'admin-mobile-key-999' });
+  assert.equal(peekRes.ok, true);
+  assert.equal(peekRes.readOnly, true);
+  assert.equal(peekRes.records[0].name, 'Solo Leveling');
+
+  const actFeed = callPost({ action: 'getAdminActivityFeed' }, { 'X-Api-Key': 'admin-mobile-key-999' });
+  assert.equal(actFeed.ok, true);
+  assert.equal(actFeed.activity[0].currentAnime, 'Solo Leveling');
+  assert.match(actFeed.activity[0].currentEpLabel, /Ep 7/);
+
+  const fsoRes = callPost({ action: 'forceSignOutUser', gmail: 'alex.friend@gmail.com' }, { 'X-Api-Key': 'admin-mobile-key-999' });
+  assert.equal(fsoRes.ok, true);
+  assert.equal(appUsersSheet._rows[1][3], 'Active');
+  assert.equal(appUsersSheet._rows[1][9], '');
+  assert.equal(callPost({ action: 'bootstrap' }, { 'X-Session-Token': alexFresh.sessionToken }).status_code, 403);
 
   // 11. MobileApiClient clears session automatically on blocked 403
   let authErrCaught = null;

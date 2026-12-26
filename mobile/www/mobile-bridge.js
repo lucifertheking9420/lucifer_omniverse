@@ -937,6 +937,18 @@
     setUserAccessStatus: function (gmail, status, opts) {
       return this.invoke('setUserAccessStatus', [gmail, status], opts);
     },
+    setUserProxyAccess: function (gmail, allowed, opts) {
+      return this.invoke('setUserProxyAccess', [gmail, Boolean(allowed)], opts);
+    },
+    forceSignOutUser: function (gmail, opts) {
+      return this.invoke('forceSignOutUser', [gmail], opts);
+    },
+    peekUserWatchlist: function (gmail, opts) {
+      return this.invoke('peekUserWatchlist', [gmail], opts);
+    },
+    getAdminActivityFeed: function (opts) {
+      return this.invoke('getAdminActivityFeed', [], opts);
+    },
     testConnection: function (execUrlOverride, apiKeyOverride, opts) {
       var cfg = getConfig();
       var targetUrl = String(execUrlOverride !== undefined ? execUrlOverride : cfg.execUrl || '').trim();
@@ -1127,6 +1139,14 @@
           if (typeof h.closePlayer === 'function') h.closePlayer();
           return 'player';
         }
+        if (typeof h.isAdminConsoleOpen === 'function' && h.isAdminConsoleOpen()) {
+          if (typeof h.closeAdminConsole === 'function') h.closeAdminConsole();
+          return 'admin-console';
+        }
+        if (typeof h.isOnboardingOpen === 'function' && h.isOnboardingOpen()) {
+          if (typeof h.closeOnboarding === 'function') h.closeOnboarding();
+          return 'onboarding';
+        }
         if (typeof h.isProxyModalOpen === 'function' && h.isProxyModalOpen()) {
           if (typeof h.closeProxyModal === 'function') h.closeProxyModal();
           return 'settings-modal';
@@ -1143,10 +1163,18 @@
           if (typeof h.closeSearch === 'function') h.closeSearch();
           return 'search';
         }
+        if (typeof h.isNonHomeTab === 'function' && h.isNonHomeTab() && typeof h.goHome === 'function') {
+          h.goHome();
+          return 'home';
+        }
         if (typeof h.canGoBack === 'function' && h.canGoBack() && typeof h.applyBack === 'function') {
           h.applyBack();
           return 'navigate-back';
         }
+      }
+      if (appPlugin && typeof appPlugin.minimizeApp === 'function') {
+        appPlugin.minimizeApp();
+        return 'minimize';
       }
       if (appPlugin && typeof appPlugin.exitApp === 'function') {
         appPlugin.exitApp();

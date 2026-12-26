@@ -3,21 +3,24 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#0b0f17" />
+    <meta name="theme-color" content="#000000" />
     <link rel="icon" type="image/png" href="./assets/asta-192.png" />
     <link rel="apple-touch-icon" href="./assets/asta-192.png" />
     <title>Lucifer Omniverse</title>
     <style>
       :root {
         color-scheme: dark;
-        --bg: #0b0f17;
-        --surface: #111827;
-        --surface-2: #0f172a;
-        --border: #1e293b;
-        --text: #f1f5f9;
+        --bg: #000000;
+        --surface: #0b0d12;
+        --surface-2: #121620;
+        --border: rgba(255, 255, 255, 0.08);
+        --text: #f8fafc;
         --muted: #94a3b8;
-        --cyan: #22d3ee;
-        --indigo: #818cf8;
+        --crimson: #ff2a4b;
+        --crimson-deep: #e11d48;
+        --silver: #cbd5e1;
+        --cyan: #ff2a4b;
+        --indigo: #e11d48;
         --emerald: #34d399;
         --amber: #fbbf24;
         --rose: #fb7185;
@@ -244,29 +247,139 @@
         width: 36px;
         height: 36px;
         flex-shrink: 0;
-        border-radius: 12px;
+        border-radius: 10px;
         display: flex;
         align-items: center;
         justify-content: center;
-        font-weight: 900;
-        font-size: 13px;
-        color: var(--cyan);
-        background: linear-gradient(135deg, rgba(34, 211, 238, 0.16), rgba(99, 102, 241, 0.2));
-        border: 1px solid rgba(34, 211, 238, 0.35);
+        background: #0b0d12;
+        border: 1px solid rgba(255, 42, 75, 0.48);
         cursor: pointer;
-        padding: 0;
-        transition: transform 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+        padding: 2px;
+        transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
       }
 
       .brand-badge:hover,
       .brand-badge:focus-visible {
-        border-color: rgba(34, 211, 238, 0.78);
-        box-shadow: 0 0 12px rgba(34, 211, 238, 0.28);
+        border-color: #ff2a4b;
+        box-shadow: 0 0 14px rgba(255, 42, 75, 0.42);
         outline: none;
       }
 
       .brand-badge:active {
-        transform: scale(0.95);
+        transform: scale(0.94);
+      }
+
+      .lo-crest-svg {
+        display: block;
+        width: 100%;
+        height: 100%;
+      }
+
+      .admin-shield-btn {
+        border-color: rgba(255, 42, 75, 0.55) !important;
+        background: rgba(225, 29, 72, 0.16) !important;
+        color: #ff2a4b !important;
+        font-weight: 800;
+        transition: transform 0.18s ease, background 0.18s ease, box-shadow 0.18s ease;
+      }
+
+      .admin-shield-btn:hover {
+        background: rgba(225, 29, 72, 0.28) !important;
+        box-shadow: 0 0 12px rgba(255, 42, 75, 0.35);
+      }
+
+      .kpi-value,
+      .ep-badge,
+      .rating-badge,
+      .card-rating,
+      .card-progress,
+      .tabular-nums {
+        font-variant-numeric: tabular-nums;
+      }
+
+      /* Full-screen Admin Command Center Drawer */
+      .admin-console-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 940;
+        background: #000000;
+        display: flex;
+        flex-direction: column;
+        padding-top: var(--safe-top, 0px);
+        padding-bottom: var(--safe-bottom, 0px);
+      }
+      .admin-console-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        padding: 12px 16px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        background: #0b0d12;
+      }
+      .admin-console-tabs {
+        display: flex;
+        gap: 6px;
+        padding: 10px 16px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        background: #0b0d12;
+        overflow-x: auto;
+      }
+      .admin-console-body {
+        flex: 1;
+        overflow-y: auto;
+        padding: 14px 16px 32px;
+        max-width: 900px;
+        width: 100%;
+        margin: 0 auto;
+      }
+      .admin-card {
+        background: #0b0d12;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 14px;
+        padding: 14px;
+        margin-bottom: 12px;
+        transition: border-color 0.18s ease;
+      }
+      .admin-card:hover {
+        border-color: rgba(255, 42, 75, 0.3);
+      }
+      .admin-actions-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        margin-top: 10px;
+      }
+      .admin-kpi-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+        gap: 10px;
+        margin-bottom: 12px;
+      }
+      .admin-kpi-tile {
+        background: #121620;
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 12px;
+        padding: 12px;
+      }
+      .admin-kpi-tile .val {
+        font-size: 20px;
+        font-weight: 900;
+        color: #f8fafc;
+        font-variant-numeric: tabular-nums;
+      }
+      .admin-kpi-tile .lbl {
+        font-size: 11px;
+        color: #94a3b8;
+        margin-top: 2px;
+      }
+      .peek-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 8px 0;
+        border-top: 1px solid rgba(255, 255, 255, 0.06);
+        font-size: 12px;
       }
 
       .brand-text h1 {
@@ -4534,8 +4647,19 @@
         <div class="header-inner">
           <div class="header-top-row">
             <div class="brand-group">
-              <button id="mobile-back-btn" type="button" class="icon-btn mobile-only hidden" aria-label="Go back">←</button>
-              <button id="brand-home-btn" type="button" class="brand-badge" title="Go to Home" aria-label="Lucifer Omniverse Home">LO</button>
+              <button id="mobile-back-btn" type="button" class="icon-btn mobile-only hidden" aria-label="Go back" style="display:none !important;">←</button>
+              <button id="brand-home-btn" type="button" class="brand-badge" title="Go to Home" aria-label="Lucifer Omniverse Home">
+                <svg class="lo-crest-svg" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+                  <polygon points="32,3 57,13 55,42 32,61 9,42 7,13" fill="#0B0D12" stroke="#E11D48" stroke-width="3"/>
+                  <polygon points="48,10 53,13 17,53 12,50" fill="#FF2A4B" fill-opacity="0.18"/>
+                  <polygon points="32,8 35.5,14 32,12.5 28.5,14" fill="#FF2A4B"/>
+                  <polygon points="15,21 22,21 22,38 30,38 28.5,44 15,44" fill="#CBD5E1"/>
+                  <polygon points="35,21 47,21 49.5,24.5 49.5,40.5 46,44 34,44 31.5,40.5 31.5,24.5" fill="#CBD5E1"/>
+                  <rect x="37.5" y="26.5" width="6" height="12" fill="#0B0D12"/>
+                  <polygon points="48,19.5 51.5,21.5 33,45.5 29.5,43.5" fill="#FF2A4B"/>
+                  <polygon points="22,48.5 42,48.5 39.5,51.5 24.5,51.5" fill="#FF2A4B"/>
+                </svg>
+              </button>
               <div class="brand-text">
                 <h1 id="header-title">
                   <span class="title-mobile">Lucifer</span>
@@ -4547,6 +4671,11 @@
 
             <div class="header-actions">
               <span id="header-sync-badge" class="header-sync-badge hidden" aria-hidden="true"><span class="sync-spinner" style="width:9px;height:9px;border-width:1.5px;"></span><span>Sync</span></span>
+              <button id="header-admin-btn" type="button" class="icon-btn admin-shield-btn hidden" title="Admin Command Center" aria-label="Admin Command Center">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+                </svg>
+              </button>
               <button id="header-search-btn" type="button" class="icon-btn" title="Search Anime" aria-label="Search Anime">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="11" cy="11" r="7"></circle>
@@ -4598,6 +4727,8 @@
       <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
       <div id="auth-gate-overlay" class="auth-gate-overlay hidden" role="dialog" aria-modal="true" aria-label="Account Access"></div>
+
+      <div id="admin-console-overlay" class="admin-console-overlay hidden" role="dialog" aria-modal="true" aria-label="Admin Command Center"></div>
 
       <main id="main-content" class="main-container"></main>
 
@@ -10537,6 +10668,273 @@
           },
         };
 
+        var LO_CREST_SVG_HTML =
+          '<svg class="lo-crest-svg" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">' +
+          '<polygon points="32,3 57,13 55,42 32,61 9,42 7,13" fill="#0B0D12" stroke="#E11D48" stroke-width="3"/>' +
+          '<polygon points="48,10 53,13 17,53 12,50" fill="#FF2A4B" fill-opacity="0.18"/>' +
+          '<polygon points="32,8 35.5,14 32,12.5 28.5,14" fill="#FF2A4B"/>' +
+          '<polygon points="15,21 22,21 22,38 30,38 28.5,44 15,44" fill="#CBD5E1"/>' +
+          '<polygon points="35,21 47,21 49.5,24.5 49.5,40.5 46,44 34,44 31.5,40.5 31.5,24.5" fill="#CBD5E1"/>' +
+          '<rect x="37.5" y="26.5" width="6" height="12" fill="#0B0D12"/>' +
+          '<polygon points="48,19.5 51.5,21.5 33,45.5 29.5,43.5" fill="#FF2A4B"/>' +
+          '<polygon points="22,48.5 42,48.5 39.5,51.5 24.5,51.5" fill="#FF2A4B"/>' +
+          '</svg>';
+
+        var AdminConsole = {
+          _open: false,
+          _tab: "users",
+          _users: [],
+          _counts: { total: 0, active: 0, blocked: 0 },
+          _activity: [],
+          _diag: null,
+          _peek: null,
+          _loading: false,
+          _error: "",
+          _hooks: {},
+          configure: function (hooks) { this._hooks = hooks || {}; },
+          isOpen: function () { return this._open; },
+          syncHeaderButton: function () {
+            var adminBtn = win && win.document ? win.document.getElementById("header-admin-btn") : null;
+            if (!adminBtn) return;
+            var u = this._hooks.state && this._hooks.state.currentUser;
+            adminBtn.classList.toggle("hidden", Boolean(u && u.role !== "admin"));
+            if (!adminBtn._admBound) {
+              adminBtn._admBound = true;
+              var self = this;
+              adminBtn.addEventListener("click", function () { self.open("users"); });
+            }
+          },
+          getOverlay: function () { return win && win.document ? win.document.getElementById("admin-console-overlay") : null; },
+          open: function (tab) {
+            var u = this._hooks.state && this._hooks.state.currentUser;
+            if (u && u.role !== "admin") return;
+            this._open = true;
+            this._peek = null;
+            if (tab) this._tab = tab;
+            var el = this.getOverlay();
+            if (el) el.classList.remove("hidden");
+            this.render();
+            void this.refresh();
+          },
+          close: function () {
+            this._open = false;
+            this._peek = null;
+            var el = this.getOverlay();
+            if (el) el.classList.add("hidden");
+          },
+          refresh: function () {
+            var self = this;
+            var callFn = this._hooks.gasCall;
+            if (!callFn) return Promise.resolve();
+            this._loading = true;
+            this._error = "";
+            this.render();
+            var task;
+            if (this._tab === "activity") {
+              task = Promise.resolve(callFn("getAdminActivityFeed", [], "")).then(function (res) {
+                self._activity = (res && Array.isArray(res.activity)) ? res.activity : [];
+              });
+            } else if (this._tab === "health") {
+              task = Promise.all([
+                Promise.resolve(callFn("runBackendDiagnostics", [], "")),
+                Promise.resolve(callFn("listAppUsers", [], "")),
+              ]).then(function (pair) {
+                self._diag = pair[0] || null;
+                var ur = pair[1] || {};
+                self._users = Array.isArray(ur.users) ? ur.users : [];
+                self._counts = { total: ur.totalCount || self._users.length, active: ur.activeCount || 0, blocked: ur.blockedCount || 0 };
+              });
+            } else {
+              task = Promise.resolve(callFn("listAppUsers", [], "")).then(function (res) {
+                self._users = (res && Array.isArray(res.users)) ? res.users : [];
+                self._counts = { total: res.totalCount || self._users.length, active: res.activeCount || 0, blocked: res.blockedCount || 0 };
+              });
+            }
+            return task
+              .catch(function (err) { self._error = err && err.message ? err.message : "Admin request failed."; })
+              .finally(function () { self._loading = false; self.render(); });
+          },
+          peekUser: function (gmail) {
+            var self = this;
+            var callFn = this._hooks.gasCall;
+            if (!callFn) return;
+            this._loading = true;
+            this._error = "";
+            this.render();
+            Promise.resolve(callFn("peekUserWatchlist", [gmail], ""))
+              .then(function (res) { self._peek = res || null; })
+              .catch(function (err) { self._error = err && err.message ? err.message : "Failed to load user watchlist."; })
+              .finally(function () { self._loading = false; self.render(); });
+          },
+          render: function () {
+            var self = this;
+            var el = this.getOverlay();
+            if (!el || !this._open) return;
+            var body = "";
+            if (this._error) {
+              body += '<div class="alert-error" style="margin-bottom:12px;">' + esc(this._error) + '</div>';
+            }
+            if (this._peek) {
+              var pu = this._peek.user || {};
+              var recs = Array.isArray(this._peek.records) ? this._peek.records : [];
+              body +=
+                '<div class="admin-card">' +
+                '<div class="section-header" style="margin:0 0 8px;">' +
+                '<div><h3 style="margin:0;">' + esc(pu.displayName || pu.gmail) + ' — Read-Only Peek</h3>' +
+                '<div class="admin-user-sub">' + esc(pu.gmail || "") + ' • ' + esc(this._peek.sheetName || "") + ' (' + recs.length + ' titles)</div></div>' +
+                '<button id="adm-peek-back" type="button" class="btn-ghost">← Back</button></div>' +
+                (recs.length === 0
+                  ? '<p class="muted-note">Empty watchlist tab.</p>'
+                  : recs.map(function (r) {
+                      return '<div class="peek-row"><div><strong>' + esc(r.name) + '</strong> <span class="muted-note">' + esc(r.status) + '</span></div>' +
+                        '<div class="tabular-nums">Ep ' + esc(r.episode_watching_now || 0) + ' / ' + esc(r.episodes_in_season || 0) + '</div></div>';
+                    }).join("")) +
+                '</div>';
+            } else if (this._loading && !this._users.length && !this._activity.length && !this._diag) {
+              body += '<div class="empty-box">Loading Admin Command Center...</div>';
+            } else if (this._tab === "activity") {
+              body += !this._activity.length
+                ? '<div class="empty-box">No recent watching activity recorded yet.</div>'
+                : this._activity.map(function (u) {
+                    return '<div class="admin-card"><div class="admin-user-name">' + esc(u.displayName || u.gmail) +
+                      ' <span class="btn-chip ' + (u.status === "Blocked" ? "status-pill-blocked" : "status-pill-active") + '" style="padding:1px 7px;font-size:10px;">' + esc(u.status) + '</span></div>' +
+                      '<div class="admin-user-sub" style="margin-top:4px;">' + (u.currentAnime ? '▶ ' + esc(u.currentAnime) + (u.currentEpLabel ? ' · ' + esc(u.currentEpLabel) : '') : 'Idle') + '</div>' +
+                      '<div class="admin-user-sub">' + esc(u.gmail) + (u.lastWatchingAt ? ' • ' + esc(String(u.lastWatchingAt).replace('T', ' ').slice(0, 16)) : '') + '</div></div>';
+                  }).join("");
+            } else if (this._tab === "health") {
+              var d = this._diag || {};
+              var cap = d.capacity || {};
+              var f = d.formulas || {};
+              var k = d.kpis || {};
+              body +=
+                '<div class="admin-kpi-grid">' +
+                '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.active) + '</div><div class="lbl">Active Users</div></div>' +
+                '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.blocked) + '</div><div class="lbl">Blocked Users</div></div>' +
+                '<div class="admin-kpi-tile"><div class="val">' + esc((cap.used_slots || 0) + '/' + (cap.total_slots || 69)) + '</div><div class="lbl">Master Slots (R9-77)</div></div>' +
+                '<div class="admin-kpi-tile"><div class="val">' + esc(d.status || 'healthy') + '</div><div class="lbl">Diagnostics</div></div>' +
+                '</div>' +
+                '<div class="admin-card"><h3 style="margin:0 0 8px;">Master Sheet Integrity</h3>' +
+                '<div class="peek-row"><span>B9 Cover Rules</span><strong>' + (f.b9_valid ? 'Healthy (' + (f.b9_regex_rules_count || 0) + ')' : 'Check') + '</strong></div>' +
+                '<div class="peek-row"><span>F/G Progress Formulas</span><strong>' + (f.fg_healthy ? 'Healthy' : 'Check') + '</strong></div>' +
+                '<div class="peek-row"><span>KPI Cells (A5:J5)</span><strong>' + (k.valid ? 'Valid' : 'Check') + '</strong></div>' +
+                '<div class="admin-actions-row" style="margin-top:14px;">' +
+                '<button id="adm-preview-login" type="button" class="btn-chip status-pill-blocked">Switch / Preview Fresh Login</button>' +
+                '</div></div>';
+            } else {
+              body +=
+                '<div class="admin-kpi-grid">' +
+                '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.total) + '</div><div class="lbl">Total Users</div></div>' +
+                '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.active) + '</div><div class="lbl">Active</div></div>' +
+                '<div class="admin-kpi-tile"><div class="val">' + esc(this._counts.blocked) + '</div><div class="lbl">Blocked</div></div>' +
+                '</div>' +
+                (!this._users.length
+                  ? '<div class="empty-box">No users registered yet. Once friends sign in with Google, manage their access here.</div>'
+                  : this._users.map(function (u) {
+                      var isBlk = u.status === "Blocked";
+                      var isAdm = u.role === "admin";
+                      return '<div class="admin-card">' +
+                        '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
+                        '<div class="admin-user-meta">' +
+                        '<div class="admin-user-name">' + esc(u.displayName || u.gmail) +
+                        ' <span class="btn-chip ' + (isBlk ? "status-pill-blocked" : "status-pill-active") + '" style="padding:1px 7px;font-size:10px;">' + esc(u.status) + '</span>' +
+                        (isAdm ? ' <span class="btn-chip btn-chip-cyan" style="padding:1px 7px;font-size:10px;">ADMIN</span>' : '') + '</div>' +
+                        '<div class="admin-user-sub">' + esc(u.gmail) + '</div>' +
+                        '<div class="admin-user-sub">Tab: ' + esc(u.sheetName || "—") + (u.lastActiveAt ? ' • Active ' + esc(String(u.lastActiveAt).slice(0, 10)) : '') + '</div>' +
+                        '<div class="admin-user-sub" style="margin-top:3px;color:#cbd5e1;">' +
+                        (u.currentAnime ? '▶ ' + esc(u.currentAnime) + (u.currentEpLabel ? ' · ' + esc(u.currentEpLabel) : '') : 'No active stream yet') + '</div>' +
+                        '</div></div>' +
+                        '<div class="admin-actions-row">' +
+                        '<button type="button" class="btn-ghost" data-adm-peek="' + esc(u.gmail) + '">👁 Peek Watchlist</button>' +
+                        (isAdm ? '' :
+                          '<button type="button" class="btn-chip ' + (isBlk ? "btn-chip-cyan" : "status-pill-blocked") + '" data-adm-block="' + esc(u.gmail) + '" data-adm-status="' + (isBlk ? "Active" : "Blocked") + '">' + (isBlk ? "Unblock" : "Block") + '</button>' +
+                          '<button type="button" class="btn-ghost" data-adm-signout="' + esc(u.gmail) + '">Force Sign-Out</button>' +
+                          '<button type="button" class="btn-chip ' + (u.proxyAllowed ? "status-pill-active" : "btn-ghost") + '" data-adm-proxy="' + esc(u.gmail) + '" data-adm-proxy-next="' + (u.proxyAllowed ? "false" : "true") + '">Proxy: ' + (u.proxyAllowed ? "ON" : "OFF") + '</button>') +
+                        '</div></div>';
+                    }).join(""));
+            }
+
+            el.innerHTML =
+              '<div class="admin-console-header">' +
+              '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<div style="width:28px;height:28px;">' + LO_CREST_SVG_HTML + '</div>' +
+              '<div><div style="font-size:15px;font-weight:900;color:#f8fafc;">Admin Command Center</div><div class="admin-user-sub">Role-locked • Master sheet protected</div></div></div>' +
+              '<div style="display:flex;gap:6px;">' +
+              '<button id="adm-refresh-btn" type="button" class="icon-btn" aria-label="Refresh">↻</button>' +
+              '<button id="adm-close-btn" type="button" class="icon-btn" aria-label="Close">✕</button>' +
+              '</div></div>' +
+              '<div class="admin-console-tabs">' +
+              '<button type="button" class="pill-btn ' + (this._tab === "users" ? "active" : "") + '" data-adm-tab="users">Users &amp; Access</button>' +
+              '<button type="button" class="pill-btn ' + (this._tab === "activity" ? "active" : "") + '" data-adm-tab="activity">Live Activity</button>' +
+              '<button type="button" class="pill-btn ' + (this._tab === "health" ? "active" : "") + '" data-adm-tab="health">System &amp; Health</button>' +
+              '</div>' +
+              '<div class="admin-console-body">' + body + '</div>';
+
+            var closeBtn = win.document.getElementById("adm-close-btn");
+            if (closeBtn) closeBtn.onclick = function () { self.close(); };
+            var refBtn = win.document.getElementById("adm-refresh-btn");
+            if (refBtn) refBtn.onclick = function () { void self.refresh(); };
+            var backPeek = win.document.getElementById("adm-peek-back");
+            if (backPeek) backPeek.onclick = function () { self._peek = null; self.render(); };
+            var previewLogin = win.document.getElementById("adm-preview-login");
+            if (previewLogin) {
+              previewLogin.onclick = function () {
+                if (win.MobileApiClient && win.MobileApiClient.clearSession) win.MobileApiClient.clearSession();
+                if (self._hooks.state) self._hooks.state.currentUser = null;
+                self.close();
+                if (win.OmniverseModules && win.OmniverseModules.AuthGate) {
+                  void win.OmniverseModules.AuthGate.showLogin("Preview mode: fresh first-time user login.");
+                }
+              };
+            }
+            el.querySelectorAll("[data-adm-tab]").forEach(function (btn) {
+              btn.onclick = function () {
+                self._peek = null;
+                self._tab = btn.getAttribute("data-adm-tab") || "users";
+                void self.refresh();
+              };
+            });
+            el.querySelectorAll("[data-adm-peek]").forEach(function (btn) {
+              btn.onclick = function () { self.peekUser(btn.getAttribute("data-adm-peek")); };
+            });
+            el.querySelectorAll("[data-adm-block]").forEach(function (btn) {
+              btn.onclick = function () {
+                var gmail = btn.getAttribute("data-adm-block");
+                var nextSt = btn.getAttribute("data-adm-status");
+                if (nextSt === "Blocked" && typeof win.confirm === "function" && !win.confirm("Block " + gmail + "? Active session dies immediately (tab preserved).")) return;
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                btn.disabled = true;
+                Promise.resolve(callFn("setUserAccessStatus", [gmail, nextSt], (nextSt === "Blocked" ? "Blocking " : "Unblocking ") + gmail + "..."))
+                  .then(function (res) { if (self._hooks.pushToast) self._hooks.pushToast("success", res.message || "Updated."); return self.refresh(); })
+                  .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            });
+            el.querySelectorAll("[data-adm-signout]").forEach(function (btn) {
+              btn.onclick = function () {
+                var gmail = btn.getAttribute("data-adm-signout");
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                btn.disabled = true;
+                Promise.resolve(callFn("forceSignOutUser", [gmail], "Signing out " + gmail + "..."))
+                  .then(function (res) { if (self._hooks.pushToast) self._hooks.pushToast("success", res.message || "Signed out."); return self.refresh(); })
+                  .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            });
+            el.querySelectorAll("[data-adm-proxy]").forEach(function (btn) {
+              btn.onclick = function () {
+                var gmail = btn.getAttribute("data-adm-proxy");
+                var nextVal = btn.getAttribute("data-adm-proxy-next") === "true";
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                btn.disabled = true;
+                Promise.resolve(callFn("setUserProxyAccess", [gmail, nextVal], "Updating proxy access..."))
+                  .then(function (res) { if (self._hooks.pushToast) self._hooks.pushToast("success", res.message || "Updated."); return self.refresh(); })
+                  .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            });
+          },
+        };
+
         var AuthGate = {
           _pendingIdToken: "",
           _pendingGmail: "",
@@ -10679,7 +11077,7 @@
             el.classList.remove("hidden");
             el.innerHTML =
               '<div class="auth-gate-card">' +
-              '<img class="auth-gate-logo" src="./assets/asta-192.png" alt="Lucifer Omniverse" onerror="this.style.display=\'none\'" />' +
+              '<div class="auth-gate-logo">' + LO_CREST_SVG_HTML + '</div>' +
               '<h2>Access restricted by admin</h2>' +
               '<p>' + esc(message || "Your account access has been paused. Your watchlist tab is preserved and will return if unblocked.") + '</p>' +
               '<button id="auth-retry-signin-btn" type="button" class="btn-primary" style="width:100%;">Continue with Google</button>' +
@@ -10698,7 +11096,7 @@
             el.classList.remove("hidden");
             el.innerHTML =
               '<div class="auth-gate-card">' +
-              '<img class="auth-gate-logo" src="./assets/asta-192.png" alt="Lucifer Omniverse" onerror="this.style.display=\'none\'" />' +
+              '<div class="auth-gate-logo">' + LO_CREST_SVG_HTML + '</div>' +
               '<h2>What should we call you?</h2>' +
               '<p>Setting up your private watchlist for <strong>' + esc(this._pendingGmail) + '</strong>.</p>' +
               '<form id="auth-onboarding-form" class="form-stack">' +
@@ -10777,7 +11175,7 @@
             el.classList.remove("hidden");
             el.innerHTML =
               '<div class="auth-gate-card">' +
-              '<img class="auth-gate-logo" src="./assets/asta-192.png" alt="Lucifer Omniverse" onerror="this.style.display=\'none\'" />' +
+              '<div class="auth-gate-logo">' + LO_CREST_SVG_HTML + '</div>' +
               '<h2>Lucifer Omniverse</h2>' +
               '<p>' + esc(notice || "Sign in once with Google to open your own private anime & movie watchlist.") + '</p>' +
               '<div id="auth-google-btn-slot" class="auth-google-btn-slot"><span class="muted-note">Loading Google Sign-In...</span></div>' +
@@ -10856,6 +11254,7 @@
         win.OmniverseModules = {
           Config: AppConfig,
           AuthGate: AuthGate,
+          AdminConsole: AdminConsole,
           ClientCache: ClientCache,
           SkeletonUI: SkeletonUI,
           HomeHelpers: { buildHomeOttRows: buildHomeOttRows },
@@ -11154,8 +11553,9 @@
           timerId = setTimeout(dismiss, ttl);
         }
 
-        const AuthGate = window.OmniverseModules.AuthGate;
-        AuthGate.configure({ state, gasCall, openProxyModal: () => openProxyModal(), onAuthenticated: () => void loadBootstrap(true, state.domain) });
+        const { AuthGate, AdminConsole } = window.OmniverseModules;
+        AuthGate.configure({ state, gasCall, openProxyModal, onAuthenticated: () => void loadBootstrap(true, state.domain) });
+        AdminConsole.configure({ state, gasCall, pushToast });
         window.__omniverseOnAuthError = (err) => AuthGate.handleAuthError(err);
 
         function gasCall(fnName, args = [], label = "Syncing with Google Apps Script...") {
@@ -11249,14 +11649,8 @@
           if (cur.domain === nextDom && cur.tab === next.tab && cur.watchlistFilter === next.watchlistFilter) {
             return;
           }
-          state.navStack.push(cur);
-          if (state.navStack.length > 25) state.navStack.shift();
-          try {
-            if (window.history?.pushState) {
-              internalBrowserDepth += 1;
-              window.history.pushState({ omniverseInternal: true }, "");
-            }
-          } catch {}
+        // Flat tabs: replace root view
+          state.navStack = [];
           if (nextDom !== state.domain) {
             MoviesModule.switchDomain(state, nextDom, { normalizeBootstrapPayload, loadBootstrap });
           }
@@ -11272,6 +11666,7 @@
         }
 
         function goHome() {
+          if (AdminConsole.isOpen()) AdminConsole.close();
           if (state.proxyModalOpen) closeProxyModal();
           if (state.formOpen) closeAnimeModal();
           if (state.player.open) closeWatchPlayer(false);
@@ -11298,6 +11693,10 @@
         }
 
         function applyBack(fromPopState = false) {
+          if (AdminConsole.isOpen()) {
+            AdminConsole.close();
+            return;
+          }
           if (state.proxyModalOpen) {
             closeProxyModal();
             return;
@@ -12442,7 +12841,8 @@
             const fabBtn = document.getElementById("fab-add-btn");
             if (fabBtn) fabBtn.setAttribute("aria-label", state.domain === "movies" ? "Add Movie or TV Show" : "Add Anime");
             const backBtn = document.getElementById("mobile-back-btn");
-            if (backBtn) backBtn.classList.toggle("hidden", !canGoBack());
+            if (backBtn) backBtn.classList.add("hidden");
+            AdminConsole.syncHeaderButton();
             const proxyBtn = document.getElementById("proxy-settings-btn");
             if (proxyBtn) proxyBtn.classList.toggle("proxy-active", isProxyConfigured() || Boolean(state.movieProviderConfig?.configured));
             MiniResumeBar.updateDom(document, state, { openWatchPlayer });
@@ -13882,6 +14282,10 @@
               exitFullscreen: () => PlayerFullscreen.exit(),
               isPlayerOpen: () => state.player.open,
               closePlayer: () => closeWatchPlayer(false),
+              isAdminConsoleOpen: () => typeof AdminConsole !== "undefined" && AdminConsole.isOpen(),
+              closeAdminConsole: () => { if (typeof AdminConsole !== "undefined") AdminConsole.close(); },
+              isOnboardingOpen: () => state.authGateMode === "onboarding",
+              closeOnboarding: () => { if (typeof AuthGate !== "undefined") void AuthGate.showLogin(""); },
               isProxyModalOpen: () => state.proxyModalOpen,
               closeProxyModal: () => closeProxyModal(),
               isFormOpen: () => state.formOpen,
@@ -13890,6 +14294,7 @@
               closeDetail: () => DetailModal.close(false),
               isSearchOpen: () => state.search.open,
               closeSearch: () => SearchOverlay.close(false),
+              isNonHomeTab: () => state.tab !== "dashboard",
               canGoBack: () => canGoBack(),
               applyBack: () => applyBack(false),
               goHome: () => goHome(),
@@ -13912,7 +14317,7 @@
                 state.proxyConfigLoaded = true;
               }
             } catch {}
-            if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !window.MobileApiClient.hasSession() && !cachedBoot) {
+            if (window.MobileApiClient && !window.MobileApiClient.hasSession() && !(window.MobileApiClient.getConfig().apiKey)) {
               state.loading = false;
               render();
               if (typeof AuthGate !== "undefined" && typeof AuthGate.showLogin === "function") {

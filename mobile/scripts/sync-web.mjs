@@ -503,6 +503,10 @@ export function buildMobileHtml(rawHtml) {
       '              exitFullscreen: () => PlayerFullscreen.exit(),\n' +
       '              isPlayerOpen: () => state.player.open,\n' +
       '              closePlayer: () => closeWatchPlayer(false),\n' +
+      '              isAdminConsoleOpen: () => typeof AdminConsole !== "undefined" && AdminConsole.isOpen(),\n' +
+      '              closeAdminConsole: () => { if (typeof AdminConsole !== "undefined") AdminConsole.close(); },\n' +
+      '              isOnboardingOpen: () => state.authGateMode === "onboarding",\n' +
+      '              closeOnboarding: () => { if (typeof AuthGate !== "undefined") void AuthGate.showLogin(""); },\n' +
       '              isProxyModalOpen: () => state.proxyModalOpen,\n' +
       '              closeProxyModal: () => closeProxyModal(),\n' +
       '              isFormOpen: () => state.formOpen,\n' +
@@ -511,6 +515,7 @@ export function buildMobileHtml(rawHtml) {
       '              closeDetail: () => DetailModal.close(false),\n' +
       '              isSearchOpen: () => state.search.open,\n' +
       '              closeSearch: () => SearchOverlay.close(false),\n' +
+      '              isNonHomeTab: () => state.tab !== "dashboard",\n' +
       '              canGoBack: () => canGoBack(),\n' +
       '              applyBack: () => applyBack(false),\n' +
       '              goHome: () => goHome(),\n' +
@@ -542,7 +547,7 @@ export function buildMobileHtml(rawHtml) {
       '                state.proxyConfigLoaded = true;\n' +
       '              }\n' +
       '            } catch {}\n' +
-      '            if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !window.MobileApiClient.hasSession() && !cachedBoot) {\n' +
+      '            if (window.MobileApiClient && !window.MobileApiClient.hasSession() && !(window.MobileApiClient.getConfig().apiKey)) {\n' +
       '              state.loading = false;\n' +
       '              render();\n' +
       '              if (typeof AuthGate !== "undefined" && typeof AuthGate.showLogin === "function") {\n' +
