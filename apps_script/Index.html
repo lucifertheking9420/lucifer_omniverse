@@ -4614,17 +4614,23 @@
       .omni-ambient-hero {
         box-shadow: 0 18px 60px var(--omni-ambient-glow);
       }
-      .omni-hub-fab {
-        position: fixed; right: 14px; bottom: calc(82px + var(--nav-bar-height, 0px)); z-index: 60;
-        min-width: 44px; min-height: 44px; border-radius: 999px;
-        display: inline-flex; align-items: center; justify-content: center; gap: 5px;
-        padding: 0 12px; font-size: 12px; font-weight: 800; color: #f8fafc;
-        background: linear-gradient(135deg, #0b1120 0%, #1e293b 100%);
-        border: 1px solid rgba(34, 211, 238, 0.45);
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65); cursor: pointer;
+      .nav-hub-dock .nav-icon {
+        color: #22d3ee;
+        font-size: 19px;
+        line-height: 1;
       }
-      body.has-mini-resume .omni-hub-fab {
-        bottom: calc(158px + var(--nav-bar-height, 0px));
+      .nav-hub-dock.active {
+        color: #22d3ee;
+      }
+      .nav-hub-dock.active .nav-icon {
+        color: #ff2a4b;
+        filter: drop-shadow(0 0 8px rgba(255, 42, 75, 0.55));
+      }
+      .omni-inline-add-btn {
+        min-height: 36px; padding: 5px 12px; border-radius: 999px;
+        border: 1px solid rgba(34, 211, 238, 0.45);
+        background: rgba(34, 211, 238, 0.14); color: #a5f3fc;
+        font-size: 12px; font-weight: 800; cursor: pointer; white-space: nowrap;
       }
       .omni-sprint-overlay {
         position: fixed; inset: 0; z-index: 9990;
@@ -4721,19 +4727,20 @@
       }
       .omni-menu-backdrop.hidden { display: none !important; }
       .omni-chrome-menu {
-        position: fixed; right: 12px; bottom: calc(134px + var(--nav-bar-height, 0px));
-        width: min(300px, calc(100vw - 24px)); z-index: 9985;
+        position: fixed; left: 50%; transform: translateX(-50%);
+        bottom: calc(76px + var(--nav-bar-height, 0px));
+        width: min(320px, calc(100vw - 24px)); z-index: 9985;
         background: #0d111a; border: 1px solid rgba(255,255,255,0.12);
         border-radius: 20px; overflow: hidden;
         box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(34,211,238,0.10);
         animation: omniMenuPop 160ms ease-out;
       }
       body.has-mini-resume .omni-chrome-menu {
-        bottom: calc(210px + var(--nav-bar-height, 0px));
+        bottom: calc(146px + var(--nav-bar-height, 0px));
       }
       @keyframes omniMenuPop {
-        from { opacity: 0; transform: translateY(10px) scale(0.96); }
-        to { opacity: 1; transform: translateY(0) scale(1); }
+        from { opacity: 0; transform: translate(-50%, 10px) scale(0.96); }
+        to { opacity: 1; transform: translate(-50%, 0) scale(1); }
       }
       .omni-chrome-quick {
         display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px;
@@ -4878,7 +4885,10 @@
             <span class="nav-icon">☰</span>
             <span>Watchlist</span>
           </button>
-          <button id="fab-add-btn" type="button" class="nav-fab" aria-label="Add Anime">+</button>
+          <button id="nav-hub-btn" type="button" class="nav-btn nav-hub-dock" aria-label="Omniverse Hub">
+            <span class="nav-icon">✦</span>
+            <span>Hub</span>
+          </button>
           <button type="button" class="nav-btn" data-tab-btn="discover">
             <span class="nav-icon">◎</span>
             <span>Discover</span>
@@ -4889,6 +4899,7 @@
           </button>
         </div>
       </nav>
+      <button id="fab-add-btn" type="button" class="hidden" aria-label="Add Anime" tabindex="-1">+</button>
 
       <!-- Add / Edit Anime Modal -->
       <div id="anime-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
@@ -5394,6 +5405,7 @@
           openMenu: function () {
             if (this._menuOpen) { this.closeMenu(); return; }
             this._menuOpen = true;
+            this.syncNavActive();
             if (!this._historyPushed) this._historyPushed = pushOverlayHistory("hub");
             this.renderMenu();
             void OfflineManager.refresh();
@@ -5403,10 +5415,15 @@
             this._menuOpen = false;
             var bd = doc.getElementById("omni-menu-backdrop");
             if (bd) bd.classList.add("hidden");
+            this.syncNavActive();
             if (!this._open && this._historyPushed) {
               this._historyPushed = false;
               if (!fromPopState) popOverlayHistory("hub");
             }
+          },
+          syncNavActive: function () {
+            var navBtn = doc.getElementById("nav-hub-btn");
+            if (navBtn) navBtn.classList.toggle("active", Boolean(this._open || this._menuOpen));
           },
           renderMenu: function () {
             var self = this;
@@ -5431,9 +5448,9 @@
             bd.innerHTML =
               '<div class="omni-chrome-menu" id="omni-chrome-menu-card" role="menu">' +
               '<div class="omni-chrome-quick">' +
+              '<button type="button" class="omni-quick-btn" id="omni-qk-add"><span class="omni-quick-circle">＋</span><span>Add</span></button>' +
               '<button type="button" class="omni-quick-btn" id="omni-qk-refresh"><span class="omni-quick-circle">↻</span><span>Refresh</span></button>' +
               '<button type="button" class="omni-quick-btn" id="omni-qk-surprise"><span class="omni-quick-circle">🎲</span><span>Surprise</span></button>' +
-              '<button type="button" class="omni-quick-btn" id="omni-qk-export"><span class="omni-quick-circle">⤓</span><span>Export</span></button>' +
               '<button type="button" class="omni-quick-btn" id="omni-qk-close"><span class="omni-quick-circle">✕</span><span>Close</span></button>' +
               '</div>' +
               '<div class="omni-menu-list">' +
@@ -5449,6 +5466,12 @@
 
             bd.onclick = function (e) { if (e.target === bd) self.closeMenu(); };
             doc.getElementById("omni-qk-close").onclick = function () { self.closeMenu(); };
+            var qkAdd = doc.getElementById("omni-qk-add");
+            if (qkAdd) qkAdd.onclick = function () {
+              self.closeMenu();
+              var addTrigger = doc.getElementById("fab-add-btn");
+              if (addTrigger && typeof addTrigger.click === "function") addTrigger.click();
+            };
             doc.getElementById("omni-qk-refresh").onclick = function () {
               self.closeMenu();
               var refBtn = doc.getElementById("header-refresh-btn") || doc.getElementById("refresh-btn");
@@ -5463,12 +5486,6 @@
               var pick = pool.length ? pool[Math.floor(Math.random() * pool.length)] : null;
               self._statusMsg = pick ? ("🎲 Tonight's pick: " + pick.name) : "Add an anime first!";
               self.open("profile");
-            };
-            doc.getElementById("omni-qk-export").onclick = function () {
-              self.closeMenu();
-              callBackend("exportMyWatchlist", []).then(function (r) {
-                downloadJson("omniverse-my-watchlist.json", r);
-              }).catch(function () {});
             };
             bd.querySelectorAll("[data-omni-menu]").forEach(function (btn) {
               btn.onclick = function () {
@@ -5507,6 +5524,7 @@
               this._historyPushed = pushOverlayHistory("hub");
             }
             this.render();
+            this.syncNavActive();
             if (this._tab === "leaderboard") this.loadLeaderboard();
             else if (this._tab === "downloads") void OfflineManager.refresh();
           },
@@ -5543,6 +5561,7 @@
             if (bd) bd.classList.add("hidden");
             var hadHist = this._historyPushed;
             this._historyPushed = false;
+            this.syncNavActive();
             if (hadHist && !fromPopState) {
               popOverlayHistory("hub");
             }
@@ -6076,17 +6095,38 @@
           },
         };
 
-        function mountHubFab() {
-          if (!doc.body || typeof doc.body.appendChild !== "function" || typeof doc.createElement !== "function") return;
-          if (doc.getElementById("omni-hub-fab")) return;
-          var btn = doc.createElement("button");
-          btn.id = "omni-hub-fab";
-          btn.type = "button";
-          btn.className = "omni-hub-fab";
-          btn.setAttribute("aria-label", "Open Omniverse Hub");
-          btn.textContent = "✦ Hub";
-          btn.onclick = function () { SelfServiceHub.openMenu(); };
-          doc.body.appendChild(btn);
+        function bindDockedHubButton() {
+          var staleFab = doc.getElementById("omni-hub-fab");
+          if (staleFab && typeof staleFab.remove === "function") staleFab.remove();
+          var navHub = doc.getElementById("nav-hub-btn");
+          if (navHub && !navHub._hubBound) {
+            navHub._hubBound = true;
+            navHub.onclick = function () { SelfServiceHub.openMenu(); };
+          }
+          // Mount one-tap "+ Add" button cleanly inside Watchlist & Discover section headers
+          if (typeof MutationObserver !== "undefined" && doc.body) {
+            var ensureInlineAdd = function () {
+              var main = doc.getElementById("main-content");
+              if (!main || doc.getElementById("omni-inline-add-btn")) return;
+              var hdr = main.querySelector(".section-header");
+              var txt = hdr && hdr.textContent ? hdr.textContent : "";
+              if (hdr && /Watchlist|Discover/i.test(txt)) {
+                var b = doc.createElement("button");
+                b.id = "omni-inline-add-btn";
+                b.type = "button";
+                b.className = "omni-inline-add-btn";
+                b.textContent = "+ Add";
+                b.onclick = function () {
+                  var trigger = doc.getElementById("fab-add-btn");
+                  if (trigger && typeof trigger.click === "function") trigger.click();
+                };
+                hdr.appendChild(b);
+              }
+            };
+            ensureInlineAdd();
+            var addMo = new MutationObserver(ensureInlineAdd);
+            addMo.observe(doc.body, { childList: true, subtree: true });
+          }
         }
 
         function bindSprintPopState() {
@@ -6140,7 +6180,7 @@
             return "";
           },
           init: function () {
-            mountHubFab();
+            bindDockedHubButton();
             AnnouncementBanner.sync();
             PlayerExtras.attachPostMessageProbe();
             bindSprintPopState();

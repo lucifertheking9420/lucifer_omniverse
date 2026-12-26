@@ -1603,6 +1603,8 @@ test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay 
   assert.ok(mainAct.includes('registerPlugin(OfflineDownloaderPlugin.class)'), 'MainActivity must register OfflineDownloaderPlugin');
   const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
   assert.ok(indexHtml.indexOf('id: "leaderboard"') < indexHtml.indexOf('id: "downloads"'), 'Leaderboard must be first in Chrome-style Hub menu');
+  assert.ok(indexHtml.includes('id="nav-hub-btn"'), 'Docked center Hub tab must exist in bottom nav');
+  assert.equal(indexHtml.includes('class="omni-hub-fab"'), false, 'Floating Hub pill must be removed');
 });
 
 test('403 session invalid/revoked clears ONLY sessionToken/profile, preserves /exec & proxy secrets, and bakes public Web Client ID', () => {
