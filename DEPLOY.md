@@ -14,3 +14,7 @@
 | Sprint | Tag | Commit | Staging Version | Production Version | Verified |
 |---|---|---|---|---|---|
 | Baseline | `baseline-working` | `de55f6d` | `@2` | `@69` | Yes (54 JS + 32 Python + Live Diagnostics healthy) |
+| Sprints 0–7 | `sprint-0` .. `sprint-7` | `0d65f1a` | **`@70`** | **`@71`** | Yes (58 JS + 32 Python + ruff + Live Staging `@70` + `runSecuritySelfTest` + `runBackendDiagnostics` healthy) |
+
+## Previous Production Version (Rollback Target)
+- **`@69`** (`AKfycbz92hp85m9l2jA64MnFRMs2gtzLbU0mUQVaUedlg8nl1gtE7ay6IGN4cxfswFAd1Jb1Kg`, tag `baseline-working`, commit `de55f6d`)
