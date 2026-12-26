@@ -2477,6 +2477,76 @@ function requestDeleteMyData(confirmed) {
   };
 }
 
+function saveSocialSettings(optIn) {
+  var user = requireUser_('saveSocialSettings');
+  var enabled = parseBoolFlag_(optIn, false);
+  var propKey = 'omniverse:social_optin:' + getCurrentUserKey_();
+  try {
+    if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function') {
+      PropertiesService.getScriptProperties().setProperty(propKey, enabled ? '1' : '0');
+    }
+  } catch (_e) {}
+  appendAuditLog_('saveSocialSettings', user.gmail, 'ok', 'optIn=' + enabled);
+  return { ok: true, success: true, optIn: enabled };
+}
+
+function getOptInLeaderboard() {
+  requireUser_('getOptInLeaderboard');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+  var reg = readAppUsersRows_(ss, false);
+  var props = typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function'
+    ? PropertiesService.getScriptProperties()
+    : null;
+  var entries = [];
+  for (var i = 0; i < reg.rows.length; i++) {
+    var u = reg.rows[i];
+    if (u.status !== 'Active') continue;
+    var uk = u.role === 'admin' ? 'admin' : sha256Hex_(u.gmail).slice(0, 12);
+    var optedIn = props ? props.getProperty('omniverse:social_optin:' + uk) === '1' : false;
+    if (!optedIn) continue;
+    var epCount = 0;
+    try {
+      var tn = u.role === 'admin' ? APP_CONFIG.SHEET_NAME : u.sheetName;
+      var sh = tn ? ss.getSheetByName(tn) : null;
+      if (sh) epCount = Number(String(sh.getRange('D5').getDisplayValue() || '0').replace(/,/g, '')) || 0;
+    } catch (_epErr) {}
+    // Privacy: NEVER expose user emails on leaderboard
+    entries.push({
+      displayName: u.displayName || 'Viewer',
+      episodesWatched: epCount,
+      isAdmin: u.role === 'admin',
+    });
+  }
+  entries.sort(function (a, b) { return b.episodesWatched - a.episodesWatched; });
+  return { ok: true, success: true, defaultEnabled: false, leaderboard: entries.slice(0, 25) };
+}
+
+function getWeeklyDigestPreview() {
+  var user = requireUser_('getWeeklyDigestPreview');
+  var boot = handleBootstrap_();
+  var ongoing = (boot.records || []).filter(function (r) { return r.status === 'Ongoing'; });
+  var hasTelegram = false;
+  var hasResend = false;
+  try {
+    var sp = PropertiesService.getScriptProperties();
+    hasTelegram = Boolean(sp.getProperty('TELEGRAM_BOT_TOKEN') && sp.getProperty('TELEGRAM_CHAT_ID'));
+    hasResend = Boolean(sp.getProperty('RESEND_API_KEY'));
+  } catch (_e) {}
+  return {
+    ok: true,
+    success: true,
+    deliveryConfigured: { telegram: hasTelegram, email: hasResend },
+    preview: {
+      user: user.displayName,
+      totalSeasons: (boot.kpis && boot.kpis.total_seasons) || 0,
+      episodesWatched: (boot.kpis && boot.kpis.episodes_watched) || 0,
+      ongoingCount: ongoing.length,
+      ongoingTitles: ongoing.slice(0, 5).map(function (r) { return r.name; }),
+    },
+  };
+}
+
 var APP_USERS_HEADERS_ = [
   'gmail',
   'displayName',
@@ -3948,6 +4018,12 @@ function dispatchAction_(action, payload) {
       return exportMyWatchlist();
     case 'requestDeleteMyData':
       return requestDeleteMyData(args ? args[0] : (payload && payload.confirmed));
+    case 'saveSocialSettings':
+      return saveSocialSettings(args ? args[0] : (payload && payload.optIn));
+    case 'getOptInLeaderboard':
+      return getOptInLeaderboard();
+    case 'getWeeklyDigestPreview':
+      return getWeeklyDigestPreview();
     case 'ping':
     case 'mobilePing':
       return {

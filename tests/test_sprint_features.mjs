@@ -249,3 +249,23 @@ test('Sprint 3: Self-service exportMyWatchlist, requestDeleteMyData, and signup/
   assert.equal(delReq.ok, true);
   assert.match(delReq.ticketId, /^fb_/);
 });
+
+test('Sprint 7: Opt-in leaderboard defaults OFF (zero emails exposed) and weekly digest preview works', () => {
+  const { call, adminTok, userTok } = createHarness();
+  const initialBoard = call({ action: 'getOptInLeaderboard' }, userTok);
+  assert.equal(initialBoard.ok, true);
+  assert.equal(initialBoard.defaultEnabled, false);
+  assert.equal(initialBoard.leaderboard.length, 0);
+
+  call({ action: 'saveSocialSettings', optIn: true }, adminTok);
+  const optedBoard = call({ action: 'getOptInLeaderboard' }, userTok);
+  assert.equal(optedBoard.leaderboard.length, 1);
+  assert.equal(optedBoard.leaderboard[0].displayName, 'Owner');
+  assert.equal(optedBoard.leaderboard[0].episodesWatched, 89);
+  assert.equal(JSON.stringify(optedBoard).includes('@'), false);
+
+  const digest = call({ action: 'getWeeklyDigestPreview' }, adminTok);
+  assert.equal(digest.ok, true);
+  assert.equal(digest.deliveryConfigured.telegram, false);
+  assert.equal(digest.deliveryConfigured.email, false);
+});
