@@ -393,3 +393,31 @@ test('Weekly & Monthly Leaderboard: Watch Activity Log, IST boundaries, bulk gua
   const b = sandbox.getIstPeriodBounds_('weekly', sunUtcMs);
   assert.match(b.rangeLabel, /^Mon Dec 21 – Sun Dec 27$/);
 });
+
+test('Watch Together rooms use CacheService only (no Watch Activity Log spam, zero emails leaked)', () => {
+  const { sheets, call, adminTok, userTok } = createHarness();
+  assert.equal(call({ action: 'wtCreateRoom', title: 'One Piece', episode: 1095 }).status_code, 401);
+
+  const created = call({ action: 'wtCreateRoom', title: 'One Piece', episode: 1095, audioMode: 'dub', streamUrl: 'https://cdn.test/op.m3u8' }, adminTok);
+  assert.equal(created.ok, true);
+  assert.match(created.room.code, /^[A-Z0-9]{6}$/);
+  assert.equal(created.room.isHost, true);
+  assert.equal(created.room.isEmbedOnly, false);
+
+  const joined = call({ action: 'wtJoinRoom', code: created.room.code }, userTok);
+  assert.equal(joined.ok, true);
+  assert.equal(joined.room.isHost, false);
+  assert.equal(joined.room.participants.length, 2);
+  assert.equal(JSON.stringify(joined).includes('@'), false);
+
+  call({ action: 'wtSyncRoom', code: created.room.code, currentTime: 120, isPlaying: true }, adminTok);
+  const guestView = call({ action: 'wtSyncRoom', code: created.room.code }, userTok);
+  assert.equal(guestView.room.currentTime, 120);
+  assert.equal(guestView.room.isPlaying, true);
+  // Zero heartbeats written into Watch Activity Log!
+  assert.equal(sheets.has('Watch Activity Log'), false);
+
+  const left = call({ action: 'wtLeaveRoom', code: created.room.code }, adminTok);
+  assert.equal(left.closed, true);
+  assert.equal(call({ action: 'wtJoinRoom', code: created.room.code }, userTok).status_code, 404);
+});

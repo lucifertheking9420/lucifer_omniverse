@@ -1221,6 +1221,9 @@
           if (typeof h.closeAdminConsole === 'function') h.closeAdminConsole();
           return 'admin-console';
         }
+        if (global && global.OmniverseSprintModules && global.OmniverseSprintModules.WatchTogether && typeof global.OmniverseSprintModules.WatchTogether.isOpen === 'function' && global.OmniverseSprintModules.WatchTogether.isOpen()) {
+          return global.OmniverseSprintModules.WatchTogether.handleBack() || 'watch-together';
+        }
         if (typeof h.isAdminSuiteOpen === 'function' && h.isAdminSuiteOpen()) {
           var sRes = typeof h.closeAdminSuite === 'function' ? h.closeAdminSuite() : 'admin-suite';
           return sRes || 'admin-suite';

@@ -4772,10 +4772,23 @@
         position: fixed; left: 50%; transform: translateX(-50%);
         bottom: calc(76px + var(--nav-bar-height, 0px));
         width: min(320px, calc(100vw - 24px)); z-index: 9985;
-        background: #0d111a; border: 1px solid rgba(255,255,255,0.12);
-        border-radius: 20px; overflow: hidden;
-        box-shadow: 0 22px 60px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(34,211,238,0.10);
+        background: linear-gradient(180deg, #101522 0%, #090c13 100%);
+        border: 1px solid rgba(34,211,238,0.22);
+        border-radius: 22px; overflow: hidden;
+        box-shadow: 0 24px 70px rgba(0, 0, 0, 0.90), 0 0 32px rgba(225,29,72,0.14), 0 0 24px rgba(34,211,238,0.10);
         animation: omniMenuPop 160ms ease-out;
+      }
+      .nav-together-dock.active { color: #22d3ee; }
+      .nav-together-dock.active .nav-icon { color: #ff2a4b; }
+      .wt-code-pill {
+        display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
+        background: rgba(225,29,72,0.16); border: 1px solid rgba(225,29,72,0.5);
+        color: #fda4af; font-size: 14px; font-weight: 900; letter-spacing: 0.14em; font-variant-numeric: tabular-nums;
+      }
+      .wt-participant-chip {
+        display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
+        background: rgba(34,211,238,0.12); border: 1px solid rgba(34,211,238,0.32);
+        color: #a5f3fc; font-size: 11px; font-weight: 700;
       }
       body.has-mini-resume .omni-chrome-menu {
         bottom: calc(146px + var(--nav-bar-height, 0px));
@@ -4935,12 +4948,13 @@
             <span class="nav-icon">◎</span>
             <span>Discover</span>
           </button>
-          <button type="button" class="nav-btn" data-tab-btn="health">
-            <span class="nav-icon">⚡</span>
-            <span>Health</span>
+          <button id="nav-together-btn" type="button" class="nav-btn nav-together-dock" aria-label="Watch Together">
+            <span class="nav-icon">👥</span>
+            <span>Together</span>
           </button>
         </div>
       </nav>
+      <button type="button" class="hidden" data-tab-btn="health" tabindex="-1" aria-hidden="true">Health</button>
       <button id="fab-add-btn" type="button" class="hidden" aria-label="Add Anime" tabindex="-1">+</button>
 
       <!-- Add / Edit Anime Modal -->
@@ -5722,7 +5736,7 @@
                 '<button type="button" class="omni-btn ' + (this._lbPeriod === "monthly" ? "omni-btn-primary" : "") + '" data-lb-period="monthly">This Month</button>' +
                 '</div>' +
                 '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">' +
-                '<div style="font-size:11px;color:#94a3b8;">' + esc(lb.rangeLabel || (this._lbPeriod === "weekly" ? "Current Week (IST)" : "Current Month (IST)")) + ' • 1 movie = 1 ep</div>' +
+                '<div style="font-size:11px;color:#94a3b8;">' + esc(lb.rangeLabel || (this._lbPeriod === "weekly" ? "Current Week (IST)" : "Current Month (IST)")) + '</div>' +
                 '<div style="display:flex;gap:4px;">' +
                 '<button type="button" class="omni-btn ' + (this._lbSort === "hours" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="hours">Hours</button>' +
                 '<button type="button" class="omni-btn ' + (this._lbSort === "units" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="units">Episodes</button>' +
@@ -6158,7 +6172,227 @@
           },
         };
 
+        // Watch Together Room Sync (CacheService-backed, zero Watch Activity Log spam on heartbeats)
+        var WatchTogether = {
+          _open: false,
+          _historyPushed: false,
+          _room: null,
+          _pollId: null,
+          _msg: "",
+          _driftSec: 0,
+          isOpen: function () { return Boolean(this._open); },
+          syncNavActive: function () {
+            var btn = doc.getElementById("nav-together-btn");
+            if (btn) btn.classList.toggle("active", Boolean(this._open));
+          },
+          open: function () {
+            if (!this._open && !this._historyPushed) {
+              this._historyPushed = pushOverlayHistory("watch-together");
+            }
+            this._open = true;
+            this._msg = "";
+            this.syncNavActive();
+            this.render();
+            if (this._room) this.startPolling();
+          },
+          handleBack: function (fromPopState) {
+            if (!this._open) return "";
+            this.close(Boolean(fromPopState));
+            return "watch-together";
+          },
+          close: function (fromPopState) {
+            if (!this._open) return;
+            this._open = false;
+            this.stopPolling();
+            var el = doc.getElementById("omni-wt-overlay");
+            if (el) el.classList.add("hidden");
+            this.syncNavActive();
+            var had = this._historyPushed;
+            this._historyPushed = false;
+            if (had && !fromPopState) popOverlayHistory("watch-together");
+          },
+          stopPolling: function () {
+            if (this._pollId) { clearInterval(this._pollId); this._pollId = null; }
+          },
+          startPolling: function () {
+            var self = this;
+            this.stopPolling();
+            this._pollId = setInterval(function () {
+              if (!self._room || !self._open) { self.stopPolling(); return; }
+              var vid = doc.getElementById("omni-wt-video");
+              var payload = { code: self._room.code };
+              if (self._room.isHost && vid) {
+                payload.currentTime = Number(vid.currentTime) || 0;
+                payload.isPlaying = !vid.paused;
+              }
+              callBackend("wtSyncRoom", [payload]).then(function (res) {
+                if (!res || !res.room) return;
+                self._room = res.room;
+                if (!res.room.isHost && vid && isFinite(res.room.currentTime)) {
+                  var drift = res.room.currentTime - (Number(vid.currentTime) || 0);
+                  self._driftSec = Math.round(drift * 10) / 10;
+                  if (Math.abs(drift) > 2.5) {
+                    try { vid.currentTime = res.room.currentTime; } catch (_e) {}
+                  }
+                  if (res.room.isPlaying && vid.paused) vid.play().catch(function () {});
+                  else if (!res.room.isPlaying && !vid.paused) vid.pause();
+                }
+                var pBox = doc.getElementById("omni-wt-participants");
+                if (pBox) {
+                  pBox.innerHTML = (res.room.participants || []).map(function (p) {
+                    return '<span class="wt-participant-chip">' + (p.isHost ? "👑 " : "👤 ") + esc(p.displayName) + '</span>';
+                  }).join("");
+                }
+                var driftEl = doc.getElementById("omni-wt-drift");
+                if (driftEl && !res.room.isHost) {
+                  driftEl.textContent = "Drift: " + (Math.abs(self._driftSec) < 0.5 ? "Synced" : (self._driftSec + "s"));
+                }
+              }).catch(function () {});
+            }, 4000);
+          },
+          syncToHost: function () {
+            var self = this;
+            if (!this._room) return;
+            callBackend("wtSyncRoom", [{ code: this._room.code }]).then(function (res) {
+              if (!res || !res.room) return;
+              self._room = res.room;
+              var vid = doc.getElementById("omni-wt-video");
+              if (vid && isFinite(res.room.currentTime)) {
+                try { vid.currentTime = res.room.currentTime; } catch (_e) {}
+                if (res.room.isPlaying) vid.play().catch(function () {});
+                else vid.pause();
+                self._driftSec = 0;
+              }
+              self._msg = "Synced to host at " + Math.round(res.room.currentTime || 0) + "s.";
+              self.render();
+            }).catch(function (e) { self._msg = e.message || "Sync failed."; self.render(); });
+          },
+          render: function () {
+            var self = this;
+            var el = ensureEl("omni-wt-overlay", "omni-sprint-overlay hidden");
+            if (!el) return;
+            if (!this._open) { el.classList.add("hidden"); return; }
+            el.classList.remove("hidden");
+            var body = this._msg ? '<div class="omni-sprint-card" style="border-color:rgba(34,211,238,0.45);">' + esc(this._msg) + '</div>' : '';
+
+            if (!this._room) {
+              var recs = readCachedRecords();
+              var opts = recs.slice(0, 30).map(function (r) {
+                return '<option value="' + esc(r.name) + '">' + esc(r.name) + '</option>';
+              }).join("");
+              body +=
+                '<div class="omni-sprint-card">' +
+                '<div style="font-size:15px;font-weight:900;color:#f8fafc;margin-bottom:4px;">Create a Watch Party</div>' +
+                '<div style="font-size:11px;color:#94a3b8;margin-bottom:10px;">Share a 6-character code to watch synced in real time</div>' +
+                '<label style="font-size:11px;color:#94a3b8;">Title<input id="wt-create-title" list="wt-anime-list" class="omni-input" placeholder="e.g. One Piece" /></label>' +
+                '<datalist id="wt-anime-list">' + opts + '</datalist>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:8px;">' +
+                '<label style="font-size:11px;color:#94a3b8;">Episode #<input id="wt-create-ep" type="number" min="1" value="1" class="omni-input" /></label>' +
+                '<label style="font-size:11px;color:#94a3b8;">Audio<select id="wt-create-audio" class="omni-select"><option value="sub">SUB</option><option value="dub">DUB</option></select></label>' +
+                '</div>' +
+                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Direct .m3u8 / .mp4 URL (optional)<input id="wt-create-url" class="omni-input" placeholder="Leave blank for embed fallback mode" /></label>' +
+                '<button id="wt-create-btn" type="button" class="omni-btn omni-btn-primary" style="width:100%;margin-top:12px;">✨ Create Room</button>' +
+                '</div>' +
+                '<div class="omni-sprint-card">' +
+                '<div style="font-size:15px;font-weight:900;color:#f8fafc;margin-bottom:4px;">Join a Room</div>' +
+                '<div style="display:flex;gap:8px;margin-top:6px;">' +
+                '<input id="wt-join-code" class="omni-input" style="margin-top:0;text-transform:uppercase;letter-spacing:0.14em;font-weight:800;" maxlength="8" placeholder="ROOM CODE" />' +
+                '<button id="wt-join-btn" type="button" class="omni-btn omni-btn-primary" style="white-space:nowrap;">Join</button>' +
+                '</div></div>';
+            } else {
+              var r = this._room;
+              var partsHtml = (r.participants || []).map(function (p) {
+                return '<span class="wt-participant-chip">' + (p.isHost ? "👑 " : "👤 ") + esc(p.displayName) + '</span>';
+              }).join("");
+              body +=
+                '<div class="omni-sprint-card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+                '<div><div style="font-size:16px;font-weight:900;color:#f8fafc;">' + esc(r.title) + '</div>' +
+                '<div style="font-size:11px;color:#94a3b8;">Ep ' + esc(r.episode) + ' · ' + esc(String(r.audioMode || "sub").toUpperCase()) + ' · ' + (r.isHost ? "You are Host" : ("Host: " + esc(r.hostName))) + '</div></div>' +
+                '<span class="wt-code-pill">' + esc(r.code) + '</span></div>' +
+                '<div id="omni-wt-participants" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;">' + partsHtml + '</div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px;">' +
+                '<button id="wt-copy-invite" type="button" class="omni-btn omni-btn-primary">📋 Copy Invite</button>' +
+                (r.isHost ? '' : '<button id="wt-sync-host" type="button" class="omni-btn">↻ Sync to Host</button>') +
+                '<button id="wt-leave-btn" type="button" class="omni-btn omni-btn-danger">Leave Room</button>' +
+                '</div></div>' +
+                (!r.isEmbedOnly && r.streamUrl
+                  ? '<div class="omni-sprint-card" style="padding:8px;">' +
+                    '<video id="omni-wt-video" controls playsinline style="width:100%;border-radius:10px;background:#000;max-height:42vh;"></video>' +
+                    (!r.isHost ? '<div id="omni-wt-drift" style="font-size:11px;color:#94a3b8;margin-top:6px;">Drift: Synced</div>' : '<div style="font-size:11px;color:#67e8f9;margin-top:6px;">Your play / pause / seek broadcasts every 4s</div>') +
+                    '</div>'
+                  : '<div class="omni-sprint-card" style="text-align:center;">' +
+                    '<div style="font-size:13px;font-weight:700;color:#fbbf24;">Embed Fallback Mode</div>' +
+                    '<div style="font-size:12px;color:#94a3b8;margin-top:4px;">Third-party iframe embeds do not expose frame-accurate playback. Count down together and press <strong>Sync to Host</strong> to align episode starts!</div>' +
+                    '</div>');
+            }
+
+            el.innerHTML =
+              '<div class="omni-sprint-header"><div><strong>👥 Watch Together</strong><div style="font-size:11px;color:#94a3b8;">Synced rooms • No heartbeats logged</div></div>' +
+              '<button id="wt-close-btn" type="button" class="omni-btn" style="min-height:38px;padding:4px 10px;">✕</button></div>' +
+              body;
+
+            doc.getElementById("wt-close-btn").onclick = function () { self.close(); };
+            var cBtn = doc.getElementById("wt-create-btn");
+            if (cBtn) cBtn.onclick = function () {
+              var title = ((doc.getElementById("wt-create-title") || {}).value || "").trim() || "Anime Watch Party";
+              var ep = Number((doc.getElementById("wt-create-ep") || {}).value || 1) || 1;
+              var audio = (doc.getElementById("wt-create-audio") || {}).value || "sub";
+              var url = ((doc.getElementById("wt-create-url") || {}).value || "").trim();
+              callBackend("wtCreateRoom", [{ title: title, episode: ep, audioMode: audio, streamUrl: url }])
+                .then(function (res) { self._room = res.room; self._msg = "Room " + res.room.code + " created!"; self.render(); self.startPolling(); })
+                .catch(function (e) { self._msg = e.message || "Could not create room."; self.render(); });
+            };
+            var jBtn = doc.getElementById("wt-join-btn");
+            if (jBtn) jBtn.onclick = function () {
+              var code = ((doc.getElementById("wt-join-code") || {}).value || "").trim().toUpperCase();
+              if (!code) { self._msg = "Enter a room code first."; self.render(); return; }
+              callBackend("wtJoinRoom", [code])
+                .then(function (res) { self._room = res.room; self._msg = "Joined room " + res.room.code + "!"; self.render(); self.startPolling(); })
+                .catch(function (e) { self._msg = e.message || "Could not join room."; self.render(); });
+            };
+            var invBtn = doc.getElementById("wt-copy-invite");
+            if (invBtn && this._room) invBtn.onclick = function () {
+              copyText("Join my Lucifer Omniverse Watch Together room: " + self._room.code + " (" + self._room.title + " Ep " + self._room.episode + ")", "Room invite copied: " + self._room.code);
+            };
+            var syncBtn = doc.getElementById("wt-sync-host");
+            if (syncBtn) syncBtn.onclick = function () { self.syncToHost(); };
+            var lBtn = doc.getElementById("wt-leave-btn");
+            if (lBtn && this._room) lBtn.onclick = function () {
+              var c = self._room.code;
+              self.stopPolling();
+              self._room = null;
+              self._msg = "Left room " + c + ".";
+              callBackend("wtLeaveRoom", [c]).catch(function () {});
+              self.render();
+            };
+            if (this._room && !this._room.isEmbedOnly && this._room.streamUrl) {
+              var vid = doc.getElementById("omni-wt-video");
+              if (vid) {
+                var u = this._room.streamUrl;
+                if (/\.m3u8(\?|$)/i.test(u) && win.Hls && win.Hls.isSupported()) {
+                  try { var h = new win.Hls(); h.loadSource(u); h.attachMedia(vid); } catch (_he) { vid.src = u; }
+                } else { vid.src = u; }
+                if (this._room.isHost) {
+                  var pushState = function () {
+                    if (!self._room) return;
+                    callBackend("wtSyncRoom", [{ code: self._room.code, currentTime: Number(vid.currentTime) || 0, isPlaying: !vid.paused }]).catch(function () {});
+                  };
+                  vid.onplay = pushState;
+                  vid.onpause = pushState;
+                  vid.onseeked = pushState;
+                }
+              }
+            }
+          },
+        };
+
         function bindDockedHubButton() {
+          var navTogether = doc.getElementById("nav-together-btn");
+          if (navTogether && !navTogether._wtBound) {
+            navTogether._wtBound = true;
+            navTogether.onclick = function () { WatchTogether.open(); };
+          }
           var staleFab = doc.getElementById("omni-hub-fab");
           if (staleFab && typeof staleFab.remove === "function") staleFab.remove();
           var navHub = doc.getElementById("nav-hub-btn");
@@ -6201,6 +6435,10 @@
               AdminSuite.handleBack(true);
               return;
             }
+            if (WatchTogether.isOpen()) {
+              WatchTogether.handleBack(true);
+              return;
+            }
             if (SelfServiceHub.isOpen()) {
               SelfServiceHub.handleBack(true);
             }
@@ -6232,6 +6470,7 @@
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
           OfflineManager: OfflineManager,
+          WatchTogether: WatchTogether,
           AdminSuite: AdminSuite,
           PlayerExtras: PlayerExtras,
           VoiceSearch: VoiceSearch,

@@ -1558,8 +1558,9 @@ test('Admin-first Google Sign-In auto-repairs drifted App Users row, skips onboa
   assert.equal(ownerSignIn.authDiag.isAdmin, true);
 });
 
-test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay before minimizing app', () => {
+test('Android hardware back closes WatchTogether, AdminSuite and Omniverse Hub sub-tab/overlay before minimizing app', () => {
   let minimized = 0;
+  let wtOpen = true;
   let hubOpen = true;
   let hubTab = 'feedback';
   let suiteOpen = true;
@@ -1570,6 +1571,10 @@ test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay 
     },
   });
   win.OmniverseSprintModules = {
+    WatchTogether: {
+      isOpen: () => wtOpen,
+      handleBack: () => { wtOpen = false; return 'watch-together'; },
+    },
     AdminSuite: {
       isOpen: () => suiteOpen,
       handleBack: () => { suiteOpen = false; return 'admin-suite'; },
@@ -1584,6 +1589,9 @@ test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay 
     },
   };
   win.MobileNativeUX.bindBackButton({});
+  assert.equal(win.MobileNativeUX.handleHardwareBack(), 'watch-together');
+  assert.equal(wtOpen, false);
+  assert.equal(minimized, 0);
   assert.equal(win.MobileNativeUX.handleHardwareBack(), 'admin-suite');
   assert.equal(minimized, 0);
   assert.equal(win.MobileNativeUX.handleHardwareBack(), 'hub-tab');
@@ -1604,6 +1612,8 @@ test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay 
   const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
   assert.ok(indexHtml.indexOf('id: "leaderboard"') < indexHtml.indexOf('id: "downloads"'), 'Leaderboard must be first in Chrome-style Hub menu');
   assert.ok(indexHtml.includes('id="nav-hub-btn"'), 'Docked center Hub tab must exist in bottom nav');
+  assert.ok(indexHtml.includes('id="nav-together-btn"'), 'Watch Together tab must replace Health in bottom nav');
+  assert.equal(/1 movie\s*=\s*1 ep/i.test(indexHtml), false, 'Leaderboard UI must not show "1 movie = 1 ep" copy');
   assert.equal(indexHtml.includes('class="omni-hub-fab"'), false, 'Floating Hub pill must be removed');
 });
 

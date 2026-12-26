@@ -2878,6 +2878,165 @@ function getLeaderboard(period, sortBy) {
   };
 }
 
+var WT_ROOM_TTL_SEC_ = 21600; // 6 hours in CacheService (zero Sheet writes per heartbeat)
+var WT_CODE_CHARS_ = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+function wtNormalizeCode_(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 8);
+}
+
+function wtCacheKey_(code) {
+  return 'omniverse:wt:' + code;
+}
+
+function wtGenerateCode_() {
+  var code = '';
+  for (var i = 0; i < 6; i++) {
+    code += WT_CODE_CHARS_.charAt(Math.floor(Math.random() * WT_CODE_CHARS_.length));
+  }
+  return code;
+}
+
+function wtReadRoom_(code) {
+  var clean = wtNormalizeCode_(code);
+  if (!clean || typeof CacheService === 'undefined') return null;
+  var raw = CacheService.getScriptCache().get(wtCacheKey_(clean));
+  if (!raw) return null;
+  try {
+    var parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch (_e) {
+    return null;
+  }
+}
+
+function wtWriteRoom_(room) {
+  if (!room || !room.code || typeof CacheService === 'undefined') return;
+  CacheService.getScriptCache().put(wtCacheKey_(room.code), JSON.stringify(room), WT_ROOM_TTL_SEC_);
+}
+
+function wtSanitizeRoomForClient_(room, callerGmail) {
+  var me = normalizeEmail_(callerGmail);
+  var isHost = Boolean(me && constantTimeEqualStr_(me, normalizeEmail_(room.hostGmail)));
+  var now = Date.now();
+  var participants = (room.participants || [])
+    .filter(function (p) { return p && (!p.lastSeenAt || now - p.lastSeenAt < 120000); })
+    .map(function (p) {
+      return {
+        displayName: String(p.displayName || 'Viewer'),
+        isHost: Boolean(p.isHost),
+      };
+    });
+  return {
+    code: room.code,
+    isHost: isHost,
+    hostName: String(room.hostName || 'Host'),
+    title: String(room.title || 'Anime Session'),
+    mediaType: room.mediaType === 'movie' ? 'movie' : 'anime',
+    episode: Number(room.episode) || 1,
+    audioMode: String(room.audioMode || 'sub').toLowerCase() === 'dub' ? 'dub' : 'sub',
+    streamUrl: String(room.streamUrl || ''),
+    isEmbedOnly: Boolean(room.isEmbedOnly),
+    currentTime: Number(room.currentTime) || 0,
+    isPlaying: Boolean(room.isPlaying),
+    updatedAt: Number(room.updatedAt) || now,
+    participants: participants,
+  };
+}
+
+function wtCreateRoom(payload) {
+  var me = requireUser_('wtCreateRoom');
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var code = wtGenerateCode_();
+  for (var tries = 0; tries < 5 && wtReadRoom_(code); tries++) code = wtGenerateCode_();
+  var rawStream = String(p.streamUrl || '').trim();
+  var validStream = /^https:\/\//i.test(rawStream) ? rawStream : '';
+  var isEmbed = !validStream || !/\.(m3u8|mp4)(\?|$)/i.test(validStream);
+  var now = Date.now();
+  var room = {
+    code: code,
+    hostGmail: normalizeEmail_(me.gmail),
+    hostName: String(me.displayName || 'Host').slice(0, 32),
+    title: sanitizeSheetFormulaText_(String(p.title || 'Anime Session').trim().slice(0, 120)),
+    mediaType: String(p.mediaType || 'anime').toLowerCase() === 'movie' ? 'movie' : 'anime',
+    episode: Math.max(1, parseInt(p.episode, 10) || 1),
+    audioMode: String(p.audioMode || 'sub').toLowerCase() === 'dub' ? 'dub' : 'sub',
+    streamUrl: validStream,
+    isEmbedOnly: isEmbed,
+    currentTime: Math.max(0, Number(p.currentTime) || 0),
+    isPlaying: Boolean(p.isPlaying),
+    updatedAt: now,
+    participants: [{ id: sha256Hex_(me.gmail).slice(0, 12), displayName: String(me.displayName || 'Host').slice(0, 32), isHost: true, lastSeenAt: now }],
+  };
+  wtWriteRoom_(room);
+  return { ok: true, success: true, room: wtSanitizeRoomForClient_(room, me.gmail) };
+}
+
+function wtJoinRoom(code) {
+  var me = requireUser_('wtJoinRoom');
+  var clean = wtNormalizeCode_(code);
+  if (!clean) throw makeError_('Enter a valid 6-character room code.', 'validation_rule_error', 422);
+  var room = wtReadRoom_(clean);
+  if (!room) throw makeError_('Room ' + clean + ' not found or expired.', 'not_found', 404);
+  var myId = sha256Hex_(me.gmail).slice(0, 12);
+  var isHost = constantTimeEqualStr_(normalizeEmail_(me.gmail), normalizeEmail_(room.hostGmail));
+  var now = Date.now();
+  var parts = (room.participants || []).filter(function (p) { return p && p.id !== myId && (!p.lastSeenAt || now - p.lastSeenAt < 120000); });
+  parts.push({ id: myId, displayName: String(me.displayName || 'Guest').slice(0, 32), isHost: isHost, lastSeenAt: now });
+  room.participants = parts.slice(-16);
+  wtWriteRoom_(room);
+  return { ok: true, success: true, room: wtSanitizeRoomForClient_(room, me.gmail) };
+}
+
+function wtSyncRoom(payload) {
+  var me = requireUser_('wtSyncRoom');
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var clean = wtNormalizeCode_(p.code);
+  if (!clean) throw makeError_('Room code is required.', 'validation_rule_error', 422);
+  var room = wtReadRoom_(clean);
+  if (!room) throw makeError_('Room ' + clean + ' ended or expired.', 'not_found', 404);
+  var myId = sha256Hex_(me.gmail).slice(0, 12);
+  var isHost = constantTimeEqualStr_(normalizeEmail_(me.gmail), normalizeEmail_(room.hostGmail));
+  var now = Date.now();
+  if (isHost) {
+    if (p.currentTime !== undefined && isFinite(Number(p.currentTime))) {
+      room.currentTime = Math.max(0, Number(p.currentTime));
+    }
+    if (p.isPlaying !== undefined) room.isPlaying = Boolean(p.isPlaying);
+    if (p.title) room.title = sanitizeSheetFormulaText_(String(p.title).trim().slice(0, 120));
+    if (p.episode !== undefined) room.episode = Math.max(1, parseInt(p.episode, 10) || room.episode);
+    if (p.streamUrl !== undefined) {
+      var rs = String(p.streamUrl || '').trim();
+      room.streamUrl = /^https:\/\//i.test(rs) ? rs : '';
+      room.isEmbedOnly = !room.streamUrl || !/\.(m3u8|mp4)(\?|$)/i.test(room.streamUrl);
+    }
+    room.updatedAt = now;
+  }
+  var parts = (room.participants || []).filter(function (x) { return x && x.id !== myId && (!x.lastSeenAt || now - x.lastSeenAt < 120000); });
+  parts.push({ id: myId, displayName: String(me.displayName || (isHost ? 'Host' : 'Guest')).slice(0, 32), isHost: isHost, lastSeenAt: now });
+  room.participants = parts.slice(-16);
+  // Intentionally NO Watch Activity Log write on sync heartbeats
+  wtWriteRoom_(room);
+  return { ok: true, success: true, room: wtSanitizeRoomForClient_(room, me.gmail) };
+}
+
+function wtLeaveRoom(code) {
+  var me = requireUser_('wtLeaveRoom');
+  var clean = wtNormalizeCode_(code);
+  if (!clean) return { ok: true, success: true };
+  var room = wtReadRoom_(clean);
+  if (!room) return { ok: true, success: true };
+  var myId = sha256Hex_(me.gmail).slice(0, 12);
+  var isHost = constantTimeEqualStr_(normalizeEmail_(me.gmail), normalizeEmail_(room.hostGmail));
+  if (isHost && typeof CacheService !== 'undefined') {
+    CacheService.getScriptCache().remove(wtCacheKey_(clean));
+    return { ok: true, success: true, closed: true };
+  }
+  room.participants = (room.participants || []).filter(function (x) { return x && x.id !== myId; });
+  wtWriteRoom_(room);
+  return { ok: true, success: true, closed: false };
+}
+
 function saveSocialSettings(optIn) {
   var user = requireUser_('saveSocialSettings');
   var enabled = parseBoolFlag_(optIn, false);
@@ -4440,6 +4599,14 @@ function dispatchAction_(action, payload) {
         args ? args[0] : (payload && payload.period),
         args ? args[1] : (payload && payload.sortBy)
       );
+    case 'wtCreateRoom':
+      return wtCreateRoom(args ? args[0] : payload);
+    case 'wtJoinRoom':
+      return wtJoinRoom(args ? args[0] : (payload && payload.code));
+    case 'wtSyncRoom':
+      return wtSyncRoom(args ? args[0] : payload);
+    case 'wtLeaveRoom':
+      return wtLeaveRoom(args ? args[0] : (payload && payload.code));
     case 'getWeeklyDigestPreview':
       return getWeeklyDigestPreview();
     case 'ping':
