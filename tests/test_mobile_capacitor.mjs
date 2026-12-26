@@ -916,7 +916,13 @@ test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, b
     '--status-bar-height: 36px;',
     '--safe-top: max(env(safe-area-inset-top, 0px), var(--status-bar-height, 0px));',
     'padding-top: calc(var(--safe-top, 36px) + 8px);',
-    'padding: calc(var(--safe-top, 36px) + 8px) 14px 10px;',
+    'padding-top: max(12px, env(safe-area-inset-top));',
+    'padding-top: max(12px, var(--safe-top));',
+    'html.player-open,',
+    'body.player-open {',
+    'height: 100dvh !important;',
+    'overscroll-behavior: none !important;',
+    'padding: 2px 2px calc(16px + env(safe-area-inset-bottom));',
     'height: 2.5px;',
     'body.has-mini-resume .app-shell',
     'backdrop-filter: blur(18px) saturate(140%);',
@@ -925,6 +931,8 @@ test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, b
   ].forEach((token) => {
     assert.ok(mobileHtml.includes(token), `Expected safe-top CSS token in mobile/www/index.html: ${token}`);
   });
+  assert.ok(!mobileHtml.includes('margin: 0 -14px;'), 'watch-topbar must not use negative horizontal margins that clip on mobile');
+  assert.ok(mobileHtml.includes('.watch-topbar-actions #watch-close-x'), 'close button should stay pinned right without flex-end left clipping');
 
   // Verify consistent debug keystore step in APK workflow & direct-to-phone script
   const apkWf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'build-android-apk.yml'), 'utf8');

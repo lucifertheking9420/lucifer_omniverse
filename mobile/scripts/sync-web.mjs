@@ -426,27 +426,7 @@ export function buildMobileHtml(rawHtml) {
     'PlayerControls bind audio & exit-fs'
   );
 
-  html = replaceOnce(
-    html,
-    '            const drawer = document.getElementById("watch-player-drawer");\n' +
-      '            if (drawer) drawer.classList.remove("hidden");\n' +
-      '            updateHeaderAndNavChrome();',
-    '            document.body?.classList?.add?.("watch-player-open");\n' +
-      '            const drawer = document.getElementById("watch-player-drawer");\n' +
-      '            if (drawer) drawer.classList.remove("hidden");\n' +
-      '            updateHeaderAndNavChrome();',
-    'PlayerEngine open body class'
-  );
-
-  html = replaceOnce(
-    html,
-    '            const drawer = document.getElementById("watch-player-drawer");\n' +
-      '            if (drawer) drawer.classList.add("hidden");',
-    '            document.body?.classList?.remove?.("watch-player-open");\n' +
-      '            const drawer = document.getElementById("watch-player-drawer");\n' +
-      '            if (drawer) drawer.classList.add("hidden");',
-    'PlayerEngine close body class'
-  );
+  // player-open & watch-player-open classes are managed directly in apps_script/Index.html
 
   html = replaceOnce(
     html,
