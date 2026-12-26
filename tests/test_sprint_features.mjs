@@ -59,6 +59,7 @@ function createHarness({ isAdminConfigured = true } = {}) {
         return 1;
       },
       getRange: makeRng,
+      deleteRow: (rowNum) => { rows.splice(rowNum - 1, 1); rows.push(Array(16).fill('')); },
     };
     return sheetObj;
   };
@@ -115,6 +116,7 @@ function createHarness({ isAdminConfigured = true } = {}) {
         getSheets: () => Array.from(sheets.values()),
         getSheetByName: (n) => sheets.get(n) || null,
         insertSheet: (n) => { const s = makeSheetObj(n); sheets.set(n, s); return s; },
+        deleteSheet: (sh) => { if (sh && typeof sh.getName === 'function') sheets.delete(sh.getName()); },
       }),
     },
     PropertiesService: { getScriptProperties: () => makeProps(propsStore), getUserProperties: () => makeProps({}) },
@@ -198,16 +200,24 @@ test('Sprint 2: AppSettings, Feedback inbox, AuditLog/ErrorLog viewer, Admin Das
   assert.equal(savedCfg.settings.signupMode, 'approval_required');
   assert.equal(call({ action: 'getAuthConfig' }).publicSettings.announcementText, 'Welcome to Sprint 2!');
 
-  // Feedback inbox: user submits (formula injection neutralized!), admin lists & updates status
-  const fb = call({ action: 'submitUserFeedback', type: 'request', title: '=HACK()', message: 'Please add Mob Psycho 100' }, userTok);
+  // Feedback inbox: user submits to 'App Feedback' (formula injection neutralized!), admin lists/resolves/deletes
+  const fb = call({ action: 'submitUserFeedback', type: 'request', title: '=HACK()', message: 'Please add Mob Psycho 100', appVersion: '2.0' }, userTok);
   assert.equal(fb.ok, true);
+  assert.equal(fb.sheetName, 'App Feedback');
   assert.equal(call({ action: 'listFeedback' }, userTok).status_code, 403);
   const fbList = call({ action: 'listFeedback' }, adminTok);
   assert.equal(fbList.ok, true);
+  assert.equal(fbList.sheetName, 'App Feedback');
   assert.equal(fbList.items.length, 1);
+  assert.equal(fbList.unreadCount, 1);
   assert.equal(fbList.items[0].title, "'=HACK()");
-  const fbDone = call({ action: 'updateFeedbackStatus', id: fb.id, status: 'done', adminNote: 'Added!' }, adminTok);
-  assert.equal(fbDone.status, 'done');
+  assert.equal(fbList.items[0].appVersion, '2.0');
+  const fbDone = call({ action: 'updateFeedbackStatus', id: fb.id, status: 'resolved', adminNote: 'Added!' }, adminTok);
+  assert.equal(fbDone.status, 'resolved');
+  assert.equal(call({ action: 'listFeedback' }, adminTok).unreadCount, 0);
+  const fbDel = call({ action: 'deleteFeedback', id: fb.id }, adminTok);
+  assert.equal(fbDel.ok, true);
+  assert.equal(call({ action: 'deleteFeedback', id: fb.id }, userTok).status_code, 403);
 
   // Admin dashboard stats + AuditLog
   const dash = call({ action: 'getAdminDashboardStats' }, adminTok);
@@ -268,4 +278,37 @@ test('Sprint 7: Opt-in leaderboard defaults OFF (zero emails exposed) and weekly
   assert.equal(digest.ok, true);
   assert.equal(digest.deliveryConfigured.telegram, false);
   assert.equal(digest.deliveryConfigured.email, false);
+});
+
+test('Duplicate admin entry deduplication and safe Watchlist_* cleanup preserve master & friend tabs', () => {
+  const { sheets, call, adminTok, userTok } = createHarness();
+  const makeDup = (name) => {
+    const sh = sheets.get('Anime Watchlist');
+    sheets.set(name, {
+      getName: () => name,
+      setName: () => {},
+      hideSheet: () => {},
+      _rows: sh._rows.slice(0, 1),
+    });
+  };
+  makeDup('Watchlist_Owner_owner');
+  const appUsers = sheets.get('App Users');
+  // Add a duplicate admin row in App Users
+  appUsers._rows[3] = ['OWNER@GMAIL.COM', 'Owner Dup', 'user', 'Active', 'Watchlist_Owner_owner', 'Off', '', '', '', '', '', '2026-12-26T00:00:00.000Z', '2026-12-26T00:00:00.000Z'];
+
+  // Non-admin cannot run cleanup or deduplicate
+  assert.equal(call({ action: 'deduplicateAdminEntries' }, userTok).status_code, 403);
+  assert.equal(call({ action: 'cleanupDuplicateAdminTabs', mode: 'delete', confirmed: true }, userTok).status_code, 403);
+
+  const dedup = call({ action: 'deduplicateAdminEntries' }, adminTok);
+  assert.equal(dedup.ok, true);
+  assert.equal(dedup.removedCount, 1);
+
+  const clean = call({ action: 'cleanupDuplicateAdminTabs', mode: 'delete', confirmed: true }, adminTok);
+  assert.equal(clean.ok, true);
+  assert.equal(clean.cleanedCount, 1);
+  assert.deepEqual(clean.remainingDuplicateTabs, []);
+  assert.equal(sheets.has('Watchlist_Owner_owner'), false);
+  assert.equal(sheets.has('Anime Watchlist'), true);
+  assert.equal(sheets.has('Watchlist_User_friend'), true);
 });

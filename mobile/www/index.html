@@ -4726,6 +4726,14 @@
         min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid rgba(34, 211, 238, 0.4);
         background: rgba(15, 23, 42, 0.9); color: #67e8f9; cursor: pointer; font-size: 16px;
       }
+      .admin-shield-btn { position: relative; }
+      .admin-unread-badge {
+        position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px;
+        padding: 0 4px; border-radius: 999px; background: #ff2a4b; color: #ffffff;
+        font-size: 9px; font-weight: 900; line-height: 16px; text-align: center;
+        border: 1.5px solid #000000; pointer-events: none;
+      }
+      .admin-unread-badge.hidden { display: none !important; }
     </style>
   </head>
   <body>
@@ -4762,6 +4770,7 @@
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
                 </svg>
+                <span id="admin-feedback-badge" class="admin-unread-badge hidden" aria-hidden="true"></span>
               </button>
               <button id="header-search-btn" type="button" class="icon-btn" title="Search Anime" aria-label="Search Anime">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -5307,6 +5316,7 @@
                 type: (doc.getElementById("omni-fb-type") || {}).value || "feedback",
                 title: (doc.getElementById("omni-fb-title") || {}).value || "",
                 message: (doc.getElementById("omni-fb-msg") || {}).value || "",
+                appVersion: "2.0",
               };
               callBackend("submitUserFeedback", [payload]).then(function (r) {
                 self._statusMsg = r.message || "Sent!";
@@ -11296,6 +11306,9 @@
           _counts: { total: 0, active: 0, blocked: 0 },
           _duplicateAdminTabs: [],
           _activity: [],
+          _feedback: [],
+          _unreadFeedback: 0,
+          _badgeCheckedAt: 0,
           _diag: null,
           _peek: null,
           _loading: false,
@@ -11318,6 +11331,36 @@
               var self = this;
               adminBtn.addEventListener("click", function () { self.open("users"); });
             }
+            this.renderUnreadBadge();
+            if ((!u || u.role === "admin") && this._hooks.gasCall && Date.now() - this._badgeCheckedAt > 60000) {
+              this._badgeCheckedAt = Date.now();
+              this.refreshUnreadBadge();
+            }
+          },
+          renderUnreadBadge: function () {
+            var badge = win && win.document ? win.document.getElementById("admin-feedback-badge") : null;
+            if (!badge) return;
+            var n = Number(this._unreadFeedback || 0);
+            if (n > 0) {
+              badge.textContent = n > 99 ? "99+" : String(n);
+              badge.classList.remove("hidden");
+            } else {
+              badge.classList.add("hidden");
+            }
+          },
+          refreshUnreadBadge: function () {
+            var self = this;
+            var callFn = this._hooks.gasCall;
+            if (!callFn) return Promise.resolve();
+            return Promise.resolve(callFn("listFeedback", [], ""))
+              .then(function (res) {
+                if (res && Array.isArray(res.items)) {
+                  self._feedback = res.items;
+                  self._unreadFeedback = Number(res.unreadCount !== undefined ? res.unreadCount : res.items.filter(function (x) { return x.status === "new"; }).length);
+                  self.renderUnreadBadge();
+                }
+              })
+              .catch(function () {});
           },
           getOverlay: function () { return win && win.document ? win.document.getElementById("admin-console-overlay") : null; },
           open: function (tab) {
@@ -11348,6 +11391,12 @@
             if (this._tab === "activity") {
               task = Promise.resolve(callFn("getAdminActivityFeed", [], "")).then(function (res) {
                 self._activity = (res && Array.isArray(res.activity)) ? res.activity : [];
+              });
+            } else if (this._tab === "feedback") {
+              task = Promise.resolve(callFn("listFeedback", [], "")).then(function (res) {
+                self._feedback = (res && Array.isArray(res.items)) ? res.items : [];
+                self._unreadFeedback = Number(res && res.unreadCount !== undefined ? res.unreadCount : self._feedback.filter(function (x) { return x.status === "new"; }).length);
+                self.renderUnreadBadge();
               });
             } else if (this._tab === "health") {
               task = Promise.all([
@@ -11390,9 +11439,13 @@
             var body = "";
             var dupBanner = this._duplicateAdminTabs.length
               ? '<div class="admin-card" style="border-color:rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);">' +
-                '<div class="admin-user-name" style="color:#fbbf24;">Duplicate Admin Tab(s) Detected (Not Deleted)</div>' +
-                '<div class="admin-user-sub" style="margin-top:4px;color:#e2e8f0;">Your admin account is routed strictly to <strong>Anime Watchlist</strong>. You can safely review and delete these old tab(s) manually in Google Sheets: <strong>' +
-                esc(this._duplicateAdminTabs.join(", ")) + '</strong></div></div>'
+                '<div class="admin-user-name" style="color:#fbbf24;">Duplicate Admin Tab(s) Detected</div>' +
+                '<div class="admin-user-sub" style="margin-top:4px;color:#e2e8f0;">Your admin account is routed strictly to <strong>Anime Watchlist</strong>. Safe to clean up: <strong>' +
+                esc(this._duplicateAdminTabs.join(", ")) + '</strong></div>' +
+                '<div class="admin-actions-row" style="margin-top:8px;">' +
+                '<button id="adm-clean-dups-archive" type="button" class="btn-ghost">Archive Tab(s)</button>' +
+                '<button id="adm-clean-dups-delete" type="button" class="btn-chip status-pill-blocked">Delete Duplicate Tab(s)</button>' +
+                '</div></div>'
               : '';
             if (this._error) {
               body += '<div class="alert-error" style="margin-bottom:12px;">' + esc(this._error) + '</div>';
@@ -11415,6 +11468,26 @@
                 '</div>';
             } else if (this._loading && !this._users.length && !this._activity.length && !this._diag) {
               body += '<div class="empty-box">Loading Admin Command Center...</div>';
+            } else if (this._tab === "feedback") {
+              body += !this._feedback.length
+                ? '<div class="empty-box">No feedback or bug reports yet. Submissions from ✦ Hub appear here.</div>'
+                : this._feedback.map(function (fb) {
+                    var isResolved = fb.status === "resolved" || fb.status === "done";
+                    return '<div class="admin-card">' +
+                      '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
+                      '<div class="admin-user-meta">' +
+                      '<div class="admin-user-name">' + esc(fb.displayName || fb.gmail || "User") +
+                      ' <span class="btn-chip ' + (fb.status === "new" ? "status-pill-blocked" : "status-pill-active") + '" style="padding:1px 7px;font-size:10px;">' + esc(fb.status) + '</span>' +
+                      ' <span class="btn-chip btn-chip-cyan" style="padding:1px 7px;font-size:10px;">' + esc(fb.type || "feedback") + '</span></div>' +
+                      '<div class="admin-user-sub">' + esc(fb.gmail || "") + (fb.timestamp ? ' • ' + esc(String(fb.timestamp).replace("T", " ").slice(0, 16)) : '') + (fb.appVersion ? ' • v' + esc(fb.appVersion) : '') + '</div>' +
+                      (fb.title ? '<div style="font-size:13px;font-weight:700;color:#f1f5f9;margin-top:6px;">' + esc(fb.title) + '</div>' : '') +
+                      '<div style="font-size:12px;color:#cbd5e1;margin-top:4px;white-space:pre-wrap;">' + esc(fb.message || "") + '</div>' +
+                      '</div></div>' +
+                      '<div class="admin-actions-row">' +
+                      (isResolved ? '' : '<button type="button" class="btn-chip status-pill-active" data-adm-fb-resolve="' + esc(fb.id) + '">✓ Mark Resolved</button>') +
+                      '<button type="button" class="btn-chip status-pill-blocked" data-adm-fb-delete="' + esc(fb.id) + '">Delete</button>' +
+                      '</div></div>';
+                  }).join("");
             } else if (this._tab === "activity") {
               body += !this._activity.length
                 ? '<div class="empty-box">No recent watching activity recorded yet.</div>'
@@ -11489,6 +11562,7 @@
               '</div></div>' +
               '<div class="admin-console-tabs">' +
               '<button type="button" class="pill-btn ' + (this._tab === "users" ? "active" : "") + '" data-adm-tab="users">Users &amp; Access</button>' +
+              '<button type="button" class="pill-btn ' + (this._tab === "feedback" ? "active" : "") + '" data-adm-tab="feedback">Feedback' + (this._unreadFeedback > 0 ? ' (' + this._unreadFeedback + ')' : '') + '</button>' +
               '<button type="button" class="pill-btn ' + (this._tab === "activity" ? "active" : "") + '" data-adm-tab="activity">Live Activity</button>' +
               '<button type="button" class="pill-btn ' + (this._tab === "health" ? "active" : "") + '" data-adm-tab="health">System &amp; Health</button>' +
               '</div>' +
@@ -11557,6 +11631,51 @@
                   .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
               };
             });
+            el.querySelectorAll("[data-adm-fb-resolve]").forEach(function (btn) {
+              btn.onclick = function () {
+                var id = btn.getAttribute("data-adm-fb-resolve");
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                btn.disabled = true;
+                Promise.resolve(callFn("updateFeedbackStatus", [id, "resolved", ""], "Resolving feedback..."))
+                  .then(function () { if (self._hooks.pushToast) self._hooks.pushToast("success", "Marked resolved."); return self.refresh(); })
+                  .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            });
+            el.querySelectorAll("[data-adm-fb-delete]").forEach(function (btn) {
+              btn.onclick = function () {
+                var id = btn.getAttribute("data-adm-fb-delete");
+                if (typeof win.confirm === "function" && !win.confirm("Delete this feedback entry permanently?")) return;
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                btn.disabled = true;
+                Promise.resolve(callFn("deleteFeedback", [id], "Deleting feedback..."))
+                  .then(function () { if (self._hooks.pushToast) self._hooks.pushToast("success", "Feedback deleted."); return self.refresh(); })
+                  .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            });
+            var cleanArchBtn = win.document.getElementById("adm-clean-dups-archive");
+            if (cleanArchBtn) {
+              cleanArchBtn.onclick = function () {
+                if (typeof win.confirm === "function" && !win.confirm("Archive duplicate admin tab(s)? Master Anime Watchlist is never touched.")) return;
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                Promise.resolve(callFn("cleanupDuplicateAdminTabs", ["archive", true], "Archiving duplicate tab(s)..."))
+                  .then(function (res) { self._duplicateAdminTabs = res.remainingDuplicateTabs || []; if (self._hooks.pushToast) self._hooks.pushToast("success", res.message || "Archived."); return self.refresh(); })
+                  .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            }
+            var cleanDelBtn = win.document.getElementById("adm-clean-dups-delete");
+            if (cleanDelBtn) {
+              cleanDelBtn.onclick = function () {
+                if (typeof win.confirm === "function" && !win.confirm("Delete duplicate admin Watchlist_* tab(s)? Master Anime Watchlist and friend tabs are never touched.")) return;
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                Promise.resolve(callFn("cleanupDuplicateAdminTabs", ["delete", true], "Deleting duplicate tab(s)..."))
+                  .then(function (res) { self._duplicateAdminTabs = res.remainingDuplicateTabs || []; if (self._hooks.pushToast) self._hooks.pushToast("success", res.message || "Deleted."); return self.refresh(); })
+                  .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            }
           },
         };
 

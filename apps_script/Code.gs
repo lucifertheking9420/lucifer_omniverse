@@ -2078,8 +2078,10 @@ function runSecuritySelfTest() {
 
 var APP_SETTINGS_SHEET_NAME_ = 'AppSettings';
 var APP_SETTINGS_HEADERS_ = ['key', 'value', 'updatedAt'];
-var FEEDBACK_SHEET_NAME_ = 'Feedback';
-var FEEDBACK_HEADERS_ = ['id', 'timestamp', 'gmail', 'displayName', 'type', 'title', 'message', 'status', 'adminNote', 'updatedAt'];
+var FEEDBACK_SHEET_NAME_ = 'App Feedback';
+var LEGACY_FEEDBACK_SHEET_NAME_ = 'Feedback';
+var FEEDBACK_HEADERS_ = ['id', 'timestamp', 'gmail', 'displayName', 'type', 'message', 'status', 'appVersion', 'title', 'adminNote', 'updatedAt'];
+var APP_VERSION_ = '2.0';
 
 var DEFAULT_GLOBAL_SETTINGS_ = {
   signupMode: 'open', // open | invite_only | approval_required
@@ -2186,6 +2188,7 @@ function submitUserFeedback(payload) {
   var type = allowedTypes[rawType] ? rawType : 'feedback';
   var title = String(p.title || '').trim().slice(0, 120);
   var message = String(p.message || '').trim().slice(0, 1000);
+  var appVersion = String(p.appVersion || APP_VERSION_).trim().slice(0, 32);
   if (!message && !title) {
     throw makeError_('Please enter a short title or message.', 'validation_rule_error', 422);
   }
@@ -2202,14 +2205,15 @@ function submitUserFeedback(payload) {
       sanitizeSheetFormulaText_(user.gmail),
       sanitizeSheetFormulaText_(user.displayName || ''),
       type,
-      sanitizeSheetFormulaText_(title),
       sanitizeSheetFormulaText_(message),
       'new',
+      sanitizeSheetFormulaText_(appVersion),
+      sanitizeSheetFormulaText_(title),
       '',
       nowIso,
     ]]);
     appendAuditLog_('submitUserFeedback', id, 'ok', 'type=' + type);
-    return { ok: true, success: true, id: id, status: 'new', message: 'Thank you! Sent to admin inbox.' };
+    return { ok: true, success: true, id: id, status: 'new', sheetName: FEEDBACK_SHEET_NAME_, message: 'Thank you! Sent to admin inbox.' };
   });
 }
 
@@ -2218,28 +2222,47 @@ function listFeedback() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
   var sheet = ensureHiddenSystemSheet_(ss, FEEDBACK_SHEET_NAME_, FEEDBACK_HEADERS_);
+  // One-time safe migration if any legacy 'Feedback' rows exist
+  try {
+    var leg = ss.getSheetByName(LEGACY_FEEDBACK_SHEET_NAME_);
+    if (leg && leg.getLastRow() >= 2 && sheet.getLastRow() < 2) {
+      var legRows = leg.getRange(2, 1, leg.getLastRow() - 1, 10).getDisplayValues();
+      var migrated = legRows
+        .filter(function (r) { return Boolean(String(r[0] || '').trim()); })
+        .map(function (r) {
+          return [r[0], r[1], r[2], r[3], r[4], r[6], r[7] || 'new', APP_VERSION_, r[5], r[8] || '', r[9] || r[1]];
+        });
+      if (migrated.length) {
+        sheet.getRange(2, 1, migrated.length, FEEDBACK_HEADERS_.length).setValues(migrated);
+      }
+    }
+  } catch (_migErr) {}
   var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
-  if (lastRow < 2) return { ok: true, success: true, items: [] };
+  if (lastRow < 2) return { ok: true, success: true, sheetName: FEEDBACK_SHEET_NAME_, items: [], unreadCount: 0 };
   var rows = sheet.getRange(2, 1, lastRow - 1, FEEDBACK_HEADERS_.length).getDisplayValues();
+  var unreadCount = 0;
   var items = rows
     .filter(function (r) { return Boolean(String(r[0] || '').trim()); })
     .map(function (r, idx) {
+      var st = String(r[6] || 'new').trim().toLowerCase();
+      if (st === 'new') unreadCount += 1;
       return {
         rowNumber: 2 + idx,
         id: r[0], timestamp: r[1], gmail: r[2], displayName: r[3],
-        type: r[4], title: r[5], message: r[6], status: r[7] || 'new', adminNote: r[8] || '', updatedAt: r[9] || '',
+        type: r[4], message: r[5], status: st || 'new', appVersion: r[7] || APP_VERSION_,
+        title: r[8] || '', adminNote: r[9] || '', updatedAt: r[10] || '',
       };
     })
     .reverse();
-  return { ok: true, success: true, items: items };
+  return { ok: true, success: true, sheetName: FEEDBACK_SHEET_NAME_, items: items, unreadCount: unreadCount };
 }
 
 function updateFeedbackStatus(id, status, adminNote) {
   requireAdmin_('updateFeedbackStatus');
   var targetId = String(id || '').trim();
   var cleanSt = String(status || '').trim().toLowerCase();
-  if (cleanSt !== 'new' && cleanSt !== 'seen' && cleanSt !== 'done') {
-    throw makeError_("Status must be 'new', 'seen', or 'done'.", 'validation_rule_error', 422);
+  if (cleanSt !== 'new' && cleanSt !== 'seen' && cleanSt !== 'resolved' && cleanSt !== 'done') {
+    throw makeError_("Status must be 'new', 'seen', 'resolved', or 'done'.", 'validation_rule_error', 422);
   }
   return withScriptLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -2250,16 +2273,151 @@ function updateFeedbackStatus(id, status, adminNote) {
     for (var i = 0; i < rows.length; i++) {
       if (String(rows[i][0] || '').trim() === targetId) {
         var nowIso = new Date().toISOString();
-        sheet.getRange(2 + i, 8).setValue(cleanSt);
+        sheet.getRange(2 + i, 7).setValue(cleanSt);
         if (adminNote !== undefined) {
-          sheet.getRange(2 + i, 9).setValue(sanitizeSheetFormulaText_(String(adminNote || '').slice(0, 300)));
+          sheet.getRange(2 + i, 10).setValue(sanitizeSheetFormulaText_(String(adminNote || '').slice(0, 300)));
         }
-        sheet.getRange(2 + i, 10).setValue(nowIso);
+        sheet.getRange(2 + i, 11).setValue(nowIso);
         appendAuditLog_('updateFeedbackStatus', targetId, 'ok', 'status=' + cleanSt);
         return { ok: true, success: true, id: targetId, status: cleanSt };
       }
     }
     throw makeError_('Feedback item not found.', 'not_found', 404);
+  });
+}
+
+function deleteFeedback(id) {
+  requireAdmin_('deleteFeedback');
+  var targetId = String(id || '').trim();
+  if (!targetId) throw makeError_('Feedback id is required.', 'validation_rule_error', 422);
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    var sheet = ensureHiddenSystemSheet_(ss, FEEDBACK_SHEET_NAME_, FEEDBACK_HEADERS_);
+    var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+    if (lastRow < 2) throw makeError_('Feedback item not found.', 'not_found', 404);
+    var rows = sheet.getRange(2, 1, lastRow - 1, FEEDBACK_HEADERS_.length).getDisplayValues();
+    for (var i = 0; i < rows.length; i++) {
+      if (String(rows[i][0] || '').trim() === targetId) {
+        var rowNum = 2 + i;
+        if (typeof sheet.deleteRow === 'function') {
+          sheet.deleteRow(rowNum);
+        } else {
+          sheet.getRange(rowNum, 1, 1, FEEDBACK_HEADERS_.length).clearContent();
+        }
+        appendAuditLog_('deleteFeedback', targetId, 'ok', 'deleted row ' + rowNum);
+        return { ok: true, success: true, deletedId: targetId };
+      }
+    }
+    throw makeError_('Feedback item not found.', 'not_found', 404);
+  });
+}
+
+function deduplicateAdminEntries() {
+  requireAdmin_('deduplicateAdminEntries');
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+    var reg = readAppUsersRows_(ss, true);
+    var adminInfo = getAdminResolutionInfo_(ss);
+    var adminRows = [];
+    for (var i = 0; i < reg.rows.length; i++) {
+      var r = reg.rows[i];
+      var match = r.role === 'admin' || adminInfo.emails.some(function (em) { return constantTimeEqualStr_(normalizeEmail_(r.gmail), em); });
+      if (match) adminRows.push(r);
+    }
+    if (!adminRows.length) {
+      return { ok: true, success: true, removedCount: 0, message: 'No admin rows found to deduplicate.' };
+    }
+    // Keep the original row (prefer one already pointing to 'Anime Watchlist', else earliest rowNumber)
+    var keeper = adminRows.find(function (r) { return r.sheetName === APP_CONFIG.SHEET_NAME; }) || adminRows[0];
+    var bestSessionHash = keeper.sessionHash || '';
+    var bestSessionExp = keeper.sessionExpiresAt || '';
+    var dupRows = adminRows.filter(function (r) { return r.rowNumber !== keeper.rowNumber; });
+    for (var d = 0; d < dupRows.length; d++) {
+      if (!bestSessionHash && dupRows[d].sessionHash) {
+        bestSessionHash = dupRows[d].sessionHash;
+        bestSessionExp = dupRows[d].sessionExpiresAt;
+      }
+    }
+    writeAppUserRow_(reg.sheet, keeper.rowNumber, Object.assign({}, keeper, {
+      gmail: normalizeEmail_(keeper.gmail),
+      role: 'admin',
+      status: 'Active',
+      sheetName: APP_CONFIG.SHEET_NAME,
+      proxyAllowed: true,
+      sessionHash: bestSessionHash,
+      sessionExpiresAt: bestSessionExp,
+      lastActiveAt: new Date().toISOString(),
+    }));
+    // Delete duplicate admin rows bottom-up so row indexes stay accurate
+    dupRows.sort(function (a, b) { return b.rowNumber - a.rowNumber; });
+    for (var j = 0; j < dupRows.length; j++) {
+      if (typeof reg.sheet.deleteRow === 'function') {
+        reg.sheet.deleteRow(dupRows[j].rowNumber);
+      } else {
+        reg.sheet.getRange(dupRows[j].rowNumber, 1, 1, APP_USERS_HEADERS_.length).clearContent();
+      }
+    }
+    appendAuditLog_('deduplicateAdminEntries', 'App Users', 'ok', 'removed=' + dupRows.length);
+    return {
+      ok: true,
+      success: true,
+      removedCount: dupRows.length,
+      keptRow: keeper.rowNumber,
+      sheetName: APP_CONFIG.SHEET_NAME,
+      message: dupRows.length ? 'Removed ' + dupRows.length + ' duplicate admin row(s); kept original Anime Watchlist entry.' : 'Only 1 clean admin entry exists.',
+    };
+  });
+}
+
+function cleanupDuplicateAdminTabs(mode, confirmed) {
+  requireAdmin_('cleanupDuplicateAdminTabs');
+  if (!parseBoolFlag_(confirmed, false)) {
+    throw makeError_('Explicit confirmation required to clean up duplicate admin tabs.', 'validation_rule_error', 422);
+  }
+  var cleanMode = String(mode || 'delete').trim().toLowerCase() === 'archive' ? 'archive' : 'delete';
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+    var reg = readAppUsersRows_(ss, true);
+    var adminInfo = getAdminResolutionInfo_(ss);
+    var candidates = findDuplicateAdminWatchlistTabs_(ss, adminInfo.emails, reg.rows);
+    // Strict safety guard: NEVER touch master sheets, system tabs, or non-admin Watchlist_* tabs
+    var protectedNames = {};
+    [APP_CONFIG.SHEET_NAME, APP_CONFIG.MOVIES_SHEET_NAME || 'Movies Watchlist', 'App Users', FEEDBACK_SHEET_NAME_, AUDIT_LOG_SHEET_NAME_, ERROR_LOG_SHEET_NAME_, APP_SETTINGS_SHEET_NAME_, 'Custom Lists', 'Metadata IDs'].forEach(function (n) {
+      if (n) protectedNames[String(n).toLowerCase()] = true;
+    });
+    var cleaned = [];
+    var stamp = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+    for (var i = 0; i < candidates.length; i++) {
+      var tabName = candidates[i];
+      if (!/^Watchlist_/i.test(tabName) || protectedNames[tabName.toLowerCase()]) continue;
+      // Extra guard: verify no non-admin active user owns this tab
+      var ownedByNonAdmin = reg.rows.some(function (r) { return r.role !== 'admin' && r.sheetName === tabName; });
+      if (ownedByNonAdmin) continue;
+      var sheet = ss.getSheetByName(tabName);
+      if (!sheet) continue;
+      if (cleanMode === 'archive' && typeof sheet.setName === 'function') {
+        var archName = 'Archive_' + safeSheetNameSegment_(tabName.replace(/^Watchlist_/i, ''), 20) + '_' + stamp;
+        sheet.setName(archName);
+        try { if (typeof sheet.hideSheet === 'function') sheet.hideSheet(); } catch (_hErr) {}
+        cleaned.push({ tab: tabName, action: 'archived', archivedAs: archName });
+      } else if (typeof ss.deleteSheet === 'function') {
+        ss.deleteSheet(sheet);
+        cleaned.push({ tab: tabName, action: 'deleted' });
+      }
+    }
+    var remaining = findDuplicateAdminWatchlistTabs_(ss, adminInfo.emails, reg.rows);
+    appendAuditLog_('cleanupDuplicateAdminTabs', 'tabs', 'ok', 'mode=' + cleanMode + ' count=' + cleaned.length);
+    return {
+      ok: true,
+      success: true,
+      mode: cleanMode,
+      cleaned: cleaned,
+      cleanedCount: cleaned.length,
+      remainingDuplicateTabs: remaining,
+      message: cleaned.length ? ('Cleaned ' + cleaned.length + ' duplicate admin tab(s) via ' + cleanMode + '.') : 'No duplicate admin tabs found.',
+    };
   });
 }
 
@@ -2337,7 +2495,7 @@ function getAdminDashboardStats() {
     if (eSh) errCount = Math.max(0, (eSh.getLastRow() || 1) - 1);
     var fSh = ss.getSheetByName(FEEDBACK_SHEET_NAME_);
     if (fSh && fSh.getLastRow() >= 2) {
-      var fVals = fSh.getRange(2, 8, fSh.getLastRow() - 1, 1).getDisplayValues();
+      var fVals = fSh.getRange(2, 7, fSh.getLastRow() - 1, 1).getDisplayValues();
       for (var fi = 0; fi < fVals.length; fi++) {
         if (String(fVals[fi][0] || '').trim().toLowerCase() === 'new') fbNewCount += 1;
       }
@@ -2602,6 +2760,9 @@ var ADMIN_ONLY_ACTIONS_ = {
   saveGlobalSettings: true,
   listFeedback: true,
   updateFeedbackStatus: true,
+  deleteFeedback: true,
+  deduplicateAdminEntries: true,
+  cleanupDuplicateAdminTabs: true,
   getAuditLog: true,
   getErrorLog: true,
   getAdminDashboardStats: true,
@@ -4001,6 +4162,15 @@ function dispatchAction_(action, payload) {
         args ? args[0] : (payload && payload.id),
         args ? args[1] : (payload && payload.status),
         args ? args[2] : (payload && payload.adminNote)
+      );
+    case 'deleteFeedback':
+      return deleteFeedback(args ? args[0] : (payload && payload.id));
+    case 'deduplicateAdminEntries':
+      return deduplicateAdminEntries();
+    case 'cleanupDuplicateAdminTabs':
+      return cleanupDuplicateAdminTabs(
+        args ? args[0] : (payload && payload.mode),
+        args ? args[1] : (payload && payload.confirmed)
       );
     case 'getAuditLog':
       return getAuditLog(args ? args[0] : (payload && payload.limit));
