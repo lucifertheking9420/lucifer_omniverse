@@ -1106,10 +1106,26 @@ test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PRO
   const callPost = (body, headers = {}) =>
     JSON.parse(sandbox.doPost({ headers, postData: { contents: JSON.stringify(body) } }).getContent());
 
-  // 1. Unauthenticated rejected
+  // 1. Unauthenticated rejected & getAuthConfig exposes safe public fields only
+  const authCfg = callPost({ action: 'getAuthConfig' });
+  assert.equal(authCfg.ok, true);
+  assert.equal(authCfg.googleAuthEnabled, true);
+  assert.equal(authCfg.googleWebClientId, 'web-client-123.apps.googleusercontent.com');
+  assert.equal(authCfg.googleClientId, 'web-client-123.apps.googleusercontent.com');
+
   const unauth = callPost({ action: 'bootstrap' });
   assert.equal(unauth.ok, false);
   assert.equal(unauth.status_code, 401);
+
+  // Verify MainActivity.java wires native Credential Manager & OmniverseGoogleAuth bridge
+  const mainActivitySrc = fs.readFileSync(
+    path.join(MOBILE_DIR, 'android', 'app', 'src', 'main', 'java', 'com', 'lucifer', 'omniverse', 'MainActivity.java'),
+    'utf8'
+  );
+  assert.ok(mainActivitySrc.includes('OmniverseGoogleAuth'));
+  assert.ok(mainActivitySrc.includes('CredentialManager'));
+  assert.ok(mainActivitySrc.includes('GetGoogleIdOption'));
+  assert.ok(mainActivitySrc.includes('__omniverseOnNativeGoogleToken'));
 
   // 2. Bad aud / expired / unverified email rejected
   assert.equal(callPost({ action: 'authGoogleSignIn', idToken: 'hdr.badaud.sig' }).ok, false);

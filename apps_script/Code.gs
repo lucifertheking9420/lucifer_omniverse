@@ -2485,10 +2485,14 @@ function handleGetAuthConfig_() {
       );
     }
   } catch (_err) {}
+  // Put Web OAuth Client ID first in comma-separated GOOGLE_CLIENT_ID so Android Credential Manager & Web GIS share it
+  var webClientId = clientIds[0] || '';
   return {
     ok: true,
     success: true,
-    googleClientId: clientIds[0] || '',
+    googleAuthEnabled: clientIds.length > 0,
+    googleWebClientId: webClientId,
+    googleClientId: webClientId,
     hasGoogleClientId: clientIds.length > 0,
     authRequired: clientIds.length > 0 || hasMobileKey,
   };

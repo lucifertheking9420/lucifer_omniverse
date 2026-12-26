@@ -11123,8 +11123,9 @@
               ? Promise.resolve({ googleClientId: win.OMNIVERSE_GOOGLE_CLIENT_ID })
               : (win.MobileApiClient && win.MobileApiClient.getAuthConfig ? win.MobileApiClient.getAuthConfig() : Promise.resolve({ googleClientId: "" }));
             return cfgP.then(function (cfg) {
-              var clientId = (cfg && cfg.googleClientId) || "";
-              if (!clientId) {
+              var clientId = (cfg && (cfg.googleWebClientId || cfg.googleClientId)) || "";
+              var enabled = Boolean(clientId) && (!cfg || cfg.googleAuthEnabled !== false);
+              if (!enabled) {
                 if (slot) slot.innerHTML = '<button id="auth-google-placeholder-btn" type="button" class="btn-primary" style="width:100%;" disabled>Continue with Google</button>';
                 if (errEl) {
                   errEl.textContent = "Google Sign-In is ready — add GOOGLE_CLIENT_ID in Apps Script PropertiesService to enable one-tap login.";

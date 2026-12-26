@@ -1306,6 +1306,52 @@
     },
   };
 
+  // Native Android Credential Manager Google Sign-In bridge (avoids WebView 403 disallowed_useragent)
+  var _pendingNativeAuth = null;
+  global.__omniverseOnNativeGoogleToken = function (idToken, errorMessage) {
+    var pending = _pendingNativeAuth;
+    _pendingNativeAuth = null;
+    if (!pending) return;
+    if (pending.timer && typeof clearTimeout === 'function') {
+      clearTimeout(pending.timer);
+    }
+    if (idToken) {
+      pending.resolve(String(idToken));
+    } else {
+      pending.reject(new Error(String(errorMessage || 'Google Sign-In canceled.')));
+    }
+  };
+
+  if (global && global.OmniverseGoogleAuth && typeof global.OmniverseGoogleAuth.signIn === 'function') {
+    global.MobileAuth = {
+      isNativeGoogleAuth: true,
+      googleSignIn: function (webClientId) {
+        return new Promise(function (resolve, reject) {
+          if (_pendingNativeAuth && typeof _pendingNativeAuth.reject === 'function') {
+            _pendingNativeAuth.reject(new Error('Replaced by a newer Google Sign-In request.'));
+          }
+          var timer =
+            typeof setTimeout === 'function'
+              ? setTimeout(function () {
+                  if (_pendingNativeAuth && _pendingNativeAuth.resolve === resolve) {
+                    _pendingNativeAuth = null;
+                    reject(new Error('Google Sign-In timed out.'));
+                  }
+                }, 90000)
+              : null;
+          _pendingNativeAuth = { resolve: resolve, reject: reject, timer: timer };
+          try {
+            global.OmniverseGoogleAuth.signIn(String(webClientId || '').trim());
+          } catch (err) {
+            if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+            _pendingNativeAuth = null;
+            reject(err instanceof Error ? err : new Error(String(err)));
+          }
+        });
+      },
+    };
+  }
+
   global.MobileApiClient = MobileApiClient;
   global.MobileNativeUX = MobileNativeUX;
   global.__OmniverseMobileTestHooks = {

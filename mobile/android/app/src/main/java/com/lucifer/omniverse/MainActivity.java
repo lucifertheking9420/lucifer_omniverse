@@ -14,16 +14,30 @@ import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.FrameLayout;
+import android.os.CancellationSignal;
+import androidx.annotation.NonNull;
+import androidx.core.content.ContextCompat;
 import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
+import androidx.credentials.Credential;
+import androidx.credentials.CredentialManager;
+import androidx.credentials.CredentialManagerCallback;
+import androidx.credentials.CustomCredential;
+import androidx.credentials.GetCredentialRequest;
+import androidx.credentials.GetCredentialResponse;
+import androidx.credentials.exceptions.GetCredentialException;
 import com.getcapacitor.Bridge;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import com.getcapacitor.BridgeWebViewClient;
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential;
+import com.google.android.libraries.identity.googleid.GoogleIdTokenParsingException;
 import java.util.Locale;
+import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
 
@@ -78,6 +92,7 @@ public class MainActivity extends BridgeActivity {
             insetsController.setAppearanceLightNavigationBars(false);
 
             webView.addJavascriptInterface(new OmniverseInsetsBridge(), "OmniverseAndroid");
+            webView.addJavascriptInterface(new OmniverseGoogleAuthBridge(this, webView), "OmniverseGoogleAuth");
             webView.setWebChromeClient(new FullscreenBridgeWebChromeClient(this.bridge, this));
             this.bridge.setWebViewClient(new OmniverseWebViewClient(this.bridge, this));
 
@@ -154,6 +169,83 @@ public class MainActivity extends BridgeActivity {
                     controller.show(WindowInsetsCompat.Type.systemBars());
                 }
                 ViewCompat.requestApplyInsets(decor);
+            });
+        }
+    }
+
+    private static class OmniverseGoogleAuthBridge {
+        private final Activity activity;
+        private final WebView webView;
+
+        OmniverseGoogleAuthBridge(Activity activity, WebView webView) {
+            this.activity = activity;
+            this.webView = webView;
+        }
+
+        private void emitResult(String idToken, String errorMessage) {
+            final String tokenJson = JSONObject.quote(idToken != null ? idToken : "");
+            final String errJson = JSONObject.quote(errorMessage != null ? errorMessage : "");
+            final String js =
+                "window.__omniverseOnNativeGoogleToken && window.__omniverseOnNativeGoogleToken(" +
+                tokenJson + ", " + errJson + ");";
+            webView.post(() -> webView.evaluateJavascript(js, null));
+        }
+
+        @JavascriptInterface
+        public boolean isAvailable() {
+            return true;
+        }
+
+        @JavascriptInterface
+        public void signIn(String webClientId) {
+            final String cleanId = webClientId != null ? webClientId.trim() : "";
+            if (cleanId.isEmpty()) {
+                emitResult("", "GOOGLE_CLIENT_ID is not configured.");
+                return;
+            }
+            activity.runOnUiThread(() -> {
+                try {
+                    CredentialManager credentialManager = CredentialManager.create(activity);
+                    GetGoogleIdOption googleIdOption = new GetGoogleIdOption.Builder()
+                        .setFilterByAuthorizedAccounts(false)
+                        .setServerClientId(cleanId)
+                        .setAutoSelectEnabled(false)
+                        .build();
+                    GetCredentialRequest request = new GetCredentialRequest.Builder()
+                        .addCredentialOption(googleIdOption)
+                        .build();
+
+                    credentialManager.getCredentialAsync(
+                        activity,
+                        request,
+                        new CancellationSignal(),
+                        ContextCompat.getMainExecutor(activity),
+                        new CredentialManagerCallback<GetCredentialResponse, GetCredentialException>() {
+                            @Override
+                            public void onResult(GetCredentialResponse response) {
+                                Credential credential = response.getCredential();
+                                if (credential instanceof CustomCredential &&
+                                    GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL.equals(credential.getType())) {
+                                    try {
+                                        GoogleIdTokenCredential tokenCred = GoogleIdTokenCredential.createFrom(credential.getData());
+                                        emitResult(tokenCred.getIdToken(), "");
+                                    } catch (GoogleIdTokenParsingException parseErr) {
+                                        emitResult("", "Invalid Google ID token: " + parseErr.getMessage());
+                                    }
+                                } else {
+                                    emitResult("", "Unexpected credential type returned.");
+                                }
+                            }
+
+                            @Override
+                            public void onError(@NonNull GetCredentialException e) {
+                                emitResult("", e.getMessage() != null ? e.getMessage() : "Google Sign-In canceled.");
+                            }
+                        }
+                    );
+                } catch (Exception ex) {
+                    emitResult("", ex.getMessage() != null ? ex.getMessage() : "Google Sign-In failed to launch.");
+                }
             });
         }
     }
