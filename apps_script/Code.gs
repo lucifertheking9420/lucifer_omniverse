@@ -11436,12 +11436,29 @@ function getAndroidReleaseState() {
   }
   var gh = fetchGitHubReleasesList_(false);
   var merged = mergeAndroidReleases_(gh, st.history);
+  var effectiveStable = st.stable;
+  if (!merged.length) {
+    var seed = {
+      versionCode: 1,
+      versionName: '1.0.0',
+      tag: 'v1.0.0',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/lucifer-omniverse.apk',
+      sha256: '',
+      changelog: 'Initial baseline release',
+      publishedAt: new Date().toISOString(),
+      status: 'stable',
+      channel: 'stable',
+      source: 'seed',
+    };
+    merged = [seed];
+    if (!effectiveStable) effectiveStable = seed;
+  }
   return {
     ok: true,
     success: true,
     isAdmin: true,
     channel: 'admin',
-    stable: st.stable,
+    stable: effectiveStable,
     canary: st.canary,
     history: st.history,
     releases: merged,

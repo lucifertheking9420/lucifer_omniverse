@@ -5541,18 +5541,29 @@
             this._canary = isAdm ? ((res && res.canary) || null) : null;
             this._history = (isAdm && res && Array.isArray(res.history)) ? res.history : [];
             if (isAdm && res && Array.isArray(res.releases)) {
-              this._releases = res.releases;
+              this._releases = res.releases.slice();
             } else if (isAdm) {
               this._releases = this._history.slice();
             } else {
               this._releases = [];
             }
-            if (isAdm && !this._selectedReleaseKey) {
-              if (this._releases.length) {
-                this._selectedReleaseKey = String(this._releases[0].versionCode) + "|" + String(this._releases[0].apkUrl || "");
-              } else {
-                this._selectedReleaseKey = "__custom__";
-              }
+            if (isAdm && !this._releases.length) {
+              var baselineSeed = {
+                versionCode: 1,
+                versionName: "1.0.0",
+                tag: "v1.0.0",
+                apkUrl: "https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/lucifer-omniverse.apk",
+                sha256: "",
+                changelog: "Initial baseline release",
+                status: "stable",
+                channel: "stable",
+                source: "seed",
+              };
+              this._releases = [baselineSeed];
+              if (!this._stable) this._stable = baselineSeed;
+            }
+            if (isAdm && !this._selectedReleaseKey && this._releases.length) {
+              this._selectedReleaseKey = String(this._releases[0].versionCode) + "|" + String(this._releases[0].apkUrl || "");
             }
             if (res && res.downgradeNote) this._downgradeNote = String(res.downgradeNote);
 
@@ -5861,64 +5872,114 @@
                 return null;
               });
           },
+          _selectedNextVersion: "",
+          _buildNextVersionOptions: function (rels, stable, canary, inst) {
+            var maxCode = 1;
+            var bestSem = [1, 0, 0];
+            var parseSem = function (raw) {
+              var m = String(raw || "").replace(/^v/i, "").match(/^(\d+)\.(\d+)(?:\.(\d+))?/);
+              if (!m) return null;
+              return [Number(m[1]), Number(m[2]), Number(m[3] || 0)];
+            };
+            var cmpSem = function (a, b) {
+              for (var i = 0; i < 3; i++) {
+                if (a[i] !== b[i]) return a[i] - b[i];
+              }
+              return 0;
+            };
+            var consider = function (obj) {
+              if (!obj) return;
+              var c = Number(obj.versionCode || 0);
+              if (c > maxCode) maxCode = c;
+              var s = parseSem(obj.versionName);
+              if (s && cmpSem(s, bestSem) > 0) bestSem = s;
+            };
+            (Array.isArray(rels) ? rels : []).forEach(consider);
+            consider(stable);
+            consider(canary);
+            consider(inst);
+
+            var nextCode = maxCode + 1;
+            var maj = bestSem[0], min = bestSem[1], pat = bestSem[2];
+            var baseUrl = "https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v";
+            var mk = function (ver, kind) {
+              return {
+                versionName: ver,
+                versionCode: nextCode,
+                kind: kind,
+                label: ver + " (code " + nextCode + ") — " + kind,
+                apkUrl: baseUrl + ver + "/lucifer-omniverse.apk",
+              };
+            };
+            return [
+              mk(maj + "." + min + "." + (pat + 1), "Patch"),
+              mk(maj + "." + (min + 1) + ".0", "Minor"),
+              mk(maj + "." + (min + 1) + "." + (pat + 1), "Update"),
+              mk((maj + 1) + ".0.0", "Major"),
+            ];
+          },
           _getReleaseKey: function (r) {
             return r ? (String(r.versionCode || 0) + "|" + String(r.apkUrl || "")) : "";
           },
           _formatReleaseOption: function (r, stable, canary) {
             var nm = String(r.versionName || "").replace(/^v/i, "") || String(r.versionCode || 0);
-            var dt = "";
-            if (r.publishedAt) {
-              try {
-                var d = new Date(r.publishedAt);
-                if (!isNaN(d.getTime())) {
-                  var mos = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
-                  dt = " • " + mos[d.getMonth()] + " " + d.getDate();
-                }
-              } catch (_e) {}
-            }
-            var tags = [];
-            if (stable && Number(stable.versionCode) === Number(r.versionCode)) tags.push("STABLE");
-            if (canary && Number(canary.versionCode) === Number(r.versionCode)) tags.push("CANARY");
-            return "v" + nm + " (code " + Number(r.versionCode || 0) + ")" + dt + (tags.length ? " • " + tags.join("/") : "");
+            var isCurrent = stable && Number(stable.versionCode) === Number(r.versionCode);
+            var isCanary = canary && Number(canary.versionCode) === Number(r.versionCode);
+            var suffix = isCurrent ? " — Current" : (isCanary ? " — Canary" : "");
+            return "v" + nm + " (code " + Number(r.versionCode || 0) + ")" + suffix;
           },
           renderAdminReleaseHtml: function () {
             if (!this.isAdminReleaseControlVisible()) return '';
             var canary = this._canary;
             var stable = this._stable;
-            var inst = this._installed || { versionCode: 0, versionName: "—" };
-            var rels = (Array.isArray(this._releases) && this._releases.length) ? this._releases : (Array.isArray(this._history) ? this._history : []);
+            var inst = this._installed || { versionCode: 1, versionName: "1.0.0" };
+            var rels = (Array.isArray(this._releases) && this._releases.length) ? this._releases.slice() : (Array.isArray(this._history) ? this._history.slice() : []);
+            if (!rels.length) {
+              var fallbackSeed = {
+                versionCode: 1,
+                versionName: "1.0.0",
+                tag: "v1.0.0",
+                apkUrl: "https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/lucifer-omniverse.apk",
+                sha256: "",
+                changelog: "Initial baseline release",
+                status: "stable",
+                channel: "stable",
+                source: "seed",
+              };
+              rels = [fallbackSeed];
+              if (!stable) stable = fallbackSeed;
+            }
             var self = this;
             var fmtVer = function (obj) {
-              if (!obj || !obj.versionCode) return "None";
+              if (!obj || !obj.versionCode) return "v1.0.0 (code 1)";
               var nm = String(obj.versionName || "").replace(/^v/i, "") || String(obj.versionCode);
               return "v" + nm + " (code " + obj.versionCode + ")";
             };
 
             var selKey = this._selectedReleaseKey;
             var selected = null;
-            if (selKey && selKey !== "__custom__") {
-              for (var i = 0; i < rels.length; i++) {
-                if (this._getReleaseKey(rels[i]) === selKey) { selected = rels[i]; break; }
-              }
+            for (var i = 0; i < rels.length; i++) {
+              if (this._getReleaseKey(rels[i]) === selKey) { selected = rels[i]; break; }
             }
-            if (!selected && selKey !== "__custom__") {
-              if (rels.length) {
-                selected = rels[0];
-                selKey = this._getReleaseKey(selected);
-                this._selectedReleaseKey = selKey;
-              } else {
-                selKey = "__custom__";
-                this._selectedReleaseKey = "__custom__";
-              }
+            if (!selected) {
+              selected = rels[0];
+              selKey = this._getReleaseKey(selected);
+              this._selectedReleaseKey = selKey;
             }
-            var isCustom = selKey === "__custom__";
-            var isLowerThanInstalled = selected && Number(selected.versionCode || 0) < Number(inst.versionCode || 0);
-            var isLowerThanStable = selected && stable && Number(selected.versionCode || 0) < Number(stable.versionCode || 0);
 
-            var optionsHtml = rels.map(function (r) {
+            var nextOpts = this._buildNextVersionOptions(rels, stable, canary, inst);
+            var selNext = this._selectedNextVersion || nextOpts[0].versionName;
+            var nextMatch = nextOpts.filter(function (o) { return o.versionName === selNext; })[0] || nextOpts[0];
+            this._selectedNextVersion = nextMatch.versionName;
+
+            var histOptionsHtml = rels.map(function (r) {
               var k = self._getReleaseKey(r);
               return '<option value="' + esc(k) + '"' + (k === selKey ? ' selected' : '') + '>' + esc(self._formatReleaseOption(r, stable, canary)) + '</option>';
-            }).join("") + '<option value="__custom__"' + (isCustom ? ' selected' : '') + '>Custom / New Release…</option>';
+            }).join("");
+
+            var nextOptionsHtml = nextOpts.map(function (o) {
+              return '<option value="' + esc(o.versionName) + '"' + (o.versionName === nextMatch.versionName ? ' selected' : '') + '>' + esc(o.label) + '</option>';
+            }).join("");
 
             return (
               (this._message ? '<div class="omni-sprint-card" style="border-color:rgba(34,211,238,0.45);font-size:12px;color:#a5f3fc;">' + esc(this._message) + '</div>' : '') +
@@ -5929,39 +5990,32 @@
               '<span class="omni-badge">This Phone: ' + esc(fmtVer(inst)) + '</span></div>' +
               '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;">' +
               '<div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);"><div style="color:#94a3b8;font-size:10px;">STABLE (ALL USERS)</div><div style="font-weight:800;margin-top:2px;">' + esc(fmtVer(stable)) + '</div></div>' +
-              '<div style="padding:8px 10px;border-radius:10px;background:rgba(225,29,72,0.08);border:1px solid rgba(225,29,72,0.25);"><div style="color:#fda4af;font-size:10px;">CANARY (ADMIN)</div><div style="font-weight:800;margin-top:2px;">' + esc(fmtVer(canary)) + '</div></div>' +
+              '<div style="padding:8px 10px;border-radius:10px;background:rgba(225,29,72,0.08);border:1px solid rgba(225,29,72,0.25);"><div style="color:#fda4af;font-size:10px;">CANARY (ADMIN)</div><div style="font-weight:800;margin-top:2px;">' + esc(canary ? fmtVer(canary) : "None") + '</div></div>' +
               '</div></div>' +
               '<div class="omni-sprint-card">' +
+              '<div style="font-size:13px;font-weight:800;color:#f8fafc;margin-bottom:8px;">Stage New Release</div>' +
+              '<label style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Version</label>' +
+              '<select id="adm-rel-next-select" class="omni-select" style="width:100%;margin-bottom:8px;">' + nextOptionsHtml + '</select>' +
+              '<div style="font-size:11px;color:#94a3b8;margin-bottom:8px;">Auto-URL: <span style="color:#cbd5e1;">v' + esc(nextMatch.versionName) + '/lucifer-omniverse.apk</span></div>' +
+              '<details style="margin-bottom:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.08);border-radius:10px;padding:8px 10px;">' +
+              '<summary style="cursor:pointer;font-size:12px;font-weight:700;color:#cbd5e1;">Advanced (Optional)</summary>' +
+              '<div style="display:grid;gap:6px;margin-top:8px;">' +
+              '<input id="adm-rel-sha" class="omni-input" placeholder="Optional SHA-256 (64 hex chars)" />' +
+              '<textarea id="adm-rel-notes" class="omni-textarea" rows="2" placeholder="Optional changelog"></textarea>' +
+              '</div></details>' +
+              '<button id="adm-rel-stage-next-btn" type="button" class="omni-btn omni-btn-primary" style="width:100%;"' + (this._busyAdmin ? ' disabled' : '') + '>Stage Canary (Admin)</button>' +
+              '</div>' +
+              '<div class="omni-sprint-card">' +
               '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
-              '<strong>Version History Dropdown</strong>' +
+              '<strong>Version History &amp; Picker</strong>' +
               '<button id="adm-rel-sync-btn" type="button" class="omni-btn" style="min-height:32px;padding:4px 10px;font-size:11px;"' + (this._busyAdmin ? ' disabled' : '') + '>↻ Sync GitHub</button></div>' +
-              '<select id="adm-rel-select" class="omni-select" style="width:100%;margin-bottom:10px;">' + optionsHtml + '</select>' +
-              '<div style="font-size:11px;color:#fde68a;background:rgba(120,53,15,0.28);border:1px solid rgba(251,191,36,0.4);padding:8px 10px;border-radius:10px;margin-bottom:10px;">' + esc(this._downgradeNote) + '</div>' +
+              '<select id="adm-rel-select" class="omni-select" style="width:100%;margin-bottom:10px;">' + histOptionsHtml + '</select>' +
               (this._downloading ? '<div class="omni-dl-bar" style="margin-bottom:10px;"><div class="omni-dl-fill" style="width:' + esc(this._progressPct || 0) + '%;"></div></div>' : '') +
-              (!isCustom && selected
-                ? '<div style="padding:10px;border-radius:12px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.08);margin-bottom:10px;font-size:12px;">' +
-                  '<div style="font-weight:800;">' + esc(fmtVer(selected)) + ' <span style="font-size:10px;color:#94a3b8;">• ' + esc(selected.source || "history") + '</span></div>' +
-                  (selected.changelog ? '<div style="color:#cbd5e1;margin-top:4px;white-space:pre-line;">' + esc(selected.changelog) + '</div>' : '') +
-                  (selected.sha256 ? '<div style="color:#94a3b8;font-size:10px;margin-top:4px;font-family:monospace;">SHA-256: ' + esc(selected.sha256.slice(0, 16)) + '…</div>' : '<div style="color:#94a3b8;font-size:10px;margin-top:4px;">SHA-256: not attached</div>') +
-                  (isLowerThanInstalled || isLowerThanStable ? '<div style="color:#fde68a;font-size:11px;margin-top:6px;">Selecting this older build sets the server/manifest rollback target; in-place APK upgrades require a higher versionCode.</div>' : '') +
-                  '</div>' +
-                  '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
-                  '<button id="adm-rel-stage-sel" type="button" class="omni-btn"' + (this._busyAdmin ? ' disabled' : '') + '>Stage Canary (Admin)</button>' +
-                  '<button id="adm-rel-install-sel" type="button" class="omni-btn omni-btn-primary"' + (this._downloading ? ' disabled' : '') + '>Install on My Phone</button>' +
-                  '<button id="adm-rel-promote-sel" type="button" class="omni-btn omni-btn-primary"' + (this._busyAdmin ? ' disabled' : '') + '>Promote to Everyone (Stable)</button>' +
-                  '<button id="adm-rel-rollback-sel" type="button" class="omni-btn omni-btn-danger"' + (this._busyAdmin ? ' disabled' : '') + '>Set Active / Rollback Version</button>' +
-                  '</div>'
-                : '<div style="display:grid;gap:6px;">' +
-                  '<div style="font-size:11px;font-weight:800;color:#fda4af;">CUSTOM / NEW RELEASE</div>' +
-                  '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
-                  '<input id="adm-rel-name" class="omni-input" placeholder="Version (e.g. 1.1.1)" />' +
-                  '<input id="adm-rel-code" class="omni-input" type="number" min="1" placeholder="versionCode (e.g. 2)" />' +
-                  '</div>' +
-                  '<input id="adm-rel-url" class="omni-input" placeholder="https://github.com/.../app-debug.apk" />' +
-                  '<input id="adm-rel-sha" class="omni-input" placeholder="Optional SHA-256 (64 hex chars)" />' +
-                  '<textarea id="adm-rel-notes" class="omni-textarea" rows="2" placeholder="Short changelog"></textarea>' +
-                  '<button id="adm-rel-stage-btn" type="button" class="omni-btn omni-btn-primary"' + (this._busyAdmin ? ' disabled' : '') + '>Stage Canary (Admin)</button>' +
-                  '</div>') +
+              '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
+              '<button id="adm-rel-promote-sel" type="button" class="omni-btn omni-btn-primary"' + (this._busyAdmin ? ' disabled' : '') + '>Set as Stable (All Users)</button>' +
+              '<button id="adm-rel-install-sel" type="button" class="omni-btn"' + (this._downloading ? ' disabled' : '') + '>Install on This Phone</button>' +
+              '</div>' +
+              '<div style="font-size:11px;color:#fde68a;background:rgba(120,53,15,0.28);border:1px solid rgba(251,191,36,0.4);padding:8px 10px;border-radius:10px;">' + esc(this._downgradeNote) + '</div>' +
               '</div>'
             );
           },
@@ -5969,35 +6023,43 @@
             if (!root || !this.isAdminReleaseControlVisible()) return;
             var self = this;
             var rels = (Array.isArray(this._releases) && this._releases.length) ? this._releases : (Array.isArray(this._history) ? this._history : []);
+            var inst = this._installed || { versionCode: 1, versionName: "1.0.0" };
+            var nextOpts = this._buildNextVersionOptions(rels, this._stable, this._canary, inst);
             var getSelected = function () {
               var k = self._selectedReleaseKey;
-              if (!k || k === "__custom__") return null;
               for (var i = 0; i < rels.length; i++) {
                 if (self._getReleaseKey(rels[i]) === k) return rels[i];
               }
-              return null;
+              return rels[0] || null;
+            };
+            var nextSel = doc.getElementById("adm-rel-next-select");
+            if (nextSel) {
+              nextSel.onchange = function () {
+                self._selectedNextVersion = String(nextSel.value || "");
+                self._rerenderViews();
+              };
+            }
+            var stageNextBtn = doc.getElementById("adm-rel-stage-next-btn");
+            if (stageNextBtn) stageNextBtn.onclick = function () {
+              var chosen = nextOpts.filter(function (o) { return o.versionName === self._selectedNextVersion; })[0] || nextOpts[0];
+              if (!chosen) return;
+              void self.publishCanary({
+                versionName: chosen.versionName,
+                versionCode: chosen.versionCode,
+                apkUrl: chosen.apkUrl,
+                sha256: String((doc.getElementById("adm-rel-sha") || {}).value || "").trim(),
+                changelog: String((doc.getElementById("adm-rel-notes") || {}).value || "").trim() || (chosen.kind + " release v" + chosen.versionName),
+              });
             };
             var syncBtn = doc.getElementById("adm-rel-sync-btn");
             if (syncBtn) syncBtn.onclick = function () { void self.syncReleases(); };
             var sel = doc.getElementById("adm-rel-select");
             if (sel) {
               sel.onchange = function () {
-                self._selectedReleaseKey = String(sel.value || "__custom__");
+                self._selectedReleaseKey = String(sel.value || "");
                 self._rerenderViews();
               };
             }
-            var stageSel = doc.getElementById("adm-rel-stage-sel");
-            if (stageSel) stageSel.onclick = function () {
-              var item = getSelected();
-              if (!item) return;
-              void self.publishCanary({
-                versionCode: Number(item.versionCode),
-                versionName: String(item.versionName || "").replace(/^v/i, ""),
-                apkUrl: String(item.apkUrl || ""),
-                sha256: String(item.sha256 || ""),
-                changelog: String(item.changelog || ""),
-              });
-            };
             var instSel = doc.getElementById("adm-rel-install-sel");
             if (instSel) instSel.onclick = function () {
               var item = getSelected();
@@ -6009,38 +6071,13 @@
               if (!item) return;
               var curCode = self._stable ? Number(self._stable.versionCode || 0) : 0;
               var warn = Number(item.versionCode) < curCode ? ("\n\nWarning: " + self._downgradeNote) : "";
-              if (typeof win.confirm === "function" && !win.confirm("Promote v" + (item.versionName || item.versionCode) + " (code " + item.versionCode + ") to stable for ALL Android users?" + warn)) return;
+              if (typeof win.confirm === "function" && !win.confirm("Set v" + (item.versionName || item.versionCode) + " (code " + item.versionCode + ") as Stable for ALL Android users?" + warn)) return;
               void self.promoteVersionToStable({
                 versionCode: Number(item.versionCode),
                 versionName: String(item.versionName || "").replace(/^v/i, ""),
                 apkUrl: String(item.apkUrl || ""),
                 sha256: String(item.sha256 || ""),
                 changelog: String(item.changelog || ""),
-              });
-            };
-            var rbSel = doc.getElementById("adm-rel-rollback-sel");
-            if (rbSel) rbSel.onclick = function () {
-              var item = getSelected();
-              if (!item) return;
-              var curCode = self._stable ? Number(self._stable.versionCode || 0) : 0;
-              var warn = Number(item.versionCode) < curCode ? ("\n\nWarning: " + self._downgradeNote) : "";
-              if (typeof win.confirm === "function" && !win.confirm("Set active / rollback target to v" + (item.versionName || item.versionCode) + " (code " + item.versionCode + ")?" + warn)) return;
-              void self.promoteVersionToStable({
-                versionCode: Number(item.versionCode),
-                versionName: String(item.versionName || "").replace(/^v/i, ""),
-                apkUrl: String(item.apkUrl || ""),
-                sha256: String(item.sha256 || ""),
-                changelog: String(item.changelog || ""),
-              });
-            };
-            var stageBtn = doc.getElementById("adm-rel-stage-btn");
-            if (stageBtn) stageBtn.onclick = function () {
-              void self.publishCanary({
-                versionName: String((doc.getElementById("adm-rel-name") || {}).value || "").trim().replace(/^v/i, ""),
-                versionCode: Number((doc.getElementById("adm-rel-code") || {}).value || 0),
-                apkUrl: String((doc.getElementById("adm-rel-url") || {}).value || "").trim(),
-                sha256: String((doc.getElementById("adm-rel-sha") || {}).value || "").trim(),
-                changelog: String((doc.getElementById("adm-rel-notes") || {}).value || "").trim(),
               });
             };
           },

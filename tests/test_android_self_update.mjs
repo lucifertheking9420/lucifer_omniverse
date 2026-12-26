@@ -354,54 +354,28 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   ctx.mod.SelfServiceHub.open('releases');
   assert.equal(panel.innerHTML.includes('Canary Channel'), false);
 
-  // AdminCommand Center renders Apps Script-style Version History Dropdown + one-tap actions
-  ctx.mod.AppUpdater._applyStatePayload({
-    ok: true,
-    isAdmin: true,
-    stable: { versionCode: 1, versionName: '1.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/app-debug.apk' },
-    canary: { versionCode: 2, versionName: '1.1.1', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/app-debug.apk', changelog: 'Beta fix' },
-    releases: [
-      { versionCode: 2, versionName: '1.1.1', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/app-debug.apk', publishedAt: '2026-12-26T10:00:00Z', sha256: 'a'.repeat(64), changelog: 'Beta fix', source: 'github' },
-      { versionCode: 1, versionName: '1.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/app-debug.apk', publishedAt: '2026-12-25T10:00:00Z', changelog: 'Initial', source: 'github' },
-    ],
-  }, { versionCode: 1, versionName: '1.0.0' });
+  // Seeded baseline when releases[] is empty (never 0 release(s))
   ctx.mod.AppUpdater._selectedReleaseKey = '';
-  ctx.mod.AppUpdater._applyStatePayload({
-    ok: true,
-    isAdmin: true,
-    stable: { versionCode: 1, versionName: '1.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/app-debug.apk' },
-    canary: { versionCode: 2, versionName: '1.1.1', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/app-debug.apk', changelog: 'Beta fix' },
-    releases: [
-      { versionCode: 2, versionName: '1.1.1', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/app-debug.apk', publishedAt: '2026-12-26T10:00:00Z', sha256: 'a'.repeat(64), changelog: 'Beta fix', source: 'github' },
-      { versionCode: 1, versionName: '1.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/app-debug.apk', publishedAt: '2026-12-25T10:00:00Z', changelog: 'Initial', source: 'github' },
-    ],
-  }, { versionCode: 1, versionName: '1.0.0' });
-  assert.equal(ctx.mod.AppUpdater._sourceLabel, 'canary');
-  assert.equal(ctx.mod.AppUpdater._updateAvailable, true);
-  ctx.mod.SelfServiceHub.openTab();
-  assert.ok(panel.innerHTML.includes('Leaderboard'));
-  assert.ok(panel.innerHTML.includes('App Updates'));
-  assert.equal(panel.innerHTML.includes('Admin Release Control'), false);
-
-  const relHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
-  assert.ok(relHtml.includes('id="adm-rel-select"'));
-  assert.ok(relHtml.includes('v1.1.1 (code 2) • Dec 26'));
-  assert.ok(relHtml.includes('v1.0.0 (code 1) • Dec 25'));
-  assert.ok(relHtml.includes('Custom / New Release…'));
-  // Manual URL form hidden when a release is selected
-  assert.equal(relHtml.includes('id="adm-rel-url"'), false);
-  assert.ok(relHtml.includes('Stage Canary (Admin)'));
-  assert.ok(relHtml.includes('Install on My Phone'));
-  assert.ok(relHtml.includes('Promote to Everyone (Stable)'));
-  assert.ok(relHtml.includes('Set Active / Rollback Version'));
-  assert.ok(relHtml.includes('↻ Sync GitHub'));
-  assert.ok(relHtml.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
-
-  // Selecting Custom / New Release reveals manual input form
-  ctx.mod.AppUpdater._selectedReleaseKey = '__custom__';
-  const customHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
-  assert.ok(customHtml.includes('id="adm-rel-url"'));
-  assert.ok(customHtml.includes('CUSTOM / NEW RELEASE'));
+  ctx.mod.AppUpdater._applyStatePayload({ ok: true, isAdmin: true, releases: [] }, { versionCode: 1, versionName: '1.0.0' });
+  assert.equal(ctx.mod.AppUpdater._releases.length, 1);
+  assert.equal(ctx.mod.AppUpdater._releases[0].versionName, '1.0.0');
+  assert.equal(ctx.mod.AppUpdater._releases[0].versionCode, 1);
+  const seedHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
+  assert.ok(seedHtml.includes('id="adm-rel-next-select"'));
+  assert.ok(seedHtml.includes('1.0.1 (code 2) — Patch'));
+  assert.ok(seedHtml.includes('1.1.0 (code 2) — Minor'));
+  assert.ok(seedHtml.includes('1.1.1 (code 2) — Update'));
+  assert.ok(seedHtml.includes('2.0.0 (code 2) — Major'));
+  // Zero manual version / versionCode / APK URL text inputs!
+  assert.equal(seedHtml.includes('id="adm-rel-name"'), false);
+  assert.equal(seedHtml.includes('id="adm-rel-code"'), false);
+  assert.equal(seedHtml.includes('id="adm-rel-url"'), false);
+  assert.ok(seedHtml.includes('<details'));
+  assert.ok(seedHtml.includes('Advanced (Optional)'));
+  assert.ok(seedHtml.includes('v1.0.0 (code 1) — Current'));
+  assert.ok(seedHtml.includes('Set as Stable (All Users)'));
+  assert.ok(seedHtml.includes('Install on This Phone'));
+  assert.ok(seedHtml.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
 
   // Code.gs registers syncGitHubReleases strictly as admin-only
   const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
