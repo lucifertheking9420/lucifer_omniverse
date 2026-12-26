@@ -1791,8 +1791,24 @@ test('iOS PWA Mode B omits sandbox on anti-sandbox embed hosts (e.g. megaplay.bu
     URL,
     esc: (v) => String(v ?? '').replace(/"/g, '&quot;'),
     isAllowedTopPlayerUrl: () => false,
+    PlayerHelpers: { isIOSWeb: () => false },
   };
   const helper = vm.runInNewContext(`({ ${m[1]} })`, sandboxCtx);
+
+  // iOS Web shows inline popup-free choice before allowing unsandboxed third-party embed
+  const iosHelper = vm.runInNewContext(`({ ${m[1]} })`, {
+    ...sandboxCtx,
+    PlayerHelpers: { isIOSWeb: () => true },
+  });
+  const iosChoiceHtml = iosHelper.renderEmbedStageHtml(
+    { mediaType: 'anime', popupBlockEnabled: true },
+    { embed_url: 'https://megaplay.buzz/stream/s-2/12345/sub', allow_sandbox: false, server_label: 'Server 2', provider_server_name: 'HD-2' },
+    {},
+    'https://anikoto.cz/watch/one-piece'
+  );
+  assert.ok(iosChoiceHtml.includes('Try Next HLS Server'));
+  assert.ok(iosChoiceHtml.includes('Allow Embed Without Sandbox (May Trigger Popups)'));
+  assert.equal(iosChoiceHtml.includes('<iframe'), false);
 
   // One Piece / megaplay.buzz auto-omits sandbox even when popupBlockEnabled is true
   const mpHtml = helper.renderEmbedStageHtml(
@@ -1824,4 +1840,52 @@ test('iOS PWA Mode B omits sandbox on anti-sandbox embed hosts (e.g. megaplay.bu
   // Code.gs marks third-party anime embeds allow_sandbox: false
   assert.ok(codeGs.includes('allow_sandbox: false'));
   assert.ok(indexHtml.includes('Open in External Tab ↗'));
+});
+
+test('isIOSWeb isolates native <video> HLS playback, smart HLS-first failover, and inline embed choice without affecting Android', () => {
+  const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  const m = indexHtml.match(/var PlayerHelpers = \{([\s\S]*?\n          mountIosNativeHls:[\s\S]*?\n          \},)/);
+  assert.ok(m, 'PlayerHelpers iOS methods must exist');
+
+  const makeHelpers = (winObj) => vm.runInNewContext(`({ ${m[1]} })`, { win: winObj });
+
+  // iPhone Safari Web -> true
+  const ios = makeHelpers({ navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)', platform: 'iPhone', maxTouchPoints: 5 } });
+  assert.equal(ios.isIOSWeb(), true);
+
+  // Android Capacitor native -> false (100% untouched)
+  const androidNative = makeHelpers({
+    Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android' },
+    navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 15)', platform: 'Linux armv8l', maxTouchPoints: 5 },
+  });
+  assert.equal(androidNative.isIOSWeb(), false);
+
+  // iOS prioritizes HLS over embed on initial pick and failover
+  const servers = [
+    { server_label: 'Server 1', playback_mode: 'embed', embed_url: 'https://megaplay.buzz/stream/1', healthy: true },
+    { server_label: 'Server 2', playback_mode: 'hls', stream_url: 'https://cdn.example/a.m3u8', healthy: true },
+    { server_label: 'Server 3', playback_mode: 'hls', stream_url: 'https://cdn.example/b.m3u8', healthy: true },
+  ];
+  assert.equal(ios.pickPreferredServerIdx(servers), 1);
+  assert.equal(ios.pickNextServerIdx(servers, 1, { 1: true }), 2);
+  assert.equal(ios.pickNextServerIdx(servers, 2, { 1: true, 2: true }), 0);
+
+  // Android keeps existing first-healthy behavior
+  assert.equal(androidNative.pickPreferredServerIdx(servers), 0);
+
+  // mountIosNativeHls sets playsinline + webkit-playsinline + controls and calls load()
+  const attrs = {};
+  let loaded = false;
+  const fakeVideo = {
+    src: '',
+    setAttribute: (k, v) => { attrs[k] = v; },
+    load: () => { loaded = true; },
+    addEventListener: () => {},
+  };
+  ios.mountIosNativeHls(fakeVideo, 'https://lucifer-hls-proxy.workers.dev/?url=https%3A%2F%2Fcdn.example%2Fa.m3u8&token=oms_p1.123.abc', servers[1], () => {}, () => {});
+  assert.equal(loaded, true);
+  assert.equal(attrs.playsinline, '');
+  assert.equal(attrs['webkit-playsinline'], '');
+  assert.equal(attrs.controls, '');
+  assert.ok(fakeVideo.src.includes('token=oms_p1.123.abc'));
 });

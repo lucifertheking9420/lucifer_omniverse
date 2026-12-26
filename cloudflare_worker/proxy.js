@@ -294,7 +294,8 @@ function isM3u8Response(contentType, targetUrl) {
   const ct = String(contentType || '').toLowerCase();
   if (ct.includes('mpegurl')) return true;
   try {
-    return new URL(targetUrl).pathname.toLowerCase().endsWith('.m3u8');
+    const p = new URL(targetUrl).pathname.toLowerCase();
+    return p.endsWith('.m3u8') || p.endsWith('.m3u');
   } catch {
     return false;
   }
@@ -313,6 +314,8 @@ function resolveMediaContentType(upstreamCt, targetUrl) {
     if (path.endsWith('.ts')) return 'video/mp2t';
     if (path.endsWith('.m4s')) return 'video/iso.segment';
     if (path.endsWith('.mp4')) return 'video/mp4';
+    if (path.endsWith('.m4a')) return 'audio/mp4';
+    if (path.endsWith('.aac')) return 'audio/aac';
   }
   return upstreamCt || 'application/octet-stream';
 }
@@ -556,6 +559,10 @@ export async function handleRequest(
   for (const h of ['Content-Length', 'Content-Range', 'Accept-Ranges', 'ETag', 'Last-Modified']) {
     const val = upstreamResp.headers.get(h);
     if (val) outHeaders.set(h, val);
+  }
+  // iOS Safari native HLS requires Accept-Ranges: bytes for #EXT-X-BYTERANGE / #EXT-X-MAP segments
+  if (!outHeaders.has('Accept-Ranges') && (upstreamResp.status === 200 || upstreamResp.status === 206)) {
+    outHeaders.set('Accept-Ranges', 'bytes');
   }
   outHeaders.set('Cache-Control', `public, max-age=${MEDIA_CACHE_TTL_SECONDS}`);
 

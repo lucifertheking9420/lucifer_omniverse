@@ -11393,6 +11393,111 @@
         };
 
         var PlayerHelpers = {
+          isIOSWeb: function () {
+            try {
+              var cap = win && win.Capacitor;
+              if (cap) {
+                if (typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) return false;
+                if (typeof cap.getPlatform === "function" && cap.getPlatform() === "android") return false;
+              }
+              var nav = win && win.navigator;
+              if (!nav) return false;
+              var ua = String(nav.userAgent || "");
+              return /iPad|iPhone|iPod/i.test(ua) || (nav.platform === "MacIntel" && Number(nav.maxTouchPoints || 0) > 1);
+            } catch (_e) {
+              return false;
+            }
+          },
+          pickPreferredServerIdx: function (servers) {
+            var list = Array.isArray(servers) ? servers : [];
+            if (!list.length) return 0;
+            if (this.isIOSWeb()) {
+              var hlsHealthy = list.findIndex(function (s) {
+                return s && s.healthy !== false && (s.playback_mode === "hls" || s.playback_mode === "mp4") && s.stream_url;
+              });
+              if (hlsHealthy >= 0) return hlsHealthy;
+              var hlsAny = list.findIndex(function (s) {
+                return s && (s.playback_mode === "hls" || s.playback_mode === "mp4") && s.stream_url;
+              });
+              if (hlsAny >= 0) return hlsAny;
+            }
+            var firstHealthy = list.findIndex(function (s) { return s && s.healthy !== false; });
+            return firstHealthy >= 0 ? firstHealthy : 0;
+          },
+          pickNextServerIdx: function (servers, curIdx, failedMap) {
+            var list = Array.isArray(servers) ? servers : [];
+            var failed = failedMap || {};
+            if (this.isIOSWeb()) {
+              var nextHls = list.findIndex(function (s, idx) {
+                return idx !== curIdx && !failed[idx] && s && (s.playback_mode === "hls" || s.playback_mode === "mp4") && s.stream_url;
+              });
+              if (nextHls !== -1) return nextHls;
+              return list.findIndex(function (_, idx) { return idx !== curIdx && !failed[idx]; });
+            }
+            return list.findIndex(function (_, idx) { return idx > curIdx && !failed[idx]; });
+          },
+          ensureIosProxyConfig: function (stateObj, gasCallFn, isConfiguredFn) {
+            if (!this.isIOSWeb() || !stateObj || !gasCallFn || (isConfiguredFn && isConfiguredFn())) {
+              return Promise.resolve();
+            }
+            return Promise.resolve(gasCallFn("getWatchProxyConfig", [], ""))
+              .then(function (pCfg) {
+                if (pCfg && pCfg.proxyUrl && pCfg.proxyToken) {
+                  stateObj.proxyConfig = pCfg;
+                  stateObj.proxyConfigLoaded = true;
+                }
+              })
+              .catch(function () {});
+          },
+          hasUntriedHlsServer: function (servers, curIdx, failedMap) {
+            var list = Array.isArray(servers) ? servers : [];
+            var failed = failedMap || {};
+            return list.some(function (s, idx) {
+              return idx !== curIdx && !failed[idx] && s && (s.playback_mode === "hls" || s.playback_mode === "mp4") && s.stream_url;
+            });
+          },
+          bindIosEmbedChoice: function (doc, stateObj, engine) {
+            if (!doc || !stateObj || !engine) return;
+            var tryHls = doc.getElementById("watch-ios-try-hls-btn");
+            if (tryHls) {
+              tryHls.onclick = function () {
+                var p = stateObj.player;
+                var list = (p.data && p.data.servers) || [];
+                var nextHls = list.findIndex(function (s, idx) {
+                  return idx !== p.serverIdx && s && (s.playback_mode === "hls" || s.playback_mode === "mp4") && s.stream_url;
+                });
+                if (nextHls !== -1) {
+                  delete p.failedServers[nextHls];
+                  engine.switchServer(nextHls, null);
+                } else {
+                  void engine.loadEpisode(p.episode, p.audioType, false);
+                }
+              };
+            }
+            var allowBtn = doc.getElementById("watch-ios-allow-embed-btn");
+            if (allowBtn) {
+              allowBtn.onclick = function () {
+                stateObj.player._iosAllowUnsandboxedEmbed = true;
+                engine.render();
+                engine.mountMedia();
+              };
+            }
+          },
+          mountIosNativeHls: function (video, mediaUrl, activeSrv, applySeekAndPlay, onFail) {
+            if (!video) return false;
+            try {
+              video.setAttribute("playsinline", "");
+              video.setAttribute("webkit-playsinline", "");
+              video.setAttribute("controls", "");
+            } catch (_e) {}
+            video.src = mediaUrl;
+            try { if (typeof video.load === "function") video.load(); } catch (_le) {}
+            video.addEventListener("loadedmetadata", applySeekAndPlay, { once: true });
+            video.addEventListener("error", function () {
+              onFail((activeSrv && activeSrv.server_label ? activeSrv.server_label : "HLS") + " playback failed.");
+            }, { once: true });
+            return true;
+          },
           _watchStateSyncTimer: null,
           persistUserWatchState: function (stateObj, patch, opts) {
             var immediate = Boolean(opts && opts.immediate);
@@ -12063,6 +12168,22 @@
                 '<p class="muted-note" style="margin:0;">Opened above Google Apps Script sandbox on <strong>' + esc(activeSrv.provider_server_name || activeSrv.server_label) + "</strong>.</p>" +
                 '<div class="btn-group" style="justify-content:center;margin-top:6px;">' +
                 '<button id="watch-reopen-top-btn" type="button" class="btn-primary">▶ Launch Theater</button>' +
+                (openExternalUrl ? '<a class="btn-ghost" href="' + esc(openExternalUrl) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open in External Tab ↗</a>' : "") +
+                "</div></div>"
+              );
+            }
+            var isIosEmbedGuard =
+              PlayerHelpers.isIOSWeb() &&
+              !p._iosAllowUnsandboxedEmbed &&
+              (activeSrv.allow_sandbox === false || activeSrv.sandbox === false || activeSrv.no_sandbox === true || this.isNoSandboxEmbedUrl(activeSrv.embed_url));
+            if (isIosEmbedGuard) {
+              return (
+                '<div class="player-loading-overlay" style="max-width:460px;margin:0 auto;">' +
+                '<div style="font-size:15px;font-weight:800;color:#f1f5f9;">Popup-Free HLS Unavailable on This Server</div>' +
+                '<p class="muted-note" style="margin:0;">iOS Safari blocks popup-safe sandboxing on <strong>' + esc(activeSrv.provider_server_name || activeSrv.server_label) + '</strong>. Try the next HLS server first or allow this embed without sandbox.</p>' +
+                '<div class="btn-group" style="justify-content:center;flex-wrap:wrap;margin-top:8px;">' +
+                '<button id="watch-ios-try-hls-btn" type="button" class="btn-primary">Try Next HLS Server</button>' +
+                '<button id="watch-ios-allow-embed-btn" type="button" class="btn-secondary">Allow Embed Without Sandbox (May Trigger Popups)</button>' +
                 (openExternalUrl ? '<a class="btn-ghost" href="' + esc(openExternalUrl) + '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open in External Tab ↗</a>' : "") +
                 "</div></div>"
               );
@@ -17939,9 +18060,10 @@
               if (state.detail.open && resolved.slug) {
                 state.detail.slug = resolved.slug;
               }
+              await PlayerHelpers.ensureIosProxyConfig(state, gasCall, isProxyConfigured);
               const servers = resolved.servers || [];
-              const firstHealthy = servers.findIndex((s) => s.healthy !== false);
-              state.player.serverIdx = firstHealthy >= 0 ? firstHealthy : 0;
+              state.player.serverIdx = PlayerHelpers.pickPreferredServerIdx(servers);
+              state.player._iosAllowUnsandboxedEmbed = false;
               const activeAfterResolve = servers[state.player.serverIdx] || servers[0] || null;
               state.player.selectedTrackIdx = PlayerControls.resolvePreferredTrackIdx(
                 activeAfterResolve?.subtitles || [],
@@ -18004,7 +18126,7 @@
             const servers = state.player.data?.servers || [];
             const curIdx = state.player.serverIdx;
             state.player.failedServers[curIdx] = true;
-            const nextIdx = servers.findIndex((_, idx) => idx > curIdx && !state.player.failedServers[idx]);
+            const nextIdx = PlayerHelpers.pickNextServerIdx(servers, curIdx, state.player.failedServers);
             if (nextIdx !== -1) {
               this.switchServer(nextIdx, reason);
               return;
@@ -18787,6 +18909,7 @@
               });
             });
             document.getElementById("watch-fs-fallback")?.addEventListener("click", () => PlayerFullscreen.toggle());
+            if (PlayerHelpers.isIOSWeb()) PlayerHelpers.bindIosEmbedChoice(document, state, this);
             document.getElementById("watch-reopen-top-btn")?.addEventListener("click", () => {
               const s = PlayerState.getActiveServer();
               if (s && s.embed_url) {
@@ -18942,7 +19065,9 @@
               this.handleServerFailure(reason);
             };
 
-            if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {
+            if (PlayerHelpers.isIOSWeb() && activeSrv.playback_mode === "hls" && video.canPlayType("application/vnd.apple.mpegurl")) {
+              PlayerHelpers.mountIosNativeHls(video, mediaUrl, activeSrv, applySeekAndPlay, fallbackToEmbedOrNext);
+            } else if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {
               const hls = new window.Hls({
                 enableWorker: true,
                 startLevel: -1,

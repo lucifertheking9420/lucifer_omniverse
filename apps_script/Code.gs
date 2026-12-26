@@ -5893,7 +5893,14 @@ function mintShortLivedProxyToken_(masterSecret, ttlMs) {
  */
 function getWatchProxyConfig() {
   var isAdmin = isCurrentUserAdmin_();
-  var proxyAllowed = isAdmin || Boolean(AUTH_CONTEXT_ && AUTH_CONTEXT_.proxyAllowed);
+  var autoForUsers = false;
+  var props = null;
+  try {
+    props = PropertiesService.getScriptProperties();
+    autoForUsers =
+      String(props.getProperty('AUTO_SIGNED_PROXY_FOR_USERS') || '').trim().toLowerCase() === 'true';
+  } catch (_pErr) {}
+  var proxyAllowed = isAdmin || Boolean(AUTH_CONTEXT_ && AUTH_CONTEXT_.proxyAllowed) || Boolean(AUTH_CONTEXT_ && autoForUsers);
   if (!proxyAllowed) {
     return {
       success: true,
@@ -5906,14 +5913,13 @@ function getWatchProxyConfig() {
     };
   }
   try {
-    var props = PropertiesService.getScriptProperties();
+    if (!props) props = PropertiesService.getScriptProperties();
     var proxyUrl = String(props.getProperty(WATCH_PROXY_PROPS.URL_KEY) || '').trim();
     var proxyToken = String(props.getProperty(WATCH_PROXY_PROPS.TOKEN_KEY) || '').trim();
-    var useSignedForUser =
-      !isAdmin &&
+    var signedEnabled =
       String(props.getProperty('PROXY_SIGNED_TOKENS_ENABLED') || '').trim().toLowerCase() === 'true';
     if (!isAdmin) {
-      if (useSignedForUser && proxyUrl && proxyToken) {
+      if (signedEnabled && proxyUrl && proxyToken) {
         var signedTok = mintShortLivedProxyToken_(proxyToken, 6 * 60 * 60 * 1000);
         return {
           success: true,
@@ -5934,6 +5940,18 @@ function getWatchProxyConfig() {
         hasToken: false,
         shortLived: false,
         managedServerSide: true,
+      };
+    }
+    if (AUTH_CONTEXT_ && signedEnabled && proxyUrl && proxyToken) {
+      var adminSignedTok = mintShortLivedProxyToken_(proxyToken, 6 * 60 * 60 * 1000);
+      return {
+        success: true,
+        ok: true,
+        configured: Boolean(adminSignedTok),
+        proxyUrl: proxyUrl,
+        proxyToken: adminSignedTok,
+        hasToken: Boolean(adminSignedTok),
+        shortLived: true,
       };
     }
     return {
@@ -9877,6 +9895,7 @@ function getMoviesBootstrapData(options) {
               cached: true,
               userWatchState: getMovieUserWatchState(),
               providerConfig: getMovieProviderConfig(),
+              proxyConfig: getWatchProxyConfig(),
             });
           }
         }
@@ -9936,7 +9955,7 @@ function getMoviesBootstrapData(options) {
       }
     } catch (_putErr) {}
 
-    return result;
+    return Object.assign({}, result, { proxyConfig: getWatchProxyConfig() });
   } catch (err) {
     return {
       ok: false,

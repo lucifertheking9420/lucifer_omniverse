@@ -685,12 +685,15 @@ export function buildMobileHtml(rawHtml) {
       '              state.proxyConfigLoaded = true;\n' +
       '            }',
     '            if (boot.proxyConfig) {\n' +
+      '              const isIosProxySession = Boolean(window.OmniverseModules?.PlayerHelpers?.isIOSWeb?.());\n' +
       '              if (boot.proxyConfig.proxyUrl && boot.proxyConfig.proxyToken) {\n' +
       '                state.proxyConfig = boot.proxyConfig;\n' +
       '                state.proxyConfigLoaded = true;\n' +
-      '                try { window.MobileApiClient?.saveProxyConfig?.(boot.proxyConfig.proxyUrl, boot.proxyConfig.proxyToken); } catch {}\n' +
+      '                if (!isIosProxySession && !boot.proxyConfig.shortLived) {\n' +
+      '                  try { window.MobileApiClient?.saveProxyConfig?.(boot.proxyConfig.proxyUrl, boot.proxyConfig.proxyToken); } catch {}\n' +
+      '                }\n' +
       '              } else {\n' +
-      '                const localProxy = window.MobileApiClient?.getProxyConfig?.();\n' +
+      '                const localProxy = !isIosProxySession ? window.MobileApiClient?.getProxyConfig?.() : null;\n' +
       '                if (localProxy?.configured) {\n' +
       '                  state.proxyConfig = localProxy;\n' +
       '                  state.proxyConfigLoaded = true;\n' +
@@ -735,14 +738,14 @@ export function buildMobileHtml(rawHtml) {
 
   html = replaceOnce(
     html,
-    '            if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {\n' +
+    '            } else if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {\n' +
       '              const hls = new window.Hls({\n' +
       '                enableWorker: true,\n' +
       '                startLevel: -1,\n' +
       '                maxBufferLength: 30,\n' +
       '                maxMaxBufferLength: 60,\n' +
       '              });',
-    '            if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {\n' +
+    '            } else if (activeSrv.playback_mode === "hls" && window.Hls && window.Hls.isSupported()) {\n' +
       '              const effectiveProxy = getEffectiveProxyConfig();\n' +
       '              const mobileHlsCfg =\n' +
       '                window.MobileApiClient && typeof window.MobileApiClient.createHlsConfig === "function"\n' +

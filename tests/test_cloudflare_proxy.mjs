@@ -167,8 +167,19 @@ test('proxy forwards Referer/Origin headers, rewrites m3u8, and streams vtt/ts r
   const tsResp = await handleRequest(new Request(tsUrl), { PROXY_TOKEN: SECRET_TOKEN }, fakeFetch);
   assert.equal(tsResp.status, 200);
   assert.equal(tsResp.headers.get('Content-Type'), 'video/mp2t');
+  assert.equal(tsResp.headers.get('Accept-Ranges'), 'bytes', 'iOS Safari HLS requires Accept-Ranges: bytes');
   assert.equal(captured[2].headers.origin, 'https://cdn.megaplay.example');
   assert.equal(captured[2].headers.referer, 'https://cdn.megaplay.example/');
+
+  // #EXT-X-MEDIA subtitle track URI rewriting for iOS native HLS
+  const withSub = '#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",URI="subs/en.m3u8"\n';
+  const rwSub = rewriteM3u8(withSub, 'https://cdn.megaplay.example/master.m3u8', WORKER_BASE, {
+    token: 'oms_p1.9999999999999.abc',
+    referer: 'https://megaplay.buzz/',
+    origin: 'https://megaplay.buzz',
+  });
+  assert.ok(rwSub.includes(`${WORKER_BASE}?url=${encodeURIComponent('https://cdn.megaplay.example/subs/en.m3u8')}`));
+  assert.ok(rwSub.includes('token=oms_p1.9999999999999.abc'));
 });
 
 function createFakeCache() {
