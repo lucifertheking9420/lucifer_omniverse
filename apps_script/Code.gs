@@ -1711,6 +1711,11 @@ function isCurrentUserAdmin_() {
 
 function requireAdmin_(actionLabel) {
   if (!isCurrentUserAdmin_()) {
+    try {
+      if (typeof appendAuditLog_ === 'function') {
+        appendAuditLog_(actionLabel || CURRENT_ACTION_ || 'admin_action', 'rbac', 'denied', 'Non-admin attempted admin-only action');
+      }
+    } catch (_aErr) {}
     throw makeError_(
       'Forbidden: admin access required' + (actionLabel ? ' for ' + actionLabel : '') + '.',
       'forbidden',
@@ -1900,6 +1905,176 @@ function clearMobileApiKey() {
 // ============================================================================
 
 var AUTH_CONTEXT_ = null;
+var CURRENT_ACTION_ = '';
+
+var AUDIT_LOG_SHEET_NAME_ = 'AuditLog';
+var ERROR_LOG_SHEET_NAME_ = 'ErrorLog';
+var AUDIT_LOG_HEADERS_ = ['timestamp', 'actorEmail', 'actorRole', 'action', 'target', 'status', 'detail'];
+var ERROR_LOG_HEADERS_ = ['timestamp', 'action', 'actorEmail', 'code', 'message'];
+
+var ALLOWED_PLAYER_HOSTS_ = [
+  'anikoto.cz',
+  'megaplay.buzz',
+  'netmirror.live',
+  'vidrift.net',
+  'vidgold.net',
+  'moonflix.website',
+  'moonflix.info',
+  'vidbolt.xyz',
+  'vidbolt.st',
+  'vidly.pro',
+  'vumeto.xyz',
+  'playapi1.pages.dev',
+  'playapi.cyou',
+  'vidfast.pro',
+  'vidcore.org',
+  'vidnest.fun',
+  'vidvault.tech',
+  'filmu.in',
+  'peachify.net',
+  'youtube.com',
+  'youtube-nocookie.com',
+  'workers.dev',
+];
+
+function sanitizeSheetFormulaText_(raw) {
+  var s = String(raw === null || raw === undefined ? '' : raw);
+  if (!s) return '';
+  if (/^[=+\-@\t\r]/.test(s)) {
+    return "'" + s;
+  }
+  return s;
+}
+
+function redactInternalError_(rawMsg) {
+  var s = String(rawMsg === null || rawMsg === undefined ? '' : rawMsg);
+  // Strip stack traces, internal file/line refs, and long bearer/token-like strings
+  s = s.split('\n')[0];
+  s = s.replace(/\bat\s+[A-Za-z0-9_$.]+\s*\([^)]*\)/g, '');
+  s = s.replace(/oms_[A-Za-z0-9_-]{8,}/g, '[redacted-session]');
+  s = s.replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted-key]');
+  s = s.replace(/[A-Za-z0-9_-]{40,}/g, function (m) {
+    return /script\.google\.com|googleusercontent\.com|workers\.dev/i.test(s) ? m : m.slice(0, 8) + '…';
+  });
+  return s.trim().slice(0, 320) || 'An unexpected error occurred.';
+}
+
+function isAllowedPlayerHost_(rawUrl) {
+  var s = String(rawUrl || '').trim();
+  if (!s) return false;
+  var m = s.match(/^https:\/\/([a-z0-9.-]+)(?::\d+)?(?:\/|$|\?|#)/i);
+  if (!m) return false;
+  var host = String(m[1] || '').toLowerCase().replace(/\.$/, '');
+  if (!host || host === 'localhost' || /^\d+\.\d+\.\d+\.\d+$/.test(host)) return false;
+  for (var i = 0; i < ALLOWED_PLAYER_HOSTS_.length; i++) {
+    var allow = ALLOWED_PLAYER_HOSTS_[i];
+    if (host === allow || host.endsWith('.' + allow)) return true;
+  }
+  return false;
+}
+
+function ensureHiddenSystemSheet_(ss, sheetName, headers) {
+  if (!ss) return null;
+  var sheet = ss.getSheetByName(sheetName);
+  if (!sheet && typeof ss.insertSheet === 'function') {
+    sheet = ss.insertSheet(sheetName);
+    if (headers && headers.length) {
+      sheet.getRange(1, 1, 1, headers.length).setValues([headers]);
+      try {
+        if (typeof sheet.setFrozenRows === 'function') sheet.setFrozenRows(1);
+        var hdr = sheet.getRange(1, 1, 1, headers.length);
+        if (typeof hdr.setFontWeight === 'function') hdr.setFontWeight('bold');
+      } catch (_hErr) {}
+    }
+    try {
+      if (typeof sheet.hideSheet === 'function') sheet.hideSheet();
+    } catch (_hideErr) {}
+  }
+  return sheet || null;
+}
+
+function appendAuditLog_(action, target, status, detail, explicitActor) {
+  try {
+    if (typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.getActiveSpreadsheet !== 'function') return false;
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return false;
+    var sheet = ensureHiddenSystemSheet_(ss, AUDIT_LOG_SHEET_NAME_, AUDIT_LOG_HEADERS_);
+    if (!sheet) return false;
+    var actorEmail = (explicitActor && explicitActor.gmail) || (AUTH_CONTEXT_ && AUTH_CONTEXT_.gmail) || 'anonymous';
+    var actorRole = (explicitActor && explicitActor.role) || (AUTH_CONTEXT_ && AUTH_CONTEXT_.role) || 'anonymous';
+    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    var safeDetail = redactInternalError_(detail || '').slice(0, 240);
+    sheet.getRange(nextRow, 1, 1, AUDIT_LOG_HEADERS_.length).setValues([[
+      new Date().toISOString(),
+      sanitizeSheetFormulaText_(String(actorEmail).slice(0, 120)),
+      sanitizeSheetFormulaText_(String(actorRole).slice(0, 24)),
+      sanitizeSheetFormulaText_(String(action || '').slice(0, 64)),
+      sanitizeSheetFormulaText_(String(target || '').slice(0, 120)),
+      sanitizeSheetFormulaText_(String(status || 'ok').slice(0, 24)),
+      sanitizeSheetFormulaText_(safeDetail),
+    ]]);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+function appendErrorLog_(action, code, message) {
+  try {
+    if (typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.getActiveSpreadsheet !== 'function') return false;
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return false;
+    var sheet = ensureHiddenSystemSheet_(ss, ERROR_LOG_SHEET_NAME_, ERROR_LOG_HEADERS_);
+    if (!sheet) return false;
+    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    var actorEmail = (AUTH_CONTEXT_ && AUTH_CONTEXT_.gmail) || 'anonymous';
+    sheet.getRange(nextRow, 1, 1, ERROR_LOG_HEADERS_.length).setValues([[
+      new Date().toISOString(),
+      sanitizeSheetFormulaText_(String(action || CURRENT_ACTION_ || 'unknown').slice(0, 64)),
+      sanitizeSheetFormulaText_(String(actorEmail).slice(0, 120)),
+      sanitizeSheetFormulaText_(String(code || 'error').slice(0, 48)),
+      sanitizeSheetFormulaText_(redactInternalError_(message || '')),
+    ]]);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+function requireUser_(actionLabel) {
+  if (!AUTH_CONTEXT_ || !AUTH_CONTEXT_.authenticated) {
+    appendAuditLog_(actionLabel || CURRENT_ACTION_ || 'unknown', 'auth', 'denied', 'Missing authenticated user context');
+    throw makeError_('Unauthorized: please sign in with Google.', 'unauthorized', 401);
+  }
+  return AUTH_CONTEXT_;
+}
+
+function runSecuritySelfTest() {
+  requireAdmin_('runSecuritySelfTest');
+  var formulaBlocked = sanitizeSheetFormulaText_('=IMPORTXML("x","y")').charAt(0) === "'" &&
+    sanitizeSheetFormulaText_('+1+1').charAt(0) === "'" &&
+    sanitizeSheetFormulaText_('@SUM(A1)').charAt(0) === "'";
+  var hostCheckGood = isAllowedPlayerHost_('https://megaplay.buzz/embed/123');
+  var hostCheckBad = !isAllowedPlayerHost_('https://evil.example.com/phish') &&
+    !isAllowedPlayerHost_('javascript:alert(1)') &&
+    !isAllowedPlayerHost_('http://localhost/admin');
+  var redacted = redactInternalError_('Boom oms_secret1234567890\n    at secretFn (Code.gs:99:1)');
+  var noLeak = redacted.indexOf('oms_secret') === -1 && redacted.indexOf('Code.gs:99') === -1;
+  appendAuditLog_('runSecuritySelfTest', 'security', 'ok', 'formula=' + formulaBlocked + ' host=' + (hostCheckGood && hostCheckBad) + ' redact=' + noLeak);
+  return {
+    ok: Boolean(formulaBlocked && hostCheckGood && hostCheckBad && noLeak),
+    success: true,
+    checks: {
+      formulaInjectionBlocked: formulaBlocked,
+      playerHostAllowlistGood: hostCheckGood,
+      playerHostAllowlistBlocksBad: hostCheckBad,
+      errorRedactionActive: noLeak,
+      adminOnlyGateActive: true,
+      allowedHostCount: ALLOWED_PLAYER_HOSTS_.length,
+    },
+    checkedAt: new Date().toISOString(),
+  };
+}
 
 var APP_USERS_HEADERS_ = [
   'gmail',
@@ -1951,6 +2126,7 @@ var ADMIN_ONLY_ACTIONS_ = {
   omniverseSyncMetadataIds: true,
   getMetadataIds: true,
   omniverseGetMetadataIds: true,
+  runSecuritySelfTest: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -2205,7 +2381,7 @@ function sanitizeDisplayName_(raw) {
   if (clean.length > 32) {
     clean = clean.slice(0, 32).trim();
   }
-  return clean;
+  return clean.replace(/^[=+\-@]+/, '').trim() || 'User';
 }
 
 function safeSheetNameSegment_(raw, maxLen) {
@@ -2660,6 +2836,7 @@ function handleAuthGoogleSignIn_(payload) {
         sheetName: APP_CONFIG.SHEET_NAME,
         proxyAllowed: true,
       });
+      appendAuditLog_('login', APP_CONFIG.SHEET_NAME, 'ok', 'admin_google_signin', { gmail: verifiedGmail, role: 'admin' });
       return Object.assign(
         { ok: true, success: true, needsOnboarding: false, duplicateAdminTabs: duplicateTabs, authDiag: authDiag },
         adminIssued
@@ -2685,6 +2862,7 @@ function handleAuthGoogleSignIn_(payload) {
 
     var userDiag = buildAuthDiag_(verifiedGmail, false, existing.sheetName, adminInfo);
     var issued = issueSessionForUser_(ss, existing);
+    appendAuditLog_('login', existing.sheetName, 'ok', 'user_google_signin', { gmail: verifiedGmail, role: 'user' });
     return Object.assign({ ok: true, success: true, needsOnboarding: false, authDiag: userDiag }, issued);
   });
 }
@@ -2981,6 +3159,7 @@ function setUserProxyAccess(gmail, allowed) {
       lastActiveAt: new Date().toISOString(),
     });
     writeAppUserRow_(found.sheet, found.row.rowNumber, updated);
+    appendAuditLog_('forceSignOutUser', targetEmail, 'ok', 'session_revoked');
     return {
       ok: true,
       success: true,
@@ -3007,6 +3186,7 @@ function forceSignOutUser(gmail) {
       lastActiveAt: new Date().toISOString(),
     });
     writeAppUserRow_(found.sheet, found.row.rowNumber, updated);
+    appendAuditLog_('forceSignOutUser', targetEmail, 'ok', 'session_revoked');
     return {
       ok: true,
       success: true,
@@ -3041,6 +3221,7 @@ function peekUserWatchlist(gmail) {
       if (rec) records.push(rec);
     } catch (_rErr) {}
   }
+  appendAuditLog_('view_as', targetEmail, 'ok', 'read_only_peek:' + tabName);
   return {
     ok: true,
     success: true,
@@ -3108,6 +3289,7 @@ function setUserAccessStatus(gmail, status) {
       lastActiveAt: new Date().toISOString(),
     });
     writeAppUserRow_(found.sheet, found.row.rowNumber, updatedRec);
+    appendAuditLog_('setUserAccessStatus', targetEmail, 'ok', 'status=' + normalizedStatus);
     return {
       ok: true,
       success: true,
@@ -3129,8 +3311,10 @@ function doGet(e) {
   var wantsJson = String(params.mode || '').toLowerCase() === 'json' || Boolean(params.action);
   if (wantsJson) {
     var prevCtx = AUTH_CONTEXT_;
+    var prevAction = CURRENT_ACTION_;
     try {
       var action = String(params.action || 'diagnostics').trim();
+      CURRENT_ACTION_ = action;
       AUTH_CONTEXT_ = resolveRequestAuth_(e, params, action);
       if (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'admin' && params && typeof params === 'object') {
         delete params.sheetName;
@@ -3146,6 +3330,7 @@ function doGet(e) {
       return jsonErrorOutput_(err);
     } finally {
       AUTH_CONTEXT_ = prevCtx;
+      CURRENT_ACTION_ = prevAction;
     }
   }
   return renderHtmlTracker_(e);
@@ -3156,12 +3341,14 @@ function doGet(e) {
  */
 function doPost(e) {
   var prevCtx = AUTH_CONTEXT_;
+  var prevAction = CURRENT_ACTION_;
   try {
     var payload = parsePostPayload_(e);
     var action = String(payload.action || '').trim();
     if (!action) {
       throw makeError_("Missing required 'action' field in POST payload.", 'validation_rule_error', 422);
     }
+    CURRENT_ACTION_ = action;
     AUTH_CONTEXT_ = resolveRequestAuth_(e, payload, action);
     if (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'admin' && payload && typeof payload === 'object') {
       delete payload.sheetName;
@@ -3177,6 +3364,7 @@ function doPost(e) {
     return jsonErrorOutput_(err);
   } finally {
     AUTH_CONTEXT_ = prevCtx;
+    CURRENT_ACTION_ = prevAction;
   }
 }
 
@@ -3279,6 +3467,13 @@ function dispatchAction_(action, payload) {
       return peekUserWatchlist(args ? args[0] : (payload && payload.gmail));
     case 'getAdminActivityFeed':
       return getAdminActivityFeed();
+    case 'runSecuritySelfTest':
+      return runSecuritySelfTest();
+    case 'checkPlayerHost':
+      return {
+        ok: true,
+        allowed: isAllowedPlayerHost_(args ? args[0] : (payload && payload.url)),
+      };
     case 'ping':
     case 'mobilePing':
       return {
@@ -4482,13 +4677,18 @@ function jsonOutput_(obj) {
 
 function jsonErrorOutput_(err) {
   var errCode = (err && err.code) || 'apps_script_error';
+  var statusCode = (err && err.statusCode) || 400;
+  var safeMsg = redactInternalError_(err && err.message ? err.message : String(err));
+  if (statusCode >= 500 || (statusCode !== 401 && statusCode !== 403 && statusCode !== 422)) {
+    appendErrorLog_(CURRENT_ACTION_ || 'unknown', errCode, err && err.message ? err.message : String(err));
+  }
   return jsonOutput_({
     ok: false,
     success: false,
-    error: err && err.message ? err.message : String(err),
+    error: safeMsg,
     code: errCode,
     error_code: errCode,
-    status_code: (err && err.statusCode) || 400,
+    status_code: statusCode,
     context: (err && err.context) || {},
   });
 }
