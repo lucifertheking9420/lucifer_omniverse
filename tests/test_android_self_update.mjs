@@ -516,8 +516,9 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   assert.equal(emptyHtml.includes('id="adm-rel-name"'), false);
   assert.equal(emptyHtml.includes('id="adm-rel-code"'), false);
   assert.equal(emptyHtml.includes('id="adm-rel-url"'), false);
-  assert.ok(emptyHtml.includes('No published GitHub Releases with'));
-  assert.ok(emptyHtml.includes('lucifer-omniverse.apk'));
+  assert.ok(emptyHtml.includes('No published GitHub Releases found yet.'));
+  assert.ok(emptyHtml.includes('This Phone: v1.0.0'));
+  assert.ok(emptyHtml.includes('Live for Everyone: None'));
 
   // Real published GitHub releases populate dropdown with Patch label on v1.1.1 and keep v1.1.0 + v1.0.0 selectable
   ctx.mod.AppUpdater._applyStatePayload({
@@ -562,16 +563,21 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
     ],
   }, { versionCode: 1, versionName: '1.0.0' });
   const relHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
+  assert.ok(relHtml.includes('This Phone: v1.0.0'));
+  assert.ok(relHtml.includes('Live for Everyone: None'));
+  assert.ok(relHtml.includes('Select Version'));
   assert.ok(relHtml.includes('id="adm-rel-select"'));
+  assert.ok(relHtml.includes('id="adm-rel-sync-btn"'));
   assert.ok(relHtml.includes('v1.1.1 (code 3) • Dec 26 • Patch — Canary'));
   assert.ok(relHtml.includes('v1.1.0 (code 2) • Dec 26'));
   assert.ok(relHtml.includes('v1.0.0 (code 1) • Dec 26'));
-  assert.ok(relHtml.includes('Stage Canary (Admin Only)'));
-  assert.ok(relHtml.includes('Promote Canary to Stable'));
-  assert.ok(relHtml.includes('Clear Canary'));
+  assert.ok(relHtml.includes('Install on My Phone'));
+  assert.ok(relHtml.includes('Mark as Working (Release to Everyone)'));
+  assert.equal(relHtml.includes('Stage Canary'), false);
+  assert.equal(relHtml.includes('Clear Canary'), false);
+  assert.equal(relHtml.includes('Promote Canary to Stable'), false);
   assert.equal(relHtml.includes('Set as Stable (All Users)'), false);
-  assert.ok(relHtml.includes('Install on This Phone'));
-  assert.ok(relHtml.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
+  assert.ok(relHtml.includes('higher-versionCode hotfix'));
 
   // Code.gs registers syncGitHubReleases & clearCanaryRelease strictly as admin-only
   const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');

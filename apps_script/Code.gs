@@ -11862,7 +11862,7 @@ function setStableVersion(entryOrVersionCode) {
     nextHistory = pushReleaseHistory_(nextHistory, target, 'stable');
     var saved = writeAndroidReleaseState_({
       stable: target,
-      canary: st.canary,
+      canary: null,
       history: nextHistory,
     });
     var gh = sortAndroidReleases_(fetchGitHubReleasesList_(false));

@@ -5851,16 +5851,18 @@
                   self._needsPermission = true;
                   self._message = res.message || "Allow 'Install unknown apps' for Lucifer Omniverse, then tap Update Now again.";
                 } else if (res && res.started) {
-                  self._message = res.checksumVerified
-                    ? "Checksum verified. Installer opened."
-                    : "Download complete. Installer opened.";
+                  self._message = (res.checksumVerified
+                    ? "Checksum verified. Installer opened. "
+                    : "Download complete. Installer opened. ") +
+                    "If you saw 'package conflicts', uninstall the older build once and install this APK cleanly.";
                 }
                 self._rerenderViews();
                 return res;
               })
               .catch(function (err) {
                 self._downloading = false;
-                self._error = (err && err.message) ? err.message : "Update download failed.";
+                var baseErr = (err && err.message) ? err.message : "Update download failed.";
+                self._error = baseErr + " If you saw 'package conflicts', uninstall the older build once and install this APK cleanly.";
                 self._message = "";
                 self._rerenderViews();
                 return null;
@@ -6007,15 +6009,15 @@
           },
           renderAdminReleaseHtml: function () {
             if (!this.isAdminReleaseControlVisible()) return '';
-            var canary = this._canary;
             var stable = this._stable;
-            var inst = this._installed || { versionCode: 1, versionName: "1.0.0" };
+            var canary = this._canary;
+            var inst = this._installed || { versionCode: 0, versionName: "—" };
             var rels = Array.isArray(this._releases) ? this._releases.slice() : [];
             var self = this;
-            var fmtVer = function (obj) {
+            var fmtShortVer = function (obj) {
               if (!obj || !obj.versionCode) return "None";
               var nm = String(obj.versionName || "").replace(/^v/i, "") || String(obj.versionCode);
-              return "v" + nm + " (code " + obj.versionCode + ")";
+              return "v" + nm;
             };
 
             var selKey = this._selectedReleaseKey;
@@ -6034,48 +6036,36 @@
               return '<option value="' + esc(k) + '"' + (k === selKey ? ' selected' : '') + '>' + esc(self._formatReleaseOption(r, stable, canary)) + '</option>';
             }).join("");
 
-            var canaryActions = canary
-              ? ('<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px;">' +
-                '<button id="adm-rel-promote-canary-btn" type="button" class="omni-btn omni-btn-primary"' + (this._busyAdmin ? ' disabled' : '') + '>Promote Canary to Stable</button>' +
-                '<button id="adm-rel-clear-canary-btn" type="button" class="omni-btn omni-btn-danger"' + (this._busyAdmin ? ' disabled' : '') + '>Clear Canary</button>' +
-                '</div>')
-              : '';
-
-            var pickerBody = rels.length
+            var controlsHtml = rels.length
               ? (
-                '<label style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Release (Admin Only • Published GitHub Releases)</label>' +
-                '<select id="adm-rel-select" class="omni-select" style="width:100%;margin-bottom:8px;">' + histOptionsHtml + '</select>' +
-                (selected && selected.changelog ? '<div style="font-size:11px;color:#cbd5e1;margin-bottom:8px;line-height:1.45;white-space:pre-line;">' + esc(selected.changelog) + '</div>' : '') +
-                (selected && selected.sha256 ? '<div style="font-size:10px;color:#94a3b8;margin-bottom:10px;font-family:monospace;word-break:break-all;">SHA-256: ' + esc(selected.sha256.slice(0, 16)) + '…' + esc(selected.sha256.slice(-8)) + '</div>' : '') +
+                '<label for="adm-rel-select" style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Version</label>' +
+                '<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">' +
+                '<select id="adm-rel-select" class="omni-select" style="flex:1;min-width:0;">' + histOptionsHtml + '</select>' +
+                '<button id="adm-rel-sync-btn" type="button" class="omni-btn" aria-label="Refresh from GitHub" title="Refresh from GitHub" style="min-height:42px;min-width:42px;padding:0;flex-shrink:0;"' + (this._busyAdmin ? ' disabled' : '') + '>↻</button>' +
+                '</div>' +
                 (this._downloading ? '<div class="omni-dl-bar" style="margin-bottom:10px;"><div class="omni-dl-fill" style="width:' + esc(this._progressPct || 0) + '%;"></div></div>' : '') +
-                '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
-                '<button id="adm-rel-stage-canary-btn" type="button" class="omni-btn omni-btn-primary"' + (this._busyAdmin ? ' disabled' : '') + '>Stage Canary (Admin Only)</button>' +
-                '<button id="adm-rel-install-sel" type="button" class="omni-btn"' + (this._downloading ? ' disabled' : '') + '>Install on This Phone</button>' +
+                '<div style="display:grid;gap:8px;margin-bottom:10px;">' +
+                '<button id="adm-rel-install-sel" type="button" class="omni-btn omni-btn-primary" style="width:100%;"' + (this._downloading ? ' disabled' : '') + '>Install on My Phone</button>' +
+                '<button id="adm-rel-release-btn" type="button" class="omni-btn" style="width:100%;"' + (this._busyAdmin ? ' disabled' : '') + '>Mark as Working (Release to Everyone)</button>' +
                 '</div>'
               )
               : (
-                '<div style="font-size:12px;color:#fde68a;background:rgba(120,53,15,0.22);border:1px solid rgba(251,191,36,0.35);padding:10px;border-radius:10px;margin-bottom:10px;">' +
-                'No published GitHub Releases with <strong>lucifer-omniverse.apk</strong> found yet. Push a version tag (e.g. <code>git tag v1.1.1 &amp;&amp; git push origin v1.1.1</code>) to build and publish automatically, then tap <strong>↻ Sync GitHub</strong>.' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#fde68a;background:rgba(120,53,15,0.22);border:1px solid rgba(251,191,36,0.35);padding:10px;border-radius:10px;margin-bottom:10px;">' +
+                '<span>No published GitHub Releases found yet.</span>' +
+                '<button id="adm-rel-sync-btn" type="button" class="omni-btn" aria-label="Refresh from GitHub" style="min-height:36px;min-width:36px;padding:0;flex-shrink:0;"' + (this._busyAdmin ? ' disabled' : '') + '>↻</button>' +
                 '</div>'
               );
 
             return (
-              (this._message ? '<div class="omni-sprint-card" style="border-color:rgba(34,211,238,0.45);font-size:12px;color:#a5f3fc;">' + esc(this._message) + '</div>' : '') +
-              (this._error ? '<div class="omni-sprint-card" style="border-color:rgba(225,29,72,0.55);font-size:12px;color:#fda4af;">' + esc(this._error) + '</div>' : '') +
               '<div class="omni-sprint-card" style="border-color:rgba(34,211,238,0.28);">' +
-              '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
-              '<strong>Admin Release Control</strong>' +
-              '<span class="omni-badge">This Phone: ' + esc(fmtVer(inst)) + '</span></div>' +
-              '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;">' +
-              '<div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);"><div style="color:#94a3b8;font-size:10px;">STABLE (ALL USERS)</div><div style="font-weight:800;margin-top:2px;">' + esc(fmtVer(stable)) + '</div></div>' +
-              '<div style="padding:8px 10px;border-radius:10px;background:rgba(225,29,72,0.08);border:1px solid rgba(225,29,72,0.25);"><div style="color:#fda4af;font-size:10px;">CANARY (ADMIN)</div><div style="font-weight:800;margin-top:2px;">' + esc(canary ? fmtVer(canary) : "None") + '</div></div>' +
-              '</div>' + canaryActions + '</div>' +
-              '<div class="omni-sprint-card">' +
-              '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
-              '<strong>Select Release</strong>' +
-              '<button id="adm-rel-sync-btn" type="button" class="omni-btn" style="min-height:32px;padding:4px 10px;font-size:11px;"' + (this._busyAdmin ? ' disabled' : '') + '>↻ Sync GitHub</button></div>' +
-              pickerBody +
-              '<div style="font-size:11px;color:#fde68a;background:rgba(120,53,15,0.28);border:1px solid rgba(251,191,36,0.4);padding:8px 10px;border-radius:10px;">' + esc(this._downgradeNote) + '</div>' +
+              '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">' +
+              '<span class="omni-badge">This Phone: ' + esc(fmtShortVer(inst)) + '</span>' +
+              '<span class="omni-badge" style="border-color:rgba(52,211,153,0.45);color:#6ee7b7;">Live for Everyone: ' + esc(fmtShortVer(stable)) + '</span>' +
+              '</div>' +
+              (this._message ? '<div style="font-size:12px;color:#a5f3fc;background:rgba(34,211,238,0.10);border:1px solid rgba(34,211,238,0.3);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._message) + '</div>' : '') +
+              (this._error ? '<div style="font-size:12px;color:#fda4af;background:rgba(225,29,72,0.12);border:1px solid rgba(225,29,72,0.4);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._error) + '</div>' : '') +
+              controlsHtml +
+              '<div style="font-size:11px;color:#94a3b8;line-height:1.4;">Rolling back to a lower versionCode requires uninstalling or publishing a higher-versionCode hotfix.</div>' +
               '</div>'
             );
           },
@@ -6092,17 +6082,6 @@
             };
             var syncBtn = doc.getElementById("adm-rel-sync-btn");
             if (syncBtn) syncBtn.onclick = function () { void self.syncReleases(); };
-            var clearCanaryBtn = doc.getElementById("adm-rel-clear-canary-btn");
-            if (clearCanaryBtn) clearCanaryBtn.onclick = function () {
-              if (typeof win.confirm === "function" && !win.confirm("Clear the currently staged canary release?")) return;
-              void self.clearCanary();
-            };
-            var promCanaryBtn = doc.getElementById("adm-rel-promote-canary-btn");
-            if (promCanaryBtn) promCanaryBtn.onclick = function () {
-              if (!self._canary) return;
-              if (typeof win.confirm === "function" && !win.confirm("Promote canary v" + (self._canary.versionName || self._canary.versionCode) + " (code " + self._canary.versionCode + ") to Stable for ALL Android users?")) return;
-              void self.promoteCanary();
-            };
             var sel = doc.getElementById("adm-rel-select");
             if (sel) {
               sel.onchange = function () {
@@ -6110,30 +6089,18 @@
                 self._rerenderViews();
               };
             }
-            var stageCanaryBtn = doc.getElementById("adm-rel-stage-canary-btn");
-            if (stageCanaryBtn) stageCanaryBtn.onclick = function () {
-              var item = getSelected();
-              if (!item) return;
-              void self.publishCanary({
-                versionCode: Number(item.versionCode),
-                versionName: String(item.versionName || "").replace(/^v/i, ""),
-                apkUrl: String(item.apkUrl || ""),
-                sha256: String(item.sha256 || ""),
-                changelog: String(item.changelog || ""),
-              });
-            };
             var instSel = doc.getElementById("adm-rel-install-sel");
             if (instSel) instSel.onclick = function () {
               var item = getSelected();
               if (item) void self.startUpdate(item);
             };
-            var promSel = doc.getElementById("adm-rel-promote-sel");
-            if (promSel) promSel.onclick = function () {
+            var releaseBtn = doc.getElementById("adm-rel-release-btn");
+            if (releaseBtn) releaseBtn.onclick = function () {
               var item = getSelected();
               if (!item) return;
               var curCode = self._stable ? Number(self._stable.versionCode || 0) : 0;
-              var warn = Number(item.versionCode) < curCode ? ("\n\nWarning: " + self._downgradeNote) : "";
-              if (typeof win.confirm === "function" && !win.confirm("Set v" + (item.versionName || item.versionCode) + " (code " + item.versionCode + ") as Stable for ALL Android users?" + warn)) return;
+              var warn = Number(item.versionCode) < curCode ? "\n\nWarning: Rolling back to a lower versionCode requires uninstalling or publishing a higher-versionCode hotfix." : "";
+              if (typeof win.confirm === "function" && !win.confirm("Release v" + (item.versionName || item.versionCode) + " (code " + item.versionCode + ") to Everyone?" + warn)) return;
               void self.promoteVersionToStable({
                 versionCode: Number(item.versionCode),
                 versionName: String(item.versionName || "").replace(/^v/i, ""),
