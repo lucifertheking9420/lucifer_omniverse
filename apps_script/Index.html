@@ -10892,6 +10892,45 @@
           _hooks: {},
           configure: function (hooks) {
             this._hooks = hooks || {};
+            this.runOneTimeAuthRouteMigration();
+          },
+          runOneTimeAuthRouteMigration: function () {
+            try {
+              var ls = win && win.localStorage;
+              if (!ls) return;
+              if (ls.getItem("omniverse_auth_route_reset_v2") === "1") return;
+              // Clear ONLY stale non-admin/Watchlist_* bootstrap & tab cache keys;
+              // NEVER touch /exec, Worker URL, PROXY_TOKEN, or TMDB_API_KEY
+              var staleTab = Boolean(ls.getItem("omniverse_active_tab") || ls.getItem("omniverse_sheet_name"));
+              ls.removeItem("omniverse_active_tab");
+              ls.removeItem("omniverse_sheet_name");
+              var profRaw = ls.getItem("lucifer_mobile_user_profile") || "";
+              var profStale = false;
+              if (profRaw) {
+                try {
+                  var prof = JSON.parse(profRaw);
+                  profStale = Boolean(prof && ((prof.role && prof.role !== "admin") || /^Watchlist_/i.test(String(prof.sheetName || ""))));
+                } catch (_pe) { profStale = true; }
+              }
+              [
+                "omniverse_bootstrap_cache_v1",
+                "omniverse_movies_bootstrap_cache_v1",
+                "omniverse:bootstrap:v1",
+                "omniverse:movies:bootstrap:v1",
+              ].forEach(function (k) {
+                var raw = ls.getItem(k);
+                if (!raw) return;
+                if (staleTab || profStale) { ls.removeItem(k); return; }
+                try {
+                  var parsed = JSON.parse(raw);
+                  var cu = parsed && (parsed.user || (parsed.data && parsed.data.user));
+                  if ((cu && cu.role && cu.role !== "admin") || (cu && /^Watchlist_/i.test(String(cu.sheetName || "")))) {
+                    ls.removeItem(k);
+                  }
+                } catch (_ce) {}
+              });
+              ls.setItem("omniverse_auth_route_reset_v2", "1");
+            } catch (_migErr) {}
           },
           getOverlay: function () {
             return win && win.document ? win.document.getElementById("auth-gate-overlay") : null;
@@ -11119,15 +11158,23 @@
             try {
               var ls = win.localStorage;
               if (ls) {
-                ["omniverse:bootstrap:v1", "omniverse:movies:bootstrap:v1"].forEach(function (k) {
+                [
+                  "omniverse_bootstrap_cache_v1",
+                  "omniverse_movies_bootstrap_cache_v1",
+                  "omniverse:bootstrap:v1",
+                  "omniverse:movies:bootstrap:v1",
+                ].forEach(function (k) {
                   var raw = ls.getItem(k);
                   if (!raw) return;
                   var parsed = JSON.parse(raw);
                   var cachedUser = parsed && (parsed.user || (parsed.data && parsed.data.user));
-                  if (cachedUser && cachedUser.role && cachedUser.role !== "admin") {
+                  var cachedSheet = (cachedUser && cachedUser.sheetName) || "";
+                  if ((cachedUser && cachedUser.role && cachedUser.role !== "admin") || /^Watchlist_/i.test(cachedSheet)) {
                     ls.removeItem(k);
                   }
                 });
+                ls.removeItem("omniverse_active_tab");
+                ls.removeItem("omniverse_sheet_name");
               }
             } catch (_lsErr) {}
             if (win.OmniverseModules && win.OmniverseModules.AdminConsole) {

@@ -1461,16 +1461,25 @@ test('Admin-first Google Sign-In auto-repairs drifted App Users row, skips onboa
 
   const tabsBefore = Array.from(sheets.keys()).sort();
 
-  // 1. getAuthConfig exposes isAdminConfigured: true without leaking any email
+  // 1. getAuthConfig exposes isAdminConfigured + adminEmailSource without leaking any email
   const cfg = callPost({ action: 'getAuthConfig' });
   assert.equal(cfg.isAdminConfigured, true);
+  assert.equal(cfg.adminEmailSource, 'script_property');
   assert.equal(JSON.stringify(cfg).toLowerCase().includes('owner@gmail.com'), false);
 
   // 2. Existing drifted session token auto-repairs row to role='admin', Active, 'Anime Watchlist'
-  const repairedBoot = callPost({ action: 'bootstrap', bypassCache: true }, { 'X-Session-Token': driftedToken });
+  //    and ignores client-supplied sheetName override
+  const repairedBoot = callPost(
+    { action: 'bootstrap', bypassCache: true, sheetName: 'Watchlist_Owner_owner' },
+    { 'X-Session-Token': driftedToken }
+  );
   assert.equal(repairedBoot.ok, true);
   assert.equal(repairedBoot.user.role, 'admin');
   assert.equal(repairedBoot.user.sheetName, 'Anime Watchlist');
+  assert.equal(repairedBoot.authDiag.resolvedEmail, 'owner@gmail.com');
+  assert.equal(repairedBoot.authDiag.adminEmailSource, 'script_property');
+  assert.equal(repairedBoot.authDiag.isAdmin, true);
+  assert.equal(repairedBoot.authDiag.targetSheetName, 'Anime Watchlist');
   assert.equal(repairedBoot.records[0].name, 'Black Clover');
   assert.equal(appUsersRows[1][2], 'admin');
   assert.equal(appUsersRows[1][3], 'Active');
@@ -1509,9 +1518,41 @@ test('Admin-first Google Sign-In auto-repairs drifted App Users row, skips onboa
   assert.equal(sheets.has('Watchlist_Owner_owner'), true);
   assert.equal(sheets.has('Watchlist_Alex_alex_friend'), true);
 
-  // 7. MobileApiClient normalizes admin sheetName to 'Anime Watchlist' on saveSession/getUserProfile
-  const { win } = loadMobileBridgeContext();
+  // 7. MobileApiClient one-time migration clears ONLY stale bootstrap/tab cache & preserves all credentials
+  const { win, lsStore } = loadMobileBridgeContext({
+    storage: {
+      lucifer_mobile_exec_url: 'https://script.google.com/macros/s/AKfycbTest123/exec',
+      lucifer_mobile_proxy_url: 'https://lucifer-hls-proxy.test.workers.dev',
+      lucifer_mobile_proxy_token: 'keep-proxy-tok',
+      lucifer_mobile_tmdb_api_key: 'keep-tmdb-key',
+      omniverse_bootstrap_cache_v1: '{"stale":true}',
+      omniverse_active_tab: 'Watchlist_Owner_owner',
+    },
+  });
+  assert.equal(lsStore.has('omniverse_bootstrap_cache_v1'), false);
+  assert.equal(lsStore.has('omniverse_active_tab'), false);
+  assert.equal(lsStore.get('omniverse_auth_route_reset_v2'), '1');
+  assert.equal(lsStore.get('lucifer_mobile_exec_url'), 'https://script.google.com/macros/s/AKfycbTest123/exec');
+  assert.equal(lsStore.get('lucifer_mobile_proxy_url'), 'https://lucifer-hls-proxy.test.workers.dev');
+  assert.equal(lsStore.get('lucifer_mobile_proxy_token'), 'keep-proxy-tok');
+  assert.equal(lsStore.get('lucifer_mobile_tmdb_api_key'), 'keep-tmdb-key');
   win.MobileApiClient.saveSession('tok-adm', { gmail: 'owner@gmail.com', role: 'admin', status: 'Blocked', sheetName: 'Watchlist_Owner_owner' });
   assert.equal(win.MobileApiClient.getUserProfile().sheetName, 'Anime Watchlist');
   assert.equal(win.MobileApiClient.getUserProfile().status, 'Active');
+
+  // 8. spreadsheet_owner fallback resolves admin even when ADMIN_EMAIL and Session return empty
+  delete propsStore.ADMIN_EMAIL;
+  const origGetSheetObj = sandbox.SpreadsheetApp.getActiveSpreadsheet;
+  sandbox.SpreadsheetApp.getActiveSpreadsheet = () => Object.assign(origGetSheetObj(), {
+    getOwner: () => ({ getEmail: () => 'Owner@Gmail.com' }),
+  });
+  const ownerCfg = callPost({ action: 'getAuthConfig' });
+  assert.equal(ownerCfg.isAdminConfigured, true);
+  assert.equal(ownerCfg.adminEmailSource, 'spreadsheet_owner');
+  const ownerSignIn = callPost({ action: 'authGoogleSignIn', idToken: 'hdr.owner.sig' });
+  assert.equal(ownerSignIn.ok, true);
+  assert.equal(ownerSignIn.user.role, 'admin');
+  assert.equal(ownerSignIn.authDiag.adminEmailSource, 'spreadsheet_owner');
+  assert.equal(ownerSignIn.authDiag.targetSheetName, 'Anime Watchlist');
+  assert.equal(ownerSignIn.authDiag.isAdmin, true);
 });

@@ -1997,14 +1997,16 @@ function getConfiguredGoogleClientIds_() {
   }
 }
 
-function getAdminEmails_() {
+function getAdminResolutionInfo_(optionalSs) {
   var seen = {};
   var out = [];
-  function pushEmail(raw) {
+  var source = 'none';
+  function pushEmail(raw, srcLabel) {
     var clean = normalizeEmail_(raw);
     if (!clean || clean.indexOf('@') === -1 || seen[clean]) return;
     seen[clean] = true;
     out.push(clean);
+    if (source === 'none' && srcLabel) source = srcLabel;
   }
   try {
     if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function') {
@@ -2012,26 +2014,65 @@ function getAdminEmails_() {
         PropertiesService.getScriptProperties().getProperty(APP_CONFIG.ADMIN_EMAIL_PROP || 'ADMIN_EMAIL') || ''
       );
       if (rawProp) {
-        rawProp.split(/[,;\n]+/).forEach(pushEmail);
+        rawProp.split(/[,;\n]+/).forEach(function (em) {
+          pushEmail(em, 'script_property');
+        });
       }
     }
   } catch (_err) {}
   try {
     if (typeof Session !== 'undefined' && typeof Session.getEffectiveUser === 'function') {
-      pushEmail(Session.getEffectiveUser().getEmail());
+      pushEmail(Session.getEffectiveUser().getEmail(), 'session_effective_user');
     }
   } catch (_e2) {}
   try {
     if (typeof Session !== 'undefined' && typeof Session.getActiveUser === 'function') {
-      pushEmail(Session.getActiveUser().getEmail());
+      pushEmail(Session.getActiveUser().getEmail(), 'session_active_user');
     }
   } catch (_e3) {}
-  return out;
+  try {
+    // Reuse caller-supplied ss to avoid extra getActiveSpreadsheet() calls during batched bootstrap reads
+    var ss = optionalSs !== undefined
+      ? optionalSs
+      : (out.length === 0 && typeof SpreadsheetApp !== 'undefined' && typeof SpreadsheetApp.getActiveSpreadsheet === 'function'
+          ? SpreadsheetApp.getActiveSpreadsheet()
+          : null);
+    if (ss && typeof ss.getOwner === 'function') {
+      var owner = ss.getOwner();
+      if (owner && typeof owner.getEmail === 'function') {
+        pushEmail(owner.getEmail(), 'spreadsheet_owner');
+      }
+    }
+  } catch (_e4) {}
+  return {
+    emails: out,
+    primary: out.length > 0 ? out[0] : '',
+    source: source,
+  };
+}
+
+function getAdminEmails_() {
+  return getAdminResolutionInfo_().emails;
 }
 
 function getAdminEmail_() {
-  var list = getAdminEmails_();
-  return list.length > 0 ? list[0] : '';
+  return getAdminResolutionInfo_().primary;
+}
+
+function buildAuthDiag_(resolvedEmail, isAdmin, targetSheetName, adminInfo) {
+  var info = adminInfo || getAdminResolutionInfo_();
+  var diag = {
+    resolvedEmail: normalizeEmail_(resolvedEmail),
+    adminEmailSource: info.source,
+    isAdmin: Boolean(isAdmin),
+    targetSheetName: String(targetSheetName || ''),
+  };
+  try {
+    if (typeof Logger !== 'undefined' && typeof Logger.log === 'function') {
+      Logger.log('[OmniverseAuth] ' + JSON.stringify(diag));
+    }
+  } catch (_logErr) {}
+  return diag;
 }
 
 function isAdminEmail_(email) {
@@ -2571,6 +2612,7 @@ function handleGetAuthConfig_() {
   } catch (_err) {}
   // Strictly expose a single trimmed Web OAuth Client ID (never comma-separated)
   var webClientId = String(clientIds[0] || '').trim();
+  var adminInfo = getAdminResolutionInfo_();
   return {
     ok: true,
     success: true,
@@ -2579,7 +2621,8 @@ function handleGetAuthConfig_() {
     googleClientId: webClientId,
     clientIdCount: clientIds.length,
     hasGoogleClientId: clientIds.length > 0,
-    isAdminConfigured: getAdminEmails_().length > 0,
+    isAdminConfigured: adminInfo.emails.length > 0,
+    adminEmailSource: adminInfo.source,
     authRequired: clientIds.length > 0 || hasMobileKey,
   };
 }
@@ -2588,7 +2631,8 @@ function handleAuthGoogleSignIn_(payload) {
   var p = payload || {};
   var verified = verifyGoogleIdToken_(p.idToken || p.credential || '');
   var verifiedGmail = normalizeEmail_(verified.gmail);
-  var adminMatchedByEmail = isAdminEmail_(verifiedGmail);
+  var adminInfo = getAdminResolutionInfo_();
+  var adminMatchedByEmail = adminInfo.emails.some(function (em) { return constantTimeEqualStr_(verifiedGmail, em); });
 
   return withScriptLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -2601,9 +2645,10 @@ function handleAuthGoogleSignIn_(payload) {
 
     // Admin-first resolution: NEVER trigger onboarding, block, or tab provisioning for admin
     if (isAdmin) {
+      var authDiag = buildAuthDiag_(verifiedGmail, true, APP_CONFIG.SHEET_NAME, adminInfo);
       var duplicateTabs = [];
       try {
-        var adminList = getAdminEmails_();
+        var adminList = adminInfo.emails.slice();
         if (adminList.indexOf(verifiedGmail) === -1) adminList.push(verifiedGmail);
         duplicateTabs = findDuplicateAdminWatchlistTabs_(ss, adminList, existing ? [existing] : []);
       } catch (_dupErr) {}
@@ -2616,7 +2661,7 @@ function handleAuthGoogleSignIn_(payload) {
         proxyAllowed: true,
       });
       return Object.assign(
-        { ok: true, success: true, needsOnboarding: false, duplicateAdminTabs: duplicateTabs },
+        { ok: true, success: true, needsOnboarding: false, duplicateAdminTabs: duplicateTabs, authDiag: authDiag },
         adminIssued
       );
     }
@@ -2626,6 +2671,7 @@ function handleAuthGoogleSignIn_(payload) {
     }
 
     if (!existing || !existing.sheetName) {
+      var pendingDiag = buildAuthDiag_(verifiedGmail, false, '', adminInfo);
       return {
         ok: true,
         success: true,
@@ -2633,11 +2679,13 @@ function handleAuthGoogleSignIn_(payload) {
         gmail: verifiedGmail,
         suggestedName: verified.googleName || verifiedGmail.split('@')[0],
         role: 'user',
+        authDiag: pendingDiag,
       };
     }
 
+    var userDiag = buildAuthDiag_(verifiedGmail, false, existing.sheetName, adminInfo);
     var issued = issueSessionForUser_(ss, existing);
-    return Object.assign({ ok: true, success: true, needsOnboarding: false }, issued);
+    return Object.assign({ ok: true, success: true, needsOnboarding: false, authDiag: userDiag }, issued);
   });
 }
 
@@ -2646,7 +2694,8 @@ function handleAuthCompleteOnboarding_(payload) {
   var verified = verifyGoogleIdToken_(p.idToken || p.credential || '');
   var verifiedGmail = normalizeEmail_(verified.gmail);
   var displayName = sanitizeDisplayName_(p.displayName || p.name || '');
-  var adminMatchedByEmail = isAdminEmail_(verifiedGmail);
+  var adminInfo = getAdminResolutionInfo_();
+  var adminMatchedByEmail = adminInfo.emails.some(function (em) { return constantTimeEqualStr_(verifiedGmail, em); });
 
   return withScriptLock_(function () {
     var ss = SpreadsheetApp.getActiveSpreadsheet();
@@ -2658,6 +2707,7 @@ function handleAuthCompleteOnboarding_(payload) {
     var isAdmin = adminMatchedByEmail || Boolean(existing && existing.role === 'admin');
 
     if (isAdmin) {
+      var adminDiag = buildAuthDiag_(verifiedGmail, true, APP_CONFIG.SHEET_NAME, adminInfo);
       var adminIssued = issueSessionForUser_(ss, {
         gmail: verifiedGmail,
         displayName: displayName || (existing && existing.displayName) || verified.googleName || 'Admin',
@@ -2666,7 +2716,7 @@ function handleAuthCompleteOnboarding_(payload) {
         sheetName: APP_CONFIG.SHEET_NAME,
         proxyAllowed: true,
       });
-      return Object.assign({ ok: true, success: true, needsOnboarding: false }, adminIssued);
+      return Object.assign({ ok: true, success: true, needsOnboarding: false, authDiag: adminDiag }, adminIssued);
     }
 
     if (existing && existing.status === 'Blocked') {
@@ -2674,6 +2724,7 @@ function handleAuthCompleteOnboarding_(payload) {
     }
 
     var targetSheetName = (existing && existing.sheetName) || provisionUserWatchlistTab_(ss, displayName, verifiedGmail);
+    var userDiag = buildAuthDiag_(verifiedGmail, false, targetSheetName, adminInfo);
 
     var issued = issueSessionForUser_(ss, {
       gmail: verifiedGmail,
@@ -2682,7 +2733,7 @@ function handleAuthCompleteOnboarding_(payload) {
       status: 'Active',
       sheetName: targetSheetName,
     });
-    return Object.assign({ ok: true, success: true, needsOnboarding: false }, issued);
+    return Object.assign({ ok: true, success: true, needsOnboarding: false, authDiag: userDiag }, issued);
   });
 }
 
@@ -2819,6 +2870,7 @@ function resolveRequestAuth_(e, payloadOrParams, action) {
     if (!resolvedSheetName) {
       throw makeError_('User watchlist tab is not provisioned.', 'forbidden', 403);
     }
+    var sessionDiag = buildAuthDiag_(userRow.gmail, isAdmin, resolvedSheetName, getAdminResolutionInfo_(ss));
     return {
       authenticated: true,
       method: 'google_session',
@@ -2830,6 +2882,7 @@ function resolveRequestAuth_(e, payloadOrParams, action) {
       sheetName: resolvedSheetName,
       moviesSheetName: buildUserMoviesSheetName_(resolvedSheetName),
       userKey: isAdmin ? 'admin' : sha256Hex_(userRow.gmail).slice(0, 12),
+      authDiag: sessionDiag,
     };
   }
 
@@ -3079,6 +3132,10 @@ function doGet(e) {
     try {
       var action = String(params.action || 'diagnostics').trim();
       AUTH_CONTEXT_ = resolveRequestAuth_(e, params, action);
+      if (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'admin' && params && typeof params === 'object') {
+        delete params.sheetName;
+        delete params.sheet_name;
+      }
       if (ADMIN_ONLY_ACTIONS_[action]) requireAdmin_(action);
       enforceWriteRateLimit_(action);
       if (action === 'authSignOut') {
@@ -3106,6 +3163,10 @@ function doPost(e) {
       throw makeError_("Missing required 'action' field in POST payload.", 'validation_rule_error', 422);
     }
     AUTH_CONTEXT_ = resolveRequestAuth_(e, payload, action);
+    if (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'admin' && payload && typeof payload === 'object') {
+      delete payload.sheetName;
+      delete payload.sheet_name;
+    }
     if (ADMIN_ONLY_ACTIONS_[action]) requireAdmin_(action);
     enforceWriteRateLimit_(action);
     if (action === 'authSignOut') {
@@ -3462,13 +3523,17 @@ function handleBootstrap_(options) {
             displayName: AUTH_CONTEXT_.displayName,
             role: AUTH_CONTEXT_.role,
             status: AUTH_CONTEXT_.status,
-            sheetName: AUTH_CONTEXT_.sheetName,
+            sheetName: AUTH_CONTEXT_.role === 'admin' ? OMNIVERSE_CONFIG.ANIME_SHEET_TAB : AUTH_CONTEXT_.sheetName,
           }
         : cachedBoot.user;
+      var cachedDiag = (AUTH_CONTEXT_ && AUTH_CONTEXT_.authDiag)
+        ? AUTH_CONTEXT_.authDiag
+        : cachedBoot.authDiag;
       return Object.assign({}, cachedBoot, {
         cached: true,
         userWatchState: cachedUws,
         user: cachedUser,
+        authDiag: cachedDiag,
       });
     }
   }
@@ -3519,15 +3584,19 @@ function handleBootstrap_(options) {
     }
   }
 
+  var adminInfo = getAdminResolutionInfo_(ctx.ss);
   var activeUser = AUTH_CONTEXT_
     ? {
         gmail: AUTH_CONTEXT_.gmail,
         displayName: AUTH_CONTEXT_.displayName,
         role: AUTH_CONTEXT_.role,
         status: AUTH_CONTEXT_.status,
-        sheetName: AUTH_CONTEXT_.sheetName,
+        sheetName: AUTH_CONTEXT_.role === 'admin' ? OMNIVERSE_CONFIG.ANIME_SHEET_TAB : AUTH_CONTEXT_.sheetName,
       }
-    : { gmail: getAdminEmail_() || 'admin', displayName: 'Admin', role: 'admin', status: 'Active', sheetName: OMNIVERSE_CONFIG.ANIME_SHEET_TAB };
+    : { gmail: adminInfo.primary || 'admin', displayName: 'Admin', role: 'admin', status: 'Active', sheetName: OMNIVERSE_CONFIG.ANIME_SHEET_TAB };
+  var bootDiag = (AUTH_CONTEXT_ && AUTH_CONTEXT_.authDiag)
+    ? AUTH_CONTEXT_.authDiag
+    : buildAuthDiag_(activeUser.gmail, activeUser.role === 'admin', activeUser.sheetName, adminInfo);
 
   var reconciledUws = reconcileUserWatchStateWithRecords_(getUserWatchState(), records, scopedPropKey_(USER_WATCH_STATE_KEY));
   var result = {
@@ -3540,6 +3609,7 @@ function handleBootstrap_(options) {
     metadata_ids: metadataIdsByKey,
     userWatchState: reconciledUws,
     user: activeUser,
+    authDiag: bootDiag,
     row_warnings: skippedBadRows,
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),

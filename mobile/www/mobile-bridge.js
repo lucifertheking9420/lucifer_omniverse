@@ -999,6 +999,42 @@
   };
 
   // Start hydrating native Preferences immediately on load
+  (function runOneTimeStaleTabCacheCleanup() {
+    try {
+      var ls = global && global.localStorage;
+      if (!ls || ls.getItem('omniverse_auth_route_reset_v2') === '1') return;
+      // Preserve /exec, proxy URL, PROXY_TOKEN, and TMDB_API_KEY strictly untouched
+      var staleTab = Boolean(ls.getItem('omniverse_active_tab') || ls.getItem('omniverse_sheet_name'));
+      ls.removeItem('omniverse_active_tab');
+      ls.removeItem('omniverse_sheet_name');
+      var profRaw = ls.getItem(STORAGE_KEYS.USER_PROFILE) || '';
+      var profStale = false;
+      if (profRaw) {
+        try {
+          var prof = JSON.parse(profRaw);
+          profStale = Boolean(prof && ((prof.role && prof.role !== 'admin') || /^Watchlist_/i.test(String(prof.sheetName || ''))));
+        } catch (_pe) { profStale = true; }
+      }
+      [
+        'omniverse_bootstrap_cache_v1',
+        'omniverse_movies_bootstrap_cache_v1',
+        'omniverse:bootstrap:v1',
+        'omniverse:movies:bootstrap:v1',
+      ].forEach(function (k) {
+        var raw = ls.getItem(k);
+        if (!raw) return;
+        if (staleTab || profStale) { ls.removeItem(k); return; }
+        try {
+          var parsed = JSON.parse(raw);
+          var cu = parsed && (parsed.user || (parsed.data && parsed.data.user));
+          if ((cu && cu.role && cu.role !== 'admin') || (cu && /^Watchlist_/i.test(String(cu.sheetName || '')))) {
+            ls.removeItem(k);
+          }
+        } catch (_ce) {}
+      });
+      ls.setItem('omniverse_auth_route_reset_v2', '1');
+    } catch (_e) {}
+  })();
   void hydratePreferences(false);
 
   var _backListenerHandle = null;
