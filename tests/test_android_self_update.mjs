@@ -254,23 +254,66 @@ test('Android self-update: AppUpdaterPlugin registered, CSS marquee & reduced-mo
   assert.ok(wwwHtml.includes('isStrictNativeAndroid'));
 });
 
-test('Android rollout backend: non-admin cannot mutate or see canary/history; admin can publish, promote, rollback with downgrade warning', () => {
+test('Android rollout backend: non-admin blocked; HEAD check rejects 404 and allows 200/206; auto-clears dead canary; dropdown only lists published GitHub releases with lucifer-omniverse.apk', () => {
   const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
   assert.ok(codeGs.includes('publishCanaryRelease: true'));
   assert.ok(codeGs.includes('promoteCanaryToStable: true'));
   assert.ok(codeGs.includes('setStableVersion: true'));
   assert.ok(codeGs.includes('rollbackStableVersion: true'));
+  assert.ok(codeGs.includes('clearCanaryRelease: true'));
+  assert.ok(codeGs.includes("method: 'head'"));
+  assert.ok(codeGs.includes('followRedirects: true'));
+  assert.ok(codeGs.includes('muteHttpExceptions: true'));
   // Must NOT be in PUBLIC_AUTH_ACTIONS_ so session tokens resolve cleanly
   const pubBlock = codeGs.match(/var PUBLIC_AUTH_ACTIONS_ = \{[\s\S]*?\};/);
   assert.ok(pubBlock && !pubBlock[0].includes('getAndroidReleaseState'));
 
   const startIdx = codeGs.indexOf('var ANDROID_RELEASE_STATE_PROP_KEY_');
-  assert.ok(startIdx > 0);
-  const block = codeGs.slice(startIdx);
+  const endIdx = codeGs.indexOf('// DISCOVER TOP 10 SNAPSHOT');
+  assert.ok(startIdx > 0 && endIdx > startIdx);
+  const block = codeGs.slice(startIdx, endIdx);
 
   const props = new Map();
   const auditLogs = [];
+  const headCalls = [];
   let activeUser = { gmail: 'friend@gmail.com', role: 'user' };
+
+  const statusMap = {
+    'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/lucifer-omniverse.apk': 200,
+    'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk': 206,
+    'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk': 404,
+  };
+
+  const ghReleasesPayload = [
+    {
+      tag_name: 'v1.1.0',
+      draft: false,
+      published_at: '2026-12-26T15:43:41Z',
+      body: 'versionCode: 2 — Discover & Leaderboard',
+      assets: [
+        {
+          name: 'lucifer-omniverse.apk',
+          browser_download_url: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk',
+        },
+        {
+          name: 'version.json',
+          browser_download_url: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/version.json',
+        },
+      ],
+    },
+    {
+      tag_name: 'v1.0.0',
+      draft: false,
+      published_at: '2026-12-26T15:12:30Z',
+      body: 'Initial release without lucifer-omniverse.apk asset name',
+      assets: [
+        {
+          name: 'app-debug.apk',
+          browser_download_url: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/app-debug.apk',
+        },
+      ],
+    },
+  ];
 
   const sb = {
     AUTH_CONTEXT_: activeUser,
@@ -279,6 +322,31 @@ test('Android rollout backend: non-admin cannot mutate or see canary/history; ad
         getProperty: (k) => (props.has(k) ? props.get(k) : null),
         setProperty: (k, v) => props.set(k, String(v)),
       }),
+    },
+    UrlFetchApp: {
+      fetch: (url, opts) => {
+        const u = String(url);
+        if (opts && String(opts.method || '').toLowerCase() === 'head') {
+          headCalls.push({ url: u, opts });
+          const code = Object.prototype.hasOwnProperty.call(statusMap, u) ? statusMap[u] : 404;
+          return { getResponseCode: () => code, getContentText: () => '' };
+        }
+        if (u.includes('api.github.com/repos/lucifertheking9420/lucifer_omniverse/releases')) {
+          return { getResponseCode: () => 200, getContentText: () => JSON.stringify(ghReleasesPayload) };
+        }
+        if (u.endsWith('/v1.1.0/version.json')) {
+          return {
+            getResponseCode: () => 200,
+            getContentText: () => JSON.stringify({
+              versionCode: 2,
+              versionName: '1.1.0',
+              sha256: '2'.repeat(64),
+              changelog: 'Discover Top 10 & Leaderboard',
+            }),
+          };
+        }
+        return { getResponseCode: () => 404, getContentText: () => '' };
+      },
     },
     isAdminEmail_: (em) => em === 'owner@gmail.com',
     requireUser_: () => {
@@ -298,31 +366,79 @@ test('Android rollout backend: non-admin cannot mutate or see canary/history; ad
   vm.runInNewContext(block, sb);
 
   // Non-admin blocked from every mutation
-  assert.throws(() => sb.publishCanaryRelease({ versionCode: 2, versionName: '2.0', apkUrl: 'https://github.com/a/b/releases/download/v2/app.apk' }), /Admin/);
+  assert.throws(() => sb.publishCanaryRelease({ versionCode: 2, versionName: '1.1.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk' }), /Admin/);
   assert.throws(() => sb.promoteCanaryToStable(), /Admin/);
   assert.throws(() => sb.rollbackStableVersion(1), /Admin/);
+  assert.throws(() => sb.clearCanaryRelease(), /Admin/);
 
-  // Admin rejects non-GitHub URL and bad SHA-256
+  // Admin rejects non-GitHub URL, bad SHA-256, and HTTP 404 URLs
   activeUser = { gmail: 'owner@gmail.com', role: 'admin' };
   assert.throws(() => sb.publishCanaryRelease({ versionCode: 2, versionName: '2.0', apkUrl: 'https://evil.example/app.apk' }), /GitHub/);
-  assert.throws(() => sb.publishCanaryRelease({ versionCode: 2, versionName: '2.0', apkUrl: 'https://github.com/a/b/releases/download/v2/app.apk', sha256: 'bad' }), /64-character/);
+  assert.throws(() => sb.publishCanaryRelease({ versionCode: 2, versionName: '2.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk', sha256: 'bad' }), /64-character/);
+  assert.throws(
+    () => sb.publishCanaryRelease({ versionCode: 3, versionName: '2.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk' }),
+    /HTTP 404/
+  );
+  assert.ok(headCalls.length >= 1);
+  assert.equal(headCalls[0].opts.method, 'head');
+  assert.equal(headCalls[0].opts.followRedirects, true);
+  assert.equal(headCalls[0].opts.muteHttpExceptions, true);
 
-  // Admin publishes v1 stable, v2 canary
-  const s1 = sb.setStableVersion({ versionCode: 1, versionName: '1.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1/lucifer-omniverse.apk', sha256: '1'.repeat(64), changelog: 'Initial' });
+  // Simulate broken pre-existing v2.0.0 (3) canary in Script Properties -> auto-cleared on getAndroidReleaseState!
+  props.set('ANDROID_RELEASE_STATE_JSON', JSON.stringify({
+    stable: null,
+    canary: {
+      versionCode: 3,
+      versionName: '2.0.0',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk',
+    },
+    history: [{
+      versionCode: 3,
+      versionName: '2.0.0',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk',
+    }],
+  }));
+  const adminView = sb.getAndroidReleaseState();
+  assert.equal(adminView.canary, null);
+  assert.ok(adminView.canaryClearedNotice.includes('HTTP 404'));
+  // Releases dropdown contains ONLY real GitHub Releases with lucifer-omniverse.apk (no v2.0.0 phantom, no v1.0.0 app-debug.apk)
+  assert.equal(adminView.releases.length, 1);
+  assert.equal(adminView.releases[0].versionName, '1.1.0');
+  assert.equal(adminView.releases[0].versionCode, 2);
+
+  // promoteCanaryToStable also rejects if stored canary turned 404
+  props.set('ANDROID_RELEASE_STATE_JSON', JSON.stringify({
+    stable: null,
+    canary: {
+      versionCode: 3,
+      versionName: '2.0.0',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk',
+    },
+    history: [],
+  }));
+  assert.throws(() => sb.promoteCanaryToStable(), /HTTP 404/);
+
+  // clearCanaryRelease clears canary cleanly
+  const cleared = sb.clearCanaryRelease();
+  assert.equal(cleared.canary, null);
+
+  // Admin publishes v1.0.0 (200) stable and v1.1.0 (206) canary
+  const s1 = sb.setStableVersion({ versionCode: 1, versionName: '1.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/lucifer-omniverse.apk', sha256: '1'.repeat(64), changelog: 'Initial' });
   assert.equal(s1.stable.versionCode, 1);
 
-  const c2 = sb.publishCanaryRelease({ versionCode: 2, versionName: '2.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2/lucifer-omniverse.apk', sha256: '2'.repeat(64), changelog: 'Canary test' });
+  const c2 = sb.publishCanaryRelease({ versionCode: 2, versionName: '1.1.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk', sha256: '2'.repeat(64), changelog: 'Canary test' });
   assert.equal(c2.canary.versionCode, 2);
 
-  // Non-admin sees ONLY stable v1 (NO canary, NO history!)
+  // Non-admin sees ONLY stable v1 (NO canary, NO history, NO releases!)
   activeUser = { gmail: 'friend@gmail.com', role: 'user' };
   const friendView = sb.getAndroidReleaseState();
   assert.equal(friendView.isAdmin, false);
   assert.equal(friendView.stable.versionCode, 1);
   assert.equal(friendView.canary, undefined);
   assert.equal(friendView.history, undefined);
+  assert.equal(friendView.releases, undefined);
 
-  // Admin promotes canary v2 -> stable v2, then rolls back to v1 with downgrade warning
+  // Admin promotes canary v1.1.0 -> stable, then rolls back to v1.0.0 with downgrade warning
   activeUser = { gmail: 'owner@gmail.com', role: 'admin' };
   const prom = sb.promoteCanaryToStable();
   assert.equal(prom.stable.versionCode, 2);
@@ -332,10 +448,10 @@ test('Android rollout backend: non-admin cannot mutate or see canary/history; ad
   assert.equal(rb.stable.versionCode, 1);
   assert.equal(rb.isDowngrade, true);
   assert.ok(rb.downgradeWarning.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
-  assert.ok(auditLogs.length >= 4);
+  assert.ok(auditLogs.length >= 5);
 });
 
-test('Android rollout UI: non-admin hides Admin Release Control & canary; admin sees both', () => {
+test('Android rollout UI: non-admin hides Admin Release Control & canary; admin sees only real published GitHub releases (no guessed future versions)', () => {
   const ctx = loadSprintModules({ isNative: true, platform: 'android', updaterPlugin: { addListener() {} } });
   // Non-admin state
   ctx.mod.AppUpdater._applyStatePayload({
@@ -354,32 +470,53 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   ctx.mod.SelfServiceHub.open('releases');
   assert.equal(panel.innerHTML.includes('Canary Channel'), false);
 
-  // Seeded baseline when releases[] is empty (never 0 release(s))
+  // Empty releases[] shows honest empty-state message (NO fake seed, NO guessed future versions!)
   ctx.mod.AppUpdater._selectedReleaseKey = '';
   ctx.mod.AppUpdater._applyStatePayload({ ok: true, isAdmin: true, releases: [] }, { versionCode: 1, versionName: '1.0.0' });
-  assert.equal(ctx.mod.AppUpdater._releases.length, 1);
-  assert.equal(ctx.mod.AppUpdater._releases[0].versionName, '1.0.0');
-  assert.equal(ctx.mod.AppUpdater._releases[0].versionCode, 1);
-  const seedHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
-  assert.ok(seedHtml.includes('id="adm-rel-next-select"'));
-  assert.ok(seedHtml.includes('1.0.1 (code 2) — Patch'));
-  assert.ok(seedHtml.includes('1.1.0 (code 2) — Minor'));
-  assert.ok(seedHtml.includes('1.1.1 (code 2) — Update'));
-  assert.ok(seedHtml.includes('2.0.0 (code 2) — Major'));
-  // Zero manual version / versionCode / APK URL text inputs!
-  assert.equal(seedHtml.includes('id="adm-rel-name"'), false);
-  assert.equal(seedHtml.includes('id="adm-rel-code"'), false);
-  assert.equal(seedHtml.includes('id="adm-rel-url"'), false);
-  assert.ok(seedHtml.includes('<details'));
-  assert.ok(seedHtml.includes('Advanced (Optional)'));
-  assert.ok(seedHtml.includes('v1.0.0 (code 1) — Current'));
-  assert.ok(seedHtml.includes('Set as Stable (All Users)'));
-  assert.ok(seedHtml.includes('Install on This Phone'));
-  assert.ok(seedHtml.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
+  assert.equal(ctx.mod.AppUpdater._releases.length, 0);
+  const emptyHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
+  assert.equal(emptyHtml.includes('id="adm-rel-next-select"'), false);
+  assert.equal(emptyHtml.includes('2.0.0 (code 2) — Major'), false);
+  assert.equal(emptyHtml.includes('id="adm-rel-name"'), false);
+  assert.equal(emptyHtml.includes('id="adm-rel-code"'), false);
+  assert.equal(emptyHtml.includes('id="adm-rel-url"'), false);
+  assert.ok(emptyHtml.includes('No published GitHub Releases with'));
+  assert.ok(emptyHtml.includes('lucifer-omniverse.apk'));
 
-  // Code.gs registers syncGitHubReleases strictly as admin-only
+  // Real published GitHub release populates dropdown as "v1.1.0 (code 2) • Dec 26"
+  ctx.mod.AppUpdater._applyStatePayload({
+    ok: true,
+    isAdmin: true,
+    canary: {
+      versionCode: 2,
+      versionName: '1.1.0',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk',
+    },
+    releases: [{
+      versionCode: 2,
+      versionName: '1.1.0',
+      tag: 'v1.1.0',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.0/lucifer-omniverse.apk',
+      sha256: '4'.repeat(64),
+      changelog: 'Discover Top 10 & Leaderboard',
+      publishedAt: '2026-12-26T15:43:41Z',
+      source: 'github',
+    }],
+  }, { versionCode: 1, versionName: '1.0.0' });
+  const relHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
+  assert.ok(relHtml.includes('id="adm-rel-select"'));
+  assert.ok(relHtml.includes('v1.1.0 (code 2) • Dec 26 — Canary'));
+  assert.ok(relHtml.includes('Stage Canary (Admin)'));
+  assert.ok(relHtml.includes('Promote Canary to Stable'));
+  assert.ok(relHtml.includes('Clear Canary'));
+  assert.ok(relHtml.includes('Set as Stable (All Users)'));
+  assert.ok(relHtml.includes('Install on This Phone'));
+  assert.ok(relHtml.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
+
+  // Code.gs registers syncGitHubReleases & clearCanaryRelease strictly as admin-only
   const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
   assert.ok(codeGs.includes('syncGitHubReleases: true'));
+  assert.ok(codeGs.includes('clearCanaryRelease: true'));
   assert.ok(codeGs.includes('function mergeAndroidReleases_('));
 
   // AdminConsole wires Releases tab gated to Android admin only

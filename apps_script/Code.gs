@@ -3351,6 +3351,7 @@ var ADMIN_ONLY_ACTIONS_ = {
   setStableVersion: true,
   rollbackStableVersion: true,
   syncGitHubReleases: true,
+  clearCanaryRelease: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -4813,6 +4814,8 @@ function dispatchAction_(action, payload) {
       return rollbackStableVersion(args ? args[0] : (payload && payload.versionCode));
     case 'syncGitHubReleases':
       return syncGitHubReleases();
+    case 'clearCanaryRelease':
+      return clearCanaryRelease();
     case 'discoverGetSnapshot':
       return discoverGetSnapshot(false);
     case 'ping':
@@ -11391,6 +11394,92 @@ function validateAndroidReleaseEntry_(raw) {
   };
 }
 
+function verifyAndroidApkUrlReachable_(rawUrl) {
+  var u = String(rawUrl || '').trim();
+  if (!isAllowedAndroidReleaseUrl_(u)) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'apkUrl must be an https:// GitHub Releases URL.',
+    };
+  }
+  if (typeof UrlFetchApp === 'undefined' || typeof UrlFetchApp.fetch !== 'function') {
+    return {
+      ok: false,
+      status: 0,
+      error: 'UrlFetchApp is unavailable to verify APK reachability.',
+    };
+  }
+  try {
+    var resp = UrlFetchApp.fetch(u, {
+      method: 'head',
+      followRedirects: true,
+      muteHttpExceptions: true,
+      headers: {
+        'User-Agent': 'LuciferOmniverseUpdater/1.0',
+      },
+    });
+    var code = Number((resp && typeof resp.getResponseCode === 'function') ? resp.getResponseCode() : 0);
+    if (code === 200 || code === 206) {
+      return { ok: true, status: code };
+    }
+    return {
+      ok: false,
+      status: code,
+      error: 'APK URL is not reachable (HTTP ' + code + '). Publish the GitHub Release containing lucifer-omniverse.apk first.',
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      status: 0,
+      error: 'Could not verify APK URL reachability: ' + String((err && err.message) || err),
+    };
+  }
+}
+
+function assertAndroidApkUrlReachable_(rawUrl) {
+  var check = verifyAndroidApkUrlReachable_(rawUrl);
+  if (!check.ok) {
+    throw makeError_(check.error, 'validation_rule_error', 422);
+  }
+  return check;
+}
+
+function autoClearDeadCanary_(st, ghList, actor) {
+  if (!st || !st.canary || !st.canary.apkUrl) {
+    return { state: st, clearedNotice: '' };
+  }
+  var canaryUrl = String(st.canary.apkUrl || '').trim();
+  var inGh = (Array.isArray(ghList) ? ghList : []).some(function (r) {
+    return r && String(r.apkUrl || '').trim() === canaryUrl;
+  });
+  if (inGh) {
+    return { state: st, clearedNotice: '' };
+  }
+  var check = verifyAndroidApkUrlReachable_(canaryUrl);
+  if (check.status === 404 || check.status === 410) {
+    var removedLabel = 'v' + String(st.canary.versionName || st.canary.versionCode) + ' (' + String(st.canary.versionCode || '') + ')';
+    var updated = withScriptLock_(function () {
+      var latest = readAndroidReleaseState_();
+      if (latest.canary && String(latest.canary.apkUrl || '').trim() === canaryUrl) {
+        var saved = writeAndroidReleaseState_({
+          stable: latest.stable,
+          canary: null,
+          history: latest.history,
+        });
+        appendAuditLog_('autoClearDeadCanary', 'android_release', 'ok', removedLabel + ' HTTP ' + check.status, actor || null);
+        return saved;
+      }
+      return latest;
+    });
+    return {
+      state: updated,
+      clearedNotice: 'Removed unavailable canary ' + removedLabel + ' (HTTP ' + check.status + '). Select a published GitHub Release below.',
+    };
+  }
+  return { state: st, clearedNotice: '' };
+}
+
 function readAndroidReleaseState_() {
   var empty = { stable: null, canary: null, history: [] };
   try {
@@ -11479,7 +11568,7 @@ function fetchGitHubReleasesList_(forceRefresh) {
       for (var a = 0; a < assets.length; a++) {
         var as = assets[a];
         var nm = String((as && as.name) || '').toLowerCase();
-        if (!apkAsset && nm.slice(-4) === '.apk' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
+        if (!apkAsset && nm === 'lucifer-omniverse.apk' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
           apkAsset = as;
         } else if (!manifestAsset && nm === 'version.json' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
           manifestAsset = as;
@@ -11573,24 +11662,64 @@ function mergeAndroidReleases_(ghList, historyList) {
   return merged;
 }
 
+function sortAndroidReleases_(list) {
+  var out = Array.isArray(list) ? list.slice() : [];
+  out.sort(function (a, b) {
+    if (Number(b.versionCode || 0) !== Number(a.versionCode || 0)) {
+      return Number(b.versionCode || 0) - Number(a.versionCode || 0);
+    }
+    return String(b.publishedAt || '').localeCompare(String(a.publishedAt || ''));
+  });
+  return out;
+}
+
 function syncGitHubReleases() {
   var admin = requireAdmin_('syncGitHubReleases');
   var st = readAndroidReleaseState_();
-  var gh = fetchGitHubReleasesList_(true);
-  var merged = mergeAndroidReleases_(gh, st.history);
-  appendAuditLog_('syncGitHubReleases', 'android_release', 'ok', 'github=' + gh.length + ' merged=' + merged.length, admin);
+  var gh = sortAndroidReleases_(fetchGitHubReleasesList_(true));
+  var cleanup = autoClearDeadCanary_(st, gh, admin);
+  st = cleanup.state;
+  appendAuditLog_('syncGitHubReleases', 'android_release', 'ok', 'github=' + gh.length, admin);
   return {
     ok: true,
     success: true,
     isAdmin: true,
     channel: 'admin',
-    message: 'Synced ' + gh.length + ' GitHub release(s).',
+    message: cleanup.clearedNotice || ('Synced ' + gh.length + ' published GitHub release(s).'),
+    canaryClearedNotice: cleanup.clearedNotice,
     stable: st.stable,
     canary: st.canary,
     history: st.history,
-    releases: merged,
+    releases: gh,
     downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
   };
+}
+
+function clearCanaryRelease() {
+  var admin = requireAdmin_('clearCanaryRelease');
+  return withScriptLock_(function () {
+    var st = readAndroidReleaseState_();
+    var hadCanary = st.canary ? ('v' + String(st.canary.versionName || st.canary.versionCode) + ' (' + String(st.canary.versionCode || '') + ')') : 'none';
+    var saved = writeAndroidReleaseState_({
+      stable: st.stable,
+      canary: null,
+      history: st.history,
+    });
+    var gh = sortAndroidReleases_(fetchGitHubReleasesList_(false));
+    appendAuditLog_('clearCanaryRelease', 'android_release', 'ok', hadCanary, admin);
+    return {
+      ok: true,
+      success: true,
+      isAdmin: true,
+      channel: 'admin',
+      message: hadCanary === 'none' ? 'No canary release was staged.' : ('Cleared canary ' + hadCanary + '.'),
+      stable: saved.stable,
+      canary: saved.canary,
+      history: saved.history,
+      releases: gh,
+      downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
+    };
+  });
 }
 
 function getAndroidReleaseState() {
@@ -11606,34 +11735,19 @@ function getAndroidReleaseState() {
       stable: st.stable,
     };
   }
-  var gh = fetchGitHubReleasesList_(false);
-  var merged = mergeAndroidReleases_(gh, st.history);
-  var effectiveStable = st.stable;
-  if (!merged.length) {
-    var seed = {
-      versionCode: 1,
-      versionName: '1.0.0',
-      tag: 'v1.0.0',
-      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/lucifer-omniverse.apk',
-      sha256: '',
-      changelog: 'Initial baseline release',
-      publishedAt: new Date().toISOString(),
-      status: 'stable',
-      channel: 'stable',
-      source: 'seed',
-    };
-    merged = [seed];
-    if (!effectiveStable) effectiveStable = seed;
-  }
+  var gh = sortAndroidReleases_(fetchGitHubReleasesList_(false));
+  var cleanup = autoClearDeadCanary_(st, gh, user);
+  st = cleanup.state;
   return {
     ok: true,
     success: true,
     isAdmin: true,
     channel: 'admin',
-    stable: effectiveStable,
+    canaryClearedNotice: cleanup.clearedNotice,
+    stable: st.stable,
     canary: st.canary,
     history: st.history,
-    releases: merged,
+    releases: gh,
     downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
   };
 }
@@ -11641,6 +11755,7 @@ function getAndroidReleaseState() {
 function publishCanaryRelease(entry) {
   var admin = requireAdmin_('publishCanaryRelease');
   var clean = validateAndroidReleaseEntry_(entry);
+  assertAndroidApkUrlReachable_(clean.apkUrl);
   return withScriptLock_(function () {
     var st = readAndroidReleaseState_();
     var nextHistory = pushReleaseHistory_(st.history, clean, 'canary');
@@ -11649,6 +11764,7 @@ function publishCanaryRelease(entry) {
       canary: clean,
       history: nextHistory,
     });
+    var gh = sortAndroidReleases_(fetchGitHubReleasesList_(false));
     appendAuditLog_('publishCanaryRelease', 'android_release', 'ok', 'v' + clean.versionName + ' (' + clean.versionCode + ')', admin);
     return {
       ok: true,
@@ -11657,6 +11773,7 @@ function publishCanaryRelease(entry) {
       stable: saved.stable,
       canary: saved.canary,
       history: saved.history,
+      releases: gh,
       downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
     };
   });
@@ -11664,6 +11781,11 @@ function publishCanaryRelease(entry) {
 
 function promoteCanaryToStable() {
   var admin = requireAdmin_('promoteCanaryToStable');
+  var snapshot = readAndroidReleaseState_();
+  if (!snapshot.canary || !snapshot.canary.versionCode) {
+    throw makeError_('No canary build is currently staged to promote.', 'validation_rule_error', 422);
+  }
+  assertAndroidApkUrlReachable_(snapshot.canary.apkUrl);
   return withScriptLock_(function () {
     var st = readAndroidReleaseState_();
     if (!st.canary || !st.canary.versionCode) {
@@ -11680,6 +11802,7 @@ function promoteCanaryToStable() {
       canary: null,
       history: nextHistory,
     });
+    var gh = sortAndroidReleases_(fetchGitHubReleasesList_(false));
     appendAuditLog_('promoteCanaryToStable', 'android_release', 'ok', 'v' + promoted.versionName + ' (' + promoted.versionCode + ')', admin);
     return {
       ok: true,
@@ -11688,6 +11811,7 @@ function promoteCanaryToStable() {
       stable: saved.stable,
       canary: saved.canary,
       history: saved.history,
+      releases: gh,
       downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
     };
   });
@@ -11695,26 +11819,28 @@ function promoteCanaryToStable() {
 
 function setStableVersion(entryOrVersionCode) {
   var admin = requireAdmin_('setStableVersion');
+  var preState = readAndroidReleaseState_();
+  var target = null;
+  if (entryOrVersionCode && typeof entryOrVersionCode === 'object' && entryOrVersionCode.apkUrl) {
+    target = validateAndroidReleaseEntry_(entryOrVersionCode);
+  } else {
+    var codeNum = (entryOrVersionCode && typeof entryOrVersionCode === 'object')
+      ? Number(entryOrVersionCode.versionCode)
+      : Number(entryOrVersionCode);
+    if (!isFinite(codeNum) || codeNum < 1) {
+      throw makeError_('Provide a valid versionCode from history or a full release object.', 'validation_rule_error', 422);
+    }
+    var match = (preState.history || []).filter(function (item) {
+      return item && Number(item.versionCode) === codeNum;
+    })[0];
+    if (!match) {
+      throw makeError_('Version code ' + codeNum + ' was not found in release history.', 'not_found', 404);
+    }
+    target = validateAndroidReleaseEntry_(match);
+  }
+  assertAndroidApkUrlReachable_(target.apkUrl);
   return withScriptLock_(function () {
     var st = readAndroidReleaseState_();
-    var target = null;
-    if (entryOrVersionCode && typeof entryOrVersionCode === 'object' && entryOrVersionCode.apkUrl) {
-      target = validateAndroidReleaseEntry_(entryOrVersionCode);
-    } else {
-      var codeNum = (entryOrVersionCode && typeof entryOrVersionCode === 'object')
-        ? Number(entryOrVersionCode.versionCode)
-        : Number(entryOrVersionCode);
-      if (!isFinite(codeNum) || codeNum < 1) {
-        throw makeError_('Provide a valid versionCode from history or a full release object.', 'validation_rule_error', 422);
-      }
-      var match = (st.history || []).filter(function (item) {
-        return item && Number(item.versionCode) === codeNum;
-      })[0];
-      if (!match) {
-        throw makeError_('Version code ' + codeNum + ' was not found in release history.', 'not_found', 404);
-      }
-      target = validateAndroidReleaseEntry_(match);
-    }
     var prevStableCode = st.stable ? Number(st.stable.versionCode || 0) : 0;
     var isDowngrade = prevStableCode > 0 && target.versionCode < prevStableCode;
     var nextHistory = st.history;
@@ -11727,6 +11853,7 @@ function setStableVersion(entryOrVersionCode) {
       canary: st.canary,
       history: nextHistory,
     });
+    var gh = sortAndroidReleases_(fetchGitHubReleasesList_(false));
     appendAuditLog_(
       isDowngrade ? 'rollbackStableVersion' : 'setStableVersion',
       'android_release',
@@ -11743,6 +11870,7 @@ function setStableVersion(entryOrVersionCode) {
       stable: saved.stable,
       canary: saved.canary,
       history: saved.history,
+      releases: gh,
       downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
     };
   });
