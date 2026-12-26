@@ -1,6 +1,13 @@
 name = "lucifer-hls-proxy"
 main = "proxy.js"
-compatibility_date = "2026-01-01"
+compatibility_date = "2026-11-29"
+preview_urls = false
+
+[observability]
+enabled = true
+
+[observability.logs]
+enabled = true
 
 # Stateless $0 Cloudflare Worker HLS / WebVTT proxy.
 # No KV, R2, or D1 bindings required.
