@@ -1907,6 +1907,10 @@ var APP_USERS_HEADERS_ = [
   'role',
   'status',
   'sheetName',
+  'proxyAllowed',
+  'currentAnime',
+  'currentEpLabel',
+  'lastWatchingAt',
   'sessionHash',
   'sessionExpiresAt',
   'createdAt',
@@ -1924,6 +1928,10 @@ var PUBLIC_AUTH_ACTIONS_ = {
 var ADMIN_ONLY_ACTIONS_ = {
   listAppUsers: true,
   setUserAccessStatus: true,
+  setUserProxyAccess: true,
+  forceSignOutUser: true,
+  peekUserWatchlist: true,
+  getAdminActivityFeed: true,
   saveWatchProxyConfig: true,
   saveMovieProviderConfig: true,
   toggleDriveBackup: true,
@@ -2121,8 +2129,37 @@ function ensureAppUsersSheet_(ss, createIfMissing) {
     try {
       if (typeof sheet.hideSheet === 'function') sheet.hideSheet();
     } catch (_hideErr) {}
+    return sheet;
+  }
+  // Auto-migrate legacy 9-column App Users header to 13-column layout without losing rows
+  if (sheet) {
+    try {
+      var hdrVals = sheet.getRange(1, 1, 1, APP_USERS_HEADERS_.length).getDisplayValues()[0] || [];
+      if (String(hdrVals[5] || '').trim() === 'sessionHash') {
+        var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+        if (lastRow >= 2) {
+          var oldRows = sheet.getRange(2, 1, lastRow - 1, 9).getDisplayValues();
+          var migrated = oldRows.map(function (r) {
+            var isAdm = String(r[2] || '').trim().toLowerCase() === 'admin';
+            return [
+              r[0] || '', r[1] || '', r[2] || 'user', r[3] || 'Active', r[4] || '',
+              isAdm ? 'On' : 'Off', '', '', '',
+              r[5] || '', r[6] || '', r[7] || '', r[8] || '',
+            ];
+          });
+          sheet.getRange(2, 1, migrated.length, APP_USERS_HEADERS_.length).setValues(migrated);
+        }
+        sheet.getRange(1, 1, 1, APP_USERS_HEADERS_.length).setValues([APP_USERS_HEADERS_]);
+      }
+    } catch (_migErr) {}
   }
   return sheet || null;
+}
+
+function parseBoolFlag_(raw, fallback) {
+  var s = String(raw === null || raw === undefined ? '' : raw).trim().toLowerCase();
+  if (!s) return Boolean(fallback);
+  return s === 'on' || s === 'true' || s === '1' || s === 'yes' || s === 'allowed';
 }
 
 function readAppUsersRows_(ss, createIfMissing) {
@@ -2136,17 +2173,22 @@ function readAppUsersRows_(ss, createIfMissing) {
     var r = values[i];
     var gmail = normalizeEmail_(r[0]);
     if (!gmail) continue;
+    var role = String(r[2] || 'user').trim().toLowerCase() === 'admin' ? 'admin' : 'user';
     rows.push({
       rowNumber: 2 + i,
       gmail: gmail,
       displayName: String(r[1] || '').trim(),
-      role: String(r[2] || 'user').trim().toLowerCase() === 'admin' ? 'admin' : 'user',
+      role: role,
       status: String(r[3] || 'Active').trim().toLowerCase() === 'blocked' ? 'Blocked' : 'Active',
       sheetName: String(r[4] || '').trim(),
-      sessionHash: String(r[5] || '').trim(),
-      sessionExpiresAt: String(r[6] || '').trim(),
-      createdAt: String(r[7] || '').trim(),
-      lastActiveAt: String(r[8] || '').trim(),
+      proxyAllowed: role === 'admin' ? true : parseBoolFlag_(r[5], false),
+      currentAnime: String(r[6] || '').trim(),
+      currentEpLabel: String(r[7] || '').trim(),
+      lastWatchingAt: String(r[8] || '').trim(),
+      sessionHash: String(r[9] || '').trim(),
+      sessionExpiresAt: String(r[10] || '').trim(),
+      createdAt: String(r[11] || '').trim(),
+      lastActiveAt: String(r[12] || '').trim(),
     });
   }
   return { sheet: sheet, rows: rows };
@@ -2160,6 +2202,10 @@ function sanitizePublicUser_(row) {
     role: row.role === 'admin' ? 'admin' : 'user',
     status: row.status === 'Blocked' ? 'Blocked' : 'Active',
     sheetName: row.sheetName || '',
+    proxyAllowed: row.role === 'admin' ? true : Boolean(row.proxyAllowed),
+    currentAnime: row.currentAnime || '',
+    currentEpLabel: row.currentEpLabel || '',
+    lastWatchingAt: row.lastWatchingAt || '',
     createdAt: row.createdAt || '',
     lastActiveAt: row.lastActiveAt || '',
   };
@@ -2190,12 +2236,17 @@ function findAppUserBySessionHash_(ss, sessionHash) {
 }
 
 function writeAppUserRow_(sheet, rowNumber, rec) {
+  var role = rec.role === 'admin' ? 'admin' : 'user';
   var values = [[
     normalizeEmail_(rec.gmail),
     String(rec.displayName || '').trim(),
-    rec.role === 'admin' ? 'admin' : 'user',
+    role,
     rec.status === 'Blocked' ? 'Blocked' : 'Active',
     String(rec.sheetName || '').trim(),
+    role === 'admin' ? 'On' : (rec.proxyAllowed ? 'On' : 'Off'),
+    String(rec.currentAnime || '').trim(),
+    String(rec.currentEpLabel || '').trim(),
+    String(rec.lastWatchingAt || '').trim(),
     String(rec.sessionHash || '').trim(),
     String(rec.sessionExpiresAt || '').trim(),
     String(rec.createdAt || '').trim(),
@@ -2220,6 +2271,10 @@ function upsertAppUser_(ss, rec) {
     role: rec.role !== undefined ? rec.role : (found.row ? found.row.role : 'user'),
     status: rec.status !== undefined ? rec.status : (found.row ? found.row.status : 'Active'),
     sheetName: rec.sheetName !== undefined ? rec.sheetName : (found.row ? found.row.sheetName : ''),
+    proxyAllowed: rec.proxyAllowed !== undefined ? Boolean(rec.proxyAllowed) : (found.row ? Boolean(found.row.proxyAllowed) : rec.role === 'admin'),
+    currentAnime: rec.currentAnime !== undefined ? rec.currentAnime : (found.row ? found.row.currentAnime : ''),
+    currentEpLabel: rec.currentEpLabel !== undefined ? rec.currentEpLabel : (found.row ? found.row.currentEpLabel : ''),
+    lastWatchingAt: rec.lastWatchingAt !== undefined ? rec.lastWatchingAt : (found.row ? found.row.lastWatchingAt : ''),
     sessionHash: rec.sessionHash !== undefined ? rec.sessionHash : (found.row ? found.row.sessionHash : ''),
     sessionExpiresAt: rec.sessionExpiresAt !== undefined ? rec.sessionExpiresAt : (found.row ? found.row.sessionExpiresAt : ''),
     createdAt: (found.row && found.row.createdAt) || rec.createdAt || nowIso,
@@ -2547,7 +2602,23 @@ function touchUserLastActiveThrottled_(sheet, row) {
       cache.put(cacheKey, '1', 300);
     }
     var nowIso = new Date().toISOString();
-    sheet.getRange(row.rowNumber, 9).setValue(nowIso);
+    sheet.getRange(row.rowNumber, 13).setValue(nowIso);
+  } catch (_err) {}
+}
+
+function recordUserWatchingActivity_(animeTitle, epLabel) {
+  try {
+    if (!AUTH_CONTEXT_ || !AUTH_CONTEXT_.gmail || AUTH_CONTEXT_.gmail === 'admin') return;
+    var cleanTitle = String(animeTitle || '').trim();
+    if (!cleanTitle) return;
+    var cleanEp = String(epLabel || '').trim();
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return;
+    var found = findAppUserByGmail_(ss, AUTH_CONTEXT_.gmail, false);
+    if (!found.row || !found.sheet) return;
+    var nowIso = new Date().toISOString();
+    found.sheet.getRange(found.row.rowNumber, 7, 1, 3).setValues([[cleanTitle, cleanEp, nowIso]]);
+    found.sheet.getRange(found.row.rowNumber, 13).setValue(nowIso);
   } catch (_err) {}
 }
 
@@ -2622,6 +2693,7 @@ function resolveRequestAuth_(e, payloadOrParams, action) {
       displayName: userRow.displayName || userRow.gmail.split('@')[0],
       role: isAdmin ? 'admin' : 'user',
       status: 'Active',
+      proxyAllowed: isAdmin ? true : Boolean(userRow.proxyAllowed),
       sheetName: resolvedSheetName,
       moviesSheetName: buildUserMoviesSheetName_(resolvedSheetName),
       userKey: isAdmin ? 'admin' : sha256Hex_(userRow.gmail).slice(0, 12),
@@ -2683,11 +2755,129 @@ function listAppUsers() {
     throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
   }
   var reg = readAppUsersRows_(ss, true);
+  var users = reg.rows.map(sanitizePublicUser_);
+  var activeCount = 0;
+  var blockedCount = 0;
+  for (var i = 0; i < users.length; i++) {
+    if (users[i].status === 'Blocked') blockedCount += 1;
+    else activeCount += 1;
+  }
   return {
     ok: true,
     success: true,
     sheetName: APP_CONFIG.APP_USERS_SHEET_NAME || 'App Users',
-    users: reg.rows.map(sanitizePublicUser_),
+    users: users,
+    totalCount: users.length,
+    activeCount: activeCount,
+    blockedCount: blockedCount,
+  };
+}
+
+function setUserProxyAccess(gmail, allowed) {
+  requireAdmin_('setUserProxyAccess');
+  var targetEmail = normalizeEmail_(gmail);
+  if (!targetEmail || targetEmail.indexOf('@') === -1) {
+    throw makeError_('Provide a valid user Gmail address.', 'validation_rule_error', 422);
+  }
+  var flag = parseBoolFlag_(allowed, Boolean(allowed));
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+    var found = findAppUserByGmail_(ss, targetEmail, true);
+    if (!found.row) throw makeError_("User '" + targetEmail + "' not found in App Users.", 'not_found', 404);
+    var updated = Object.assign({}, found.row, {
+      proxyAllowed: found.row.role === 'admin' ? true : flag,
+      lastActiveAt: new Date().toISOString(),
+    });
+    writeAppUserRow_(found.sheet, found.row.rowNumber, updated);
+    return {
+      ok: true,
+      success: true,
+      user: sanitizePublicUser_(updated),
+      message: 'Cloudflare Proxy access for ' + targetEmail + ' set to ' + (updated.proxyAllowed ? 'ON' : 'OFF') + '.',
+    };
+  });
+}
+
+function forceSignOutUser(gmail) {
+  requireAdmin_('forceSignOutUser');
+  var targetEmail = normalizeEmail_(gmail);
+  if (!targetEmail || targetEmail.indexOf('@') === -1) {
+    throw makeError_('Provide a valid user Gmail address.', 'validation_rule_error', 422);
+  }
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+    var found = findAppUserByGmail_(ss, targetEmail, true);
+    if (!found.row) throw makeError_("User '" + targetEmail + "' not found in App Users.", 'not_found', 404);
+    var updated = Object.assign({}, found.row, {
+      sessionHash: '',
+      sessionExpiresAt: '',
+      lastActiveAt: new Date().toISOString(),
+    });
+    writeAppUserRow_(found.sheet, found.row.rowNumber, updated);
+    return {
+      ok: true,
+      success: true,
+      user: sanitizePublicUser_(updated),
+      message: 'Forced sign-out for ' + targetEmail + ' (account stays Active, tab preserved).',
+    };
+  });
+}
+
+function peekUserWatchlist(gmail) {
+  requireAdmin_('peekUserWatchlist');
+  var targetEmail = normalizeEmail_(gmail);
+  if (!targetEmail || targetEmail.indexOf('@') === -1) {
+    throw makeError_('Provide a valid user Gmail address.', 'validation_rule_error', 422);
+  }
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+  var found = findAppUserByGmail_(ss, targetEmail, false);
+  if (!found.row) throw makeError_("User '" + targetEmail + "' not found in App Users.", 'not_found', 404);
+  var tabName = found.row.role === 'admin' ? APP_CONFIG.SHEET_NAME : found.row.sheetName;
+  var sheet = tabName ? ss.getSheetByName(tabName) : null;
+  if (!sheet) {
+    return { ok: true, success: true, user: sanitizePublicUser_(found.row), sheetName: tabName || '', records: [] };
+  }
+  var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
+  var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
+  var values = sheet.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 16).getDisplayValues();
+  var records = [];
+  for (var i = 0; i < numRows; i++) {
+    try {
+      var rec = rowToRecord_(OMNIVERSE_CONFIG.FIRST_RECORD_ROW + i, values[i], b9Rules);
+      if (rec) records.push(rec);
+    } catch (_rErr) {}
+  }
+  return {
+    ok: true,
+    success: true,
+    readOnly: true,
+    user: sanitizePublicUser_(found.row),
+    sheetName: tabName,
+    records: records,
+  };
+}
+
+function getAdminActivityFeed() {
+  requireAdmin_('getAdminActivityFeed');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+  var reg = readAppUsersRows_(ss, true);
+  var items = reg.rows
+    .map(sanitizePublicUser_)
+    .filter(function (u) { return Boolean(u.currentAnime || u.lastWatchingAt || u.lastActiveAt); })
+    .sort(function (a, b) {
+      var ta = Date.parse(a.lastWatchingAt || a.lastActiveAt || '') || 0;
+      var tb = Date.parse(b.lastWatchingAt || b.lastActiveAt || '') || 0;
+      return tb - ta;
+    });
+  return {
+    ok: true,
+    success: true,
+    activity: items,
+    fetched_at: new Date().toISOString(),
   };
 }
 
@@ -2880,6 +3070,17 @@ function dispatchAction_(action, payload) {
         args ? args[0] : (payload && payload.gmail),
         args ? args[1] : (payload && payload.status)
       );
+    case 'setUserProxyAccess':
+      return setUserProxyAccess(
+        args ? args[0] : (payload && payload.gmail),
+        args ? args[1] : (payload && payload.proxyAllowed !== undefined ? payload.proxyAllowed : payload && payload.allowed)
+      );
+    case 'forceSignOutUser':
+      return forceSignOutUser(args ? args[0] : (payload && payload.gmail));
+    case 'peekUserWatchlist':
+      return peekUserWatchlist(args ? args[0] : (payload && payload.gmail));
+    case 'getAdminActivityFeed':
+      return getAdminActivityFeed();
     case 'ping':
     case 'mobilePing':
       return {
@@ -3321,7 +3522,14 @@ function handleAdd_(payload) {
   SheetCacheService.invalidateBootstrap();
   var b9Rules = extractB9Rules_(String(sheet.getRange('B9').getFormula() || ''));
   var createdRow = sheet.getRange(targetRow, 1, 1, 16).getDisplayValues()[0];
-  return { ok: true, record: rowToRecord_(targetRow, createdRow, b9Rules) };
+  var createdRec = rowToRecord_(targetRow, createdRow, b9Rules);
+  if (createdRec && createdRec.name) {
+    recordUserWatchingActivity_(
+      createdRec.name,
+      'Ep ' + (createdRec.episode_watching_now || 0) + (createdRec.episodes_in_season ? ' / ' + createdRec.episodes_in_season : '')
+    );
+  }
+  return { ok: true, record: createdRec };
 }
 
 function handleUpdate_(payload) {
@@ -3460,7 +3668,14 @@ function handleUpdate_(payload) {
   SpreadsheetApp.flush();
   SheetCacheService.invalidateBootstrap();
   var updatedRow = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
-  return { ok: true, record: rowToRecord_(rowNum, updatedRow, b9Rules) };
+  var updatedRec = rowToRecord_(rowNum, updatedRow, b9Rules);
+  if (updatedRec && updatedRec.name) {
+    recordUserWatchingActivity_(
+      updatedRec.name,
+      'Ep ' + (updatedRec.episode_watching_now || 0) + (updatedRec.episodes_in_season ? ' / ' + updatedRec.episodes_in_season : '')
+    );
+  }
+  return { ok: true, record: updatedRec };
 }
 
 function handleDelete_(payload) {
@@ -4082,8 +4297,9 @@ var WATCH_PROXY_PROPS = APP_CONFIG.WATCH_PROXY_PROPS;
  * Never logs or exposes the token in error messages.
  */
 function getWatchProxyConfig() {
-  // Never auto-grant admin's Cloudflare PROXY_TOKEN to non-admin Google users
-  if (!isCurrentUserAdmin_()) {
+  // Grant admin's Cloudflare PROXY_TOKEN strictly to Admin OR users explicitly opted-in via proxyAllowed=On
+  var proxyAllowed = isCurrentUserAdmin_() || Boolean(AUTH_CONTEXT_ && AUTH_CONTEXT_.proxyAllowed);
+  if (!proxyAllowed) {
     return {
       success: true,
       ok: true,
@@ -4480,7 +4696,15 @@ function getUserWatchState() {
  * Merges and persists per-user last-watched anime & player preferences into PropertiesService.getUserProperties().
  */
 function saveUserWatchState(state) {
-  return writeUserWatchState_(scopedPropKey_(USER_WATCH_STATE_KEY), state, { isMovie: false });
+  var saved = writeUserWatchState_(scopedPropKey_(USER_WATCH_STATE_KEY), state, { isMovie: false });
+  try {
+    var lw = saved && saved.lastWatched;
+    if (lw && lw.name) {
+      var epLabel = 'Ep ' + (lw.episode || 1) + (lw.totalEpisodes ? ' / ' + lw.totalEpisodes : '');
+      recordUserWatchingActivity_(lw.name, epLabel);
+    }
+  } catch (_actErr) {}
+  return saved;
 }
 
 function getMovieUserWatchState() {
