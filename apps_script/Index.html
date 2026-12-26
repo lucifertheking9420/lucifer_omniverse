@@ -17633,6 +17633,82 @@
           },
         };
 
+        // Sprint 5: PlayerExtras wrapper (ZERO edits inside protected player code!)
+        var ALLOWED_HOSTS = [
+          "anikoto.cz", "megaplay.buzz", "netmirror.live", "vidrift.net", "vidgold.net",
+          "moonflix.website", "moonflix.info", "vidbolt.xyz", "vidbolt.st", "vidly.pro",
+          "vumeto.xyz", "playapi1.pages.dev", "playapi.cyou", "vidfast.pro", "vidcore.org",
+          "vidnest.fun", "vidvault.tech", "filmu.in", "peachify.net", "youtube.com",
+          "youtube-nocookie.com", "workers.dev",
+        ];
+        var PlayerExtras = {
+          mode: "fallback_visibility",
+          _sleepTimerId: null,
+          _sleepEndsAt: 0,
+          isAllowedHost: function (rawUrl) {
+            var m = String(rawUrl || "").trim().match(/^https:\/\/([a-z0-9.-]+)(?::\d+)?(?:\/|$|\?|#)/i);
+            if (!m) return false;
+            var host = m[1].toLowerCase().replace(/\.$/, "");
+            return ALLOWED_HOSTS.some(function (h) { return host === h || host.endsWith("." + h); });
+          },
+          startSleepTimer: function (minutes) {
+            this.cancelSleepTimer();
+            var mins = Math.max(1, Math.min(180, Number(minutes) || 30));
+            this._sleepEndsAt = Date.now() + mins * 60000;
+            var self = this;
+            this._sleepTimerId = setTimeout(function () {
+              self._sleepEndsAt = 0;
+              self._sleepTimerId = null;
+              win.alert("Sleep timer finished (" + mins + "m). Time to rest!");
+            }, mins * 60000);
+            return this._sleepEndsAt;
+          },
+          cancelSleepTimer: function () {
+            if (this._sleepTimerId) { clearTimeout(this._sleepTimerId); this._sleepTimerId = null; }
+            this._sleepEndsAt = 0;
+          },
+          addBookmark: function (animeTitle, ep, note) {
+            try {
+              var key = "omni_bookmarks_v1";
+              var list = JSON.parse(win.localStorage.getItem(key) || "[]");
+              list.unshift({ title: String(animeTitle || "").slice(0, 80), ep: Number(ep) || 1, note: String(note || "").slice(0, 200), at: new Date().toISOString() });
+              win.localStorage.setItem(key, JSON.stringify(list.slice(0, 50)));
+              return list;
+            } catch (_e) { return []; }
+          },
+          getBookmarks: function () {
+            try { return JSON.parse(win.localStorage.getItem("omni_bookmarks_v1") || "[]"); } catch (_e) { return []; }
+          },
+          attachPostMessageProbe: function () {
+            var self = this;
+            win.addEventListener("message", function (ev) {
+              if (!ev || !self.isAllowedHost(ev.origin)) return;
+              var d = ev.data;
+              if (d && (d.event === "timeupdate" || d.type === "timeupdate" || d.event === "ended" || d.type === "ended")) {
+                self.mode = "postmessage_live";
+              }
+            });
+          },
+        };
+
+        var VoiceSearch = {
+          isSupported: function () { return Boolean(win.SpeechRecognition || win.webkitSpeechRecognition); },
+          listen: function (onText) {
+            var SR = win.SpeechRecognition || win.webkitSpeechRecognition;
+            if (!SR) return false;
+            var rec = new SR();
+            rec.lang = "en-US";
+            rec.interimResults = false;
+            rec.maxAlternatives = 1;
+            rec.onresult = function (e) {
+              var txt = e && e.results && e.results[0] && e.results[0][0] ? e.results[0][0].transcript : "";
+              if (txt && typeof onText === "function") onText(txt);
+            };
+            rec.start();
+            return true;
+          },
+        };
+
         function mountHubFab() {
           if (doc.getElementById("omni-hub-fab")) return;
           var btn = doc.createElement("button");
@@ -17649,9 +17725,12 @@
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
           AdminSuite: AdminSuite,
+          PlayerExtras: PlayerExtras,
+          VoiceSearch: VoiceSearch,
           init: function () {
             mountHubFab();
             AnnouncementBanner.sync();
+            PlayerExtras.attachPostMessageProbe();
           },
         };
         if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { win.OmniverseSprintModules.init(); });
