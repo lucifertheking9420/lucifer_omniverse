@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.1.1). Defaults to v<versionName> from build.gradle."
+        description: "Release tag (e.g. v1.1.2). Defaults to v<versionName> from build.gradle."
         required: false
         type: string
       changelog:
@@ -81,25 +81,33 @@ jobs:
           node scripts/sync-web.mjs
           npx cap sync android
 
-      - name: Restore consistent Android keystore from GitHub secret
+      - name: Restore persistent release keystore from GitHub secrets
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_B64" ]; then
-            echo "::error::ANDROID_DEBUG_KEYSTORE_BASE64 secret is required so OTA APKs match the installed signing certificate."
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing persistent release signing secrets (ANDROID_RELEASE_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)."
             exit 1
           fi
-          mkdir -p "$HOME/.android"
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-          chmod 600 "$HOME/.android/debug.keystore"
+          KEYSTORE_FILE="$RUNNER_TEMP/lucifer-omniverse-release.jks"
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
 
-      - name: Build signed APK
+      - name: Build signed release APK
         working-directory: mobile/android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          ./gradlew assembleRelease --no-daemon
 
-      - name: Package lucifer-omniverse.apk and generate version.json
+      - name: Verify APK signature, package lucifer-omniverse.apk, and generate version.json
         env:
           TAG: ${{ steps.ver.outputs.tag }}
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}
@@ -107,13 +115,21 @@ jobs:
           REPO: ${{ github.repository }}
           INPUT_CHANGELOG: ${{ inputs.changelog }}
         run: |
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk lucifer-omniverse.apk
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk lucifer-omniverse.apk
+          BUILD_TOOLS="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -n1 || true)"
+          if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then
+            CERT_SHA256="$("$BUILD_TOOLS/apksigner" verify --print-certs lucifer-omniverse.apk | grep 'Signer #1 certificate SHA-256 digest:' | awk '{print $NF}')"
+          else
+            CERT_SHA256="$(keytool -printcert -jarfile lucifer-omniverse.apk | grep 'SHA256:' | head -n1 | awk '{print $2}')"
+          fi
+          echo "CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
+          echo "Verified APK signer SHA-256: $CERT_SHA256"
           SHA256="$(sha256sum lucifer-omniverse.apk | awk '{print $1}')"
           APK_URL="https://github.com/${REPO}/releases/download/${TAG}/lucifer-omniverse.apk"
           if [ -n "$INPUT_CHANGELOG" ]; then
             NOTES="$INPUT_CHANGELOG"
           else
-            NOTES="Automated release ${TAG} (versionCode ${VERSION_CODE})"
+            NOTES="Release ${TAG} (versionCode ${VERSION_CODE})"
           fi
           APK_URL="$APK_URL" SHA256="$SHA256" NOTES="$NOTES" node -e '
             const fs = require("fs");
@@ -141,9 +157,9 @@ jobs:
           if [ -n "$INPUT_CHANGELOG" ]; then
             BODY="versionCode: ${VERSION_CODE} — ${INPUT_CHANGELOG}"
           else
-            BODY="versionCode: ${VERSION_CODE} — Automated Android APK release."
+            BODY="versionCode: ${VERSION_CODE} — Signed release APK."
           fi
-          printf '%s\n\nSHA-256 (`lucifer-omniverse.apk`): `%s`\n' "$BODY" "$SHA256" > /tmp/release-notes.md
+          printf '%s\n\nSHA-256 (`lucifer-omniverse.apk`): `%s`\nSigner Cert SHA-256: `%s`\n' "$BODY" "$SHA256" "$CERT_SHA256" > /tmp/release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" lucifer-omniverse.apk version.json --clobber
             gh release edit "$TAG" --title "$TAG" --notes-file /tmp/release-notes.md
@@ -165,3 +181,7 @@ jobs:
           done
           echo "::error::Published APK URL did not return HTTP 200: $APK_URL"
           exit 1
+
+      - name: Clean up temporary keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/lucifer-omniverse-release.jks"

@@ -6,6 +6,10 @@ backend/.env
 !backend/.env.example
 *.pem
 *.key
+*.jks
+*.keystore
+keystore.properties
+mobile/android/keystore.properties
 credentials.json
 backend/credentials.json
 *service-account*.json

@@ -3299,6 +3299,7 @@ var PUBLIC_AUTH_ACTIONS_ = {
   authCompleteOnboarding: true,
   completeOnboarding: true,
   discoverGetSnapshot: true,
+  discoverGetGenre: true,
 };
 
 var ADMIN_ONLY_ACTIONS_ = {
@@ -4818,6 +4819,8 @@ function dispatchAction_(action, payload) {
       return clearCanaryRelease();
     case 'discoverGetSnapshot':
       return discoverGetSnapshot(false);
+    case 'discoverGetGenre':
+      return discoverGetGenre(args ? args[0] : (payload && payload.genre));
     case 'ping':
     case 'mobilePing':
       return {
@@ -11889,8 +11892,21 @@ function rollbackStableVersion(versionCode) {
 // DISCOVER TOP 10 SNAPSHOT (AniList GraphQL Batched + Kitsu Backup, 6h Cache)
 // ============================================================================
 
-var DISCOVER_TOP10_CACHE_KEY_ = 'omniverse_discover_top10_v1';
+var DISCOVER_TOP10_CACHE_KEY_ = 'omniverse_discover_top10_v2';
+var DISCOVER_GENRE_CACHE_PREFIX_ = 'omniverse_discover_genre_v1_';
 var DISCOVER_TOP10_TTL_SEC_ = 21600; // 6 hours in CacheService
+var DISCOVER_GENRES_ = [
+  'Action',
+  'Fantasy',
+  'Sci-Fi',
+  'Thriller',
+  'Mystery',
+  'Romance',
+  'Slice of Life',
+  'Supernatural',
+  'Comedy',
+  'Psychological',
+];
 
 function getCurrentAnimeSeason_(dateObj) {
   var m = (dateObj || new Date()).getUTCMonth(); // 0..11
@@ -11933,6 +11949,8 @@ function fetchDiscoverTop10AniList_() {
     ' trending: Page(perPage: 10) { media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { ...F } }' +
     ' seasonTop: Page(perPage: 10) { media(type: ANIME, season: $season, seasonYear: $year, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false, popularity_greater: 1000) { ...F } }' +
     ' yearTop: Page(perPage: 10) { media(type: ANIME, seasonYear: $year, sort: SCORE_DESC, isAdult: false, popularity_greater: 5000) { ...F } }' +
+    ' underrated: Page(perPage: 10) { media(type: ANIME, averageScore_greater: 78, popularity_lesser: 85000, popularity_greater: 3000, sort: SCORE_DESC, isAdult: false) { ...F } }' +
+    ' hyped: Page(perPage: 20) { media(type: ANIME, popularity_greater: 150000, averageScore_lesser: 76, sort: POPULARITY_DESC, isAdult: false) { ...F } }' +
     '}' +
     'fragment F on Media { id title { english romaji } description(asHtml: false) genres averageScore popularity episodes seasonYear status coverImage { large medium } }';
 
@@ -11941,7 +11959,7 @@ function fetchDiscoverTop10AniList_() {
     contentType: 'application/json',
     payload: JSON.stringify({ query: query, variables: { year: year, season: season } }),
     muteHttpExceptions: true,
-    headers: { Accept: 'application/json', 'User-Agent': 'LuciferOmniverse/1.1' },
+    headers: { Accept: 'application/json', 'User-Agent': 'LuciferOmniverse/1.1.2' },
   });
   if (resp.getResponseCode() !== 200) throw new Error('AniList HTTP ' + resp.getResponseCode());
   var json = JSON.parse(resp.getContentText() || '{}');
@@ -11949,6 +11967,22 @@ function fetchDiscoverTop10AniList_() {
   var mapPage = function (p) {
     return (p && Array.isArray(p.media) ? p.media : []).slice(0, 10).map(mapAniListTop10Node_).filter(Boolean);
   };
+  var underratedList = mapPage(d.underrated).map(function (it, idx) {
+    return Object.assign({}, it, { rank: idx + 1, badge: 'Hidden Gem' });
+  });
+  var rawHyped = (d.hyped && Array.isArray(d.hyped.media) ? d.hyped.media : [])
+    .map(mapAniListTop10Node_)
+    .filter(Boolean);
+  rawHyped.sort(function (a, b) {
+    var sa = (a.score === null || a.score === undefined) ? 10 : Number(a.score);
+    var sb = (b.score === null || b.score === undefined) ? 10 : Number(b.score);
+    if (sa !== sb) return sa - sb; // Biggest hype-vs-rating gap first
+    return Number(b.popularity || 0) - Number(a.popularity || 0);
+  });
+  var overratedList = rawHyped.slice(0, 10).map(function (it, idx) {
+    var badge = it.score !== null ? ('Mega Hype • ★ ' + it.score) : 'Mega Hype';
+    return Object.assign({}, it, { rank: idx + 1, badge: badge });
+  });
   return {
     ok: true,
     success: true,
@@ -11956,9 +11990,12 @@ function fetchDiscoverTop10AniList_() {
     year: year,
     season: season,
     updatedAt: now.toISOString(),
+    genres: DISCOVER_GENRES_,
     weeklyTrending: mapPage(d.trending),
     monthSeasonTop: mapPage(d.seasonTop),
     yearTopRated: mapPage(d.yearTop),
+    underratedGems: underratedList,
+    overratedHyped: overratedList,
     cached: false,
   };
 }
@@ -12000,6 +12037,14 @@ function fetchDiscoverTop10Kitsu_() {
   var trend = parseData(rTrend);
   var month = parseData(rPop);
   var yearList = parseData(rYear);
+  var underrated = (yearList.length ? yearList : month).map(function (it, idx) {
+    return Object.assign({}, it, { rank: idx + 1, badge: 'Hidden Gem' });
+  });
+  var overrated = trend.slice().sort(function (a, b) {
+    return Number(a.score || 10) - Number(b.score || 10);
+  }).slice(0, 10).map(function (it, idx) {
+    return Object.assign({}, it, { rank: idx + 1, badge: it.score !== null ? ('Mega Hype • ★ ' + it.score) : 'Mega Hype' });
+  });
   return {
     ok: true,
     success: true,
@@ -12007,9 +12052,12 @@ function fetchDiscoverTop10Kitsu_() {
     year: new Date().getUTCFullYear(),
     season: getCurrentAnimeSeason_(new Date()),
     updatedAt: new Date().toISOString(),
+    genres: DISCOVER_GENRES_,
     weeklyTrending: trend,
     monthSeasonTop: month.length ? month : trend,
     yearTopRated: yearList.length ? yearList : month,
+    underratedGems: underrated,
+    overratedHyped: overrated,
     cached: false,
   };
 }
@@ -12037,4 +12085,97 @@ function discoverGetSnapshot(forceRefresh) {
     try { cache.put(DISCOVER_TOP10_CACHE_KEY_, JSON.stringify(snap), DISCOVER_TOP10_TTL_SEC_); } catch (_pErr) {}
   }
   return snap;
+}
+
+function discoverGetGenre(rawGenre) {
+  var wanted = String(rawGenre || '').trim();
+  var matched = '';
+  for (var i = 0; i < DISCOVER_GENRES_.length; i++) {
+    if (DISCOVER_GENRES_[i].toLowerCase() === wanted.toLowerCase()) {
+      matched = DISCOVER_GENRES_[i];
+      break;
+    }
+  }
+  if (!matched) {
+    throw makeError_('Unsupported genre. Choose one of: ' + DISCOVER_GENRES_.join(', '), 'validation_rule_error', 422);
+  }
+  var cacheKey = DISCOVER_GENRE_CACHE_PREFIX_ + matched.toLowerCase().replace(/[^a-z0-9]+/g, '_');
+  var cache = (typeof CacheService !== 'undefined') ? CacheService.getScriptCache() : null;
+  if (cache) {
+    try {
+      var cachedRaw = cache.get(cacheKey);
+      if (cachedRaw) {
+        var cachedObj = JSON.parse(cachedRaw);
+        if (cachedObj && Array.isArray(cachedObj.items) && cachedObj.items.length) {
+          return Object.assign({}, cachedObj, { cached: true });
+        }
+      }
+    } catch (_gErr) {}
+  }
+  var items = [];
+  var source = 'AniList';
+  try {
+    var query =
+      'query ($genre: String) {' +
+      ' Page(perPage: 15) { media(type: ANIME, genre: $genre, sort: SCORE_DESC, popularity_greater: 2000, isAdult: false) {' +
+      ' id title { english romaji } description(asHtml: false) genres averageScore popularity episodes seasonYear status coverImage { large medium }' +
+      ' } }' +
+      '}';
+    var resp = UrlFetchApp.fetch('https://graphql.anilist.co', {
+      method: 'post',
+      contentType: 'application/json',
+      payload: JSON.stringify({ query: query, variables: { genre: matched } }),
+      muteHttpExceptions: true,
+      headers: { Accept: 'application/json', 'User-Agent': 'LuciferOmniverse/1.1.2' },
+    });
+    if (resp.getResponseCode() !== 200) throw new Error('AniList HTTP ' + resp.getResponseCode());
+    var json = JSON.parse(resp.getContentText() || '{}');
+    var list = (json.data && json.data.Page && Array.isArray(json.data.Page.media)) ? json.data.Page.media : [];
+    items = list.slice(0, 15).map(mapAniListTop10Node_).filter(Boolean);
+  } catch (_aErr) {
+    source = 'Kitsu';
+    var kUrl = 'https://kitsu.io/api/edge/anime?sort=-averageRating&page[limit]=15&filter[categories]=' + encodeURIComponent(matched.toLowerCase());
+    var kr = UrlFetchApp.fetch(kUrl, { muteHttpExceptions: true });
+    if (kr && kr.getResponseCode() === 200) {
+      var kj = JSON.parse(kr.getContentText() || '{}');
+      items = (Array.isArray(kj.data) ? kj.data : []).slice(0, 15).map(function (item, idx) {
+        var attr = (item && item.attributes) || {};
+        var title = attr.canonicalTitle || (attr.titles && (attr.titles.en || attr.titles.en_jp)) || '';
+        if (!title) return null;
+        var score = attr.averageRating ? Number((Number(attr.averageRating) / 10).toFixed(1)) : null;
+        var yearStr = String(attr.startDate || '').slice(0, 4);
+        var poster = (attr.posterImage && (attr.posterImage.large || attr.posterImage.medium || attr.posterImage.small)) || '';
+        return {
+          rank: idx + 1,
+          id: Number((item && item.id) || 0),
+          title: String(title),
+          name: String(title),
+          synopsis: String(attr.synopsis || '').slice(0, 380),
+          genres: [matched],
+          score: score,
+          rating: score,
+          popularity: Number(attr.userCount || 0),
+          episodes: attr.episodeCount ? Number(attr.episodeCount) : null,
+          year: yearStr ? Number(yearStr) : null,
+          status: String(attr.status || ''),
+          posterUrl: poster,
+          coverUrl: poster,
+          source: 'Kitsu',
+        };
+      }).filter(Boolean);
+    }
+  }
+  var out = {
+    ok: true,
+    success: true,
+    genre: matched,
+    source: source,
+    updatedAt: new Date().toISOString(),
+    items: items,
+    cached: false,
+  };
+  if (cache && items.length) {
+    try { cache.put(cacheKey, JSON.stringify(out), DISCOVER_TOP10_TTL_SEC_); } catch (_cpErr) {}
+  }
+  return out;
 }

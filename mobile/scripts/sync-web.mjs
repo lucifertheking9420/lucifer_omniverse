@@ -717,10 +717,7 @@ export function buildMobileHtml(rawHtml) {
 
   html = replaceOnce(
     html,
-    '            if (boot.proxyConfig) {\n' +
-      '              state.proxyConfig = boot.proxyConfig;\n' +
-      '              state.proxyConfigLoaded = true;\n' +
-      '            }',
+    'if (boot.proxyConfig) { state.proxyConfig = boot.proxyConfig; state.proxyConfigLoaded = true; }',
     '            if (boot.proxyConfig) {\n' +
       '              if (boot.proxyConfig.proxyStatusReason || boot.proxyStatusReason) {\n' +
       '                try { Reliability.setProxyStatusReason(boot.proxyConfig.proxyStatusReason || boot.proxyStatusReason); } catch {}\n' +

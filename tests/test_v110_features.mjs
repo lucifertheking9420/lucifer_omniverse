@@ -8,9 +8,10 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
 
-test('v1.1.0 Discover Top 10: batched AniList query, 6h CacheService hit, Kitsu backup, and public forceRefresh locked false', () => {
+test('v1.1.0 Discover Top 10: batched AniList query, 6h CacheService hit, Kitsu backup, Underrated/Overrated, Genre endpoint, and public forceRefresh locked false', () => {
   const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
   assert.ok(codeGs.includes('discoverGetSnapshot: true'));
+  assert.ok(codeGs.includes('discoverGetGenre: true'));
   assert.ok(codeGs.includes('return discoverGetSnapshot(false);'));
   assert.ok(codeGs.includes('DISCOVER_TOP10_TTL_SEC_ = 21600'));
 
@@ -21,6 +22,7 @@ test('v1.1.0 Discover Top 10: batched AniList query, 6h CacheService hit, Kitsu 
   let fetchCalls = 0;
 
   const sb = {
+    makeError_: (m) => new Error(m),
     CacheService: {
       getScriptCache: () => ({
         get: (k) => (cache.has(k) ? cache.get(k) : null),
@@ -28,21 +30,32 @@ test('v1.1.0 Discover Top 10: batched AniList query, 6h CacheService hit, Kitsu 
       }),
     },
     UrlFetchApp: {
-      fetch: (url) => {
+      fetch: (url, opts) => {
         fetchCalls += 1;
         if (String(url).includes('anilist')) {
-          const item = (id, title, score) => ({
+          const body = opts && opts.payload ? String(opts.payload) : '';
+          const item = (id, title, score, popularity = 50000, genres = ['Action']) => ({
             id,
             title: { english: title },
             description: '<b>Great</b> show.',
-            genres: ['Action'],
+            genres,
             averageScore: score,
-            popularity: 50000,
+            popularity,
             episodes: 24,
             seasonYear: 2026,
             status: 'RELEASING',
             coverImage: { large: 'https://s4.anilist.co/p.jpg' },
           });
+          if (body.includes('genre: $genre')) {
+            return {
+              getResponseCode: () => 200,
+              getContentText: () => JSON.stringify({
+                data: {
+                  Page: { media: [item(9, 'Thriller Gem', 91, 42000, ['Thriller'])] },
+                },
+              }),
+            };
+          }
           return {
             getResponseCode: () => 200,
             getContentText: () => JSON.stringify({
@@ -50,6 +63,13 @@ test('v1.1.0 Discover Top 10: batched AniList query, 6h CacheService hit, Kitsu 
                 trending: { media: [item(1, 'Show A', 89)] },
                 seasonTop: { media: [item(2, 'Show B', 92)] },
                 yearTop: { media: [item(3, 'Show C', 94)] },
+                underrated: { media: [item(4, 'Hidden Masterpiece', 86, 18000, ['Mystery'])] },
+                hyped: {
+                  media: [
+                    item(5, 'Popular Mid A', 74, 220000, ['Action']),
+                    item(6, 'Popular Mid B', 68, 300000, ['Fantasy']),
+                  ],
+                },
               },
             }),
           };
@@ -67,12 +87,27 @@ test('v1.1.0 Discover Top 10: batched AniList query, 6h CacheService hit, Kitsu 
   assert.equal(first.weeklyTrending[0].score, 8.9);
   assert.equal(first.monthSeasonTop[0].title, 'Show B');
   assert.equal(first.yearTopRated[0].title, 'Show C');
+  assert.equal(first.underratedGems[0].title, 'Hidden Masterpiece');
+  assert.equal(first.underratedGems[0].badge, 'Hidden Gem');
+  // Biggest hype-vs-rating gap (6.8) ranks ahead of 7.4
+  assert.equal(first.overratedHyped[0].title, 'Popular Mid B');
+  assert.equal(first.overratedHyped[0].badge, 'Mega Hype • ★ 6.8');
   assert.equal(fetchCalls, 1);
 
   // Second call hits 6h cache
   const second = sb.discoverGetSnapshot(false);
   assert.equal(second.cached, true);
   assert.equal(fetchCalls, 1);
+
+  // Genre query rejects invalid genre and caches valid genre for 6h
+  assert.throws(() => sb.discoverGetGenre('NotAGenre'), /Unsupported genre/);
+  const g1 = sb.discoverGetGenre('Thriller');
+  assert.equal(g1.ok, true);
+  assert.equal(g1.items[0].title, 'Thriller Gem');
+  assert.equal(fetchCalls, 2);
+  const g2 = sb.discoverGetGenre('Thriller');
+  assert.equal(g2.cached, true);
+  assert.equal(fetchCalls, 2);
 });
 
 test('v1.1.0 Multi-user Leaderboard All-Time ranks active users by hours/episodes/completed, excludes Blocked, and leaks zero emails', () => {
@@ -221,10 +256,25 @@ test('v1.1.0 Android Back Gesture: Discover detail -> NavStack -> Leaderboard->H
   assert.equal(win.MobileNativeUX.handleHardwareBack(), 'minimize');
   assert.equal(minimized, 1);
 
-  // Version bumped monotonically (v1.1.1 / versionCode 3)
+  // Version bumped monotonically (v1.1.2 / versionCode 4) with release signing config
   const gradle = fs.readFileSync(path.join(ROOT, 'mobile', 'android', 'app', 'build.gradle'), 'utf8');
   const vcMatch = gradle.match(/versionCode\s+(\d+)/);
   const vnMatch = gradle.match(/versionName\s+"([^"]+)"/);
-  assert.ok(vcMatch && Number(vcMatch[1]) >= 2, 'versionCode must be >= 2');
+  assert.ok(vcMatch && Number(vcMatch[1]) >= 4, 'versionCode must be >= 4');
   assert.ok(vnMatch && /^1\.1\.\d+$/.test(vnMatch[1]), 'versionName must be 1.1.x');
+  assert.ok(gradle.includes('signingConfigs'));
+  assert.ok(gradle.includes('keystore.properties'));
+  assert.ok(gradle.includes('ANDROID_KEYSTORE_PATH'));
+});
+
+test('v1.1.2 OmniDBCache SWR helper scopes by user, detects hash changes, and enforces smart TTLs', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  assert.ok(html.includes('var OmniDBCache = {'));
+  assert.ok(html.includes('bootstrap: 5 * 60 * 1000'));
+  assert.ok(html.includes('leaderboard: 15 * 60 * 1000'));
+  assert.ok(html.includes('discover: 6 * 60 * 60 * 1000'));
+  assert.ok(html.includes('decoding="async"'));
+  assert.ok(html.includes('Underrated Gems (Hidden Best)'));
+  assert.ok(html.includes('Overrated / Most Hyped Debates'));
+  assert.ok(html.includes('data-top10-genre='));
 });

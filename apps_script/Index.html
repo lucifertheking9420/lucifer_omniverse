@@ -4816,6 +4816,25 @@
         display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
       }
       .omni-top10-sub { font-size: 10px; color: #94a3b8; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .omni-top10-badge {
+        position: absolute; left: 6px; right: 6px; bottom: 26px;
+        font-size: 9px; font-weight: 800; letter-spacing: 0.02em;
+        padding: 2px 6px; border-radius: 999px; width: fit-content; max-width: calc(100% - 12px);
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        backdrop-filter: blur(8px);
+      }
+      .omni-top10-badge.is-gem { background: rgba(16,185,129,0.22); border: 1px solid rgba(52,211,153,0.55); color: #6ee7b7; }
+      .omni-top10-badge.is-hype { background: rgba(245,158,11,0.22); border: 1px solid rgba(251,191,36,0.6); color: #fde68a; }
+      .omni-top10-genres { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
+      .omni-top10-genres::-webkit-scrollbar { display: none; }
+      .omni-genre-chip {
+        flex-shrink: 0; border-radius: 999px; padding: 5px 11px; font-size: 11px; font-weight: 700;
+        background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.1); color: #cbd5e1;
+        cursor: pointer; transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .omni-genre-chip.active {
+        background: rgba(225,29,72,0.22); border-color: rgba(255,42,75,0.65); color: #fff1f2;
+      }
       .omni-top10-sheet {
         position: fixed; inset: 0; z-index: 9985; display: flex; align-items: flex-end; justify-content: center;
         background: rgba(2,6,23,0.78); backdrop-filter: blur(10px);
@@ -6403,15 +6422,42 @@
               };
             });
           },
-          loadLeaderboard: function () {
+          loadLeaderboard: function (forceRefresh) {
             var self = this;
-            this._lbLoading = true;
+            var cacheKey = "lb:" + String(this._lbPeriod || "all") + ":" + String(this._lbSort || "hours");
+            var cachedEntry = (win.OmniDBCache && typeof win.OmniDBCache.getSync === "function")
+              ? win.OmniDBCache.getSync(cacheKey)
+              : null;
+            if (cachedEntry && cachedEntry.data) {
+              this._leaderboard = cachedEntry.data;
+              this._lbError = "";
+              if (!forceRefresh && win.OmniDBCache.isFresh(cachedEntry, 15 * 60 * 1000)) {
+                this._lbLoading = false;
+                this.render();
+                return;
+              }
+            }
+            this._lbLoading = !this._leaderboard;
             this._lbError = "";
             this.render();
+            if (win.OmniDBCache) win.OmniDBCache.setHeaderSync(true);
             callBackend("getLeaderboard", [this._lbPeriod, this._lbSort])
-              .then(function (res) { self._leaderboard = res || null; })
-              .catch(function (err) { self._lbError = err && err.message ? err.message : "Could not load leaderboard."; })
-              .finally(function () { self._lbLoading = false; self.render(); });
+              .then(function (res) {
+                if (!res) return;
+                var prevHash = cachedEntry ? cachedEntry.hash : "";
+                var nextHash = win.OmniDBCache ? win.OmniDBCache.hash(res) : "";
+                if (win.OmniDBCache) win.OmniDBCache.set(cacheKey, res, 15 * 60 * 1000);
+                self._leaderboard = res;
+                if (!cachedEntry || prevHash !== nextHash) self.render();
+              })
+              .catch(function (err) {
+                if (!self._leaderboard) self._lbError = err && err.message ? err.message : "Could not load leaderboard.";
+              })
+              .finally(function () {
+                self._lbLoading = false;
+                if (win.OmniDBCache) win.OmniDBCache.setHeaderSync(false);
+                self.render();
+              });
           },
           open: function (tab) {
             if (WatchTogether && WatchTogether.isOpen()) WatchTogether.close(true);
@@ -7375,12 +7421,246 @@
           };
         }
 
-        // OTT Top 10 Discover Module (AniList batched + Kitsu fallback, 6h CacheService)
-        var DISCOVER_LOCAL_CACHE_KEY = "omni_discover_top10_cache_v1";
+        // Persistent SWR Cache (IndexedDB + in-memory + localStorage mirror, scoped by schema + user email)
+        var OMNI_SWR_DB_NAME = "omniverse_swr_cache_v1";
+        var OMNI_SWR_STORE = "entries";
+        var OMNI_SWR_SCHEMA = 1;
+        var OMNI_SWR_LS_PREFIX = "omni_swr_v1:";
+        var OMNI_SWR_TTLS = {
+          bootstrap: 5 * 60 * 1000,       // 5 min
+          leaderboard: 15 * 60 * 1000,    // 15 min
+          discover: 6 * 60 * 60 * 1000,   // 6 hours
+        };
+        function omniHashString_(str) {
+          var s = String(str || "");
+          var h = 2166136261;
+          for (var i = 0; i < s.length; i++) {
+            h ^= s.charCodeAt(i);
+            h = (h + (h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24)) >>> 0;
+          }
+          return h.toString(16);
+        }
+        var _omniDbPromise = null;
+        var _omniMemCache = {};
+        var _omniSyncCount = 0;
+        var OmniDBCache = {
+          TTLS: OMNI_SWR_TTLS,
+          _getUserScope: function () {
+            try {
+              var u = win.MobileApiClient && typeof win.MobileApiClient.getProfile === "function"
+                ? win.MobileApiClient.getProfile()
+                : null;
+              var em = String((u && (u.gmail || u.email)) || "").trim().toLowerCase();
+              return em || "anon";
+            } catch (_e) {
+              return "anon";
+            }
+          },
+          _fullKey: function (key) {
+            return "s" + OMNI_SWR_SCHEMA + ":" + this._getUserScope() + ":" + String(key || "");
+          },
+          hash: function (obj) {
+            try { return omniHashString_(JSON.stringify(obj)); } catch (_e) { return String(Date.now()); }
+          },
+          _openDb: function () {
+            if (_omniDbPromise) return _omniDbPromise;
+            if (typeof indexedDB === "undefined" || !indexedDB || typeof indexedDB.open !== "function") {
+              _omniDbPromise = Promise.resolve(null);
+              return _omniDbPromise;
+            }
+            _omniDbPromise = new Promise(function (resolve) {
+              try {
+                var req = indexedDB.open(OMNI_SWR_DB_NAME, OMNI_SWR_SCHEMA);
+                req.onupgradeneeded = function (ev) {
+                  var db = ev && ev.target && ev.target.result;
+                  if (db && !db.objectStoreNames.contains(OMNI_SWR_STORE)) {
+                    db.createObjectStore(OMNI_SWR_STORE, { keyPath: "k" });
+                  }
+                };
+                req.onsuccess = function (ev) { resolve((ev && ev.target && ev.target.result) || null); };
+                req.onerror = function () { resolve(null); };
+              } catch (_e) {
+                resolve(null);
+              }
+            });
+            return _omniDbPromise;
+          },
+          isFresh: function (entry, ttlOverrideMs) {
+            if (!entry || !entry.savedAt) return false;
+            var ttl = Number(ttlOverrideMs || entry.ttlMs || 0);
+            if (!ttl) return false;
+            return (Date.now() - Number(entry.savedAt)) < ttl;
+          },
+          getSync: function (key) {
+            var fk = this._fullKey(key);
+            if (_omniMemCache[fk]) return _omniMemCache[fk];
+            try {
+              var raw = win.localStorage && win.localStorage.getItem(OMNI_SWR_LS_PREFIX + fk);
+              if (!raw) return null;
+              var parsed = JSON.parse(raw);
+              if (parsed && typeof parsed === "object" && parsed.data !== undefined) {
+                _omniMemCache[fk] = parsed;
+                return parsed;
+              }
+            } catch (_e) {}
+            return null;
+          },
+          getAsync: function (key) {
+            var syncHit = this.getSync(key);
+            if (syncHit) return Promise.resolve(syncHit);
+            var fk = this._fullKey(key);
+            return this._openDb().then(function (db) {
+              if (!db) return null;
+              return new Promise(function (resolve) {
+                try {
+                  var tx = db.transaction(OMNI_SWR_STORE, "readonly");
+                  var req = tx.objectStore(OMNI_SWR_STORE).get(fk);
+                  req.onsuccess = function () {
+                    var val = req.result || null;
+                    if (val && val.data !== undefined) {
+                      _omniMemCache[fk] = val;
+                      resolve(val);
+                    } else {
+                      resolve(null);
+                    }
+                  };
+                  req.onerror = function () { resolve(null); };
+                } catch (_e) {
+                  resolve(null);
+                }
+              });
+            });
+          },
+          set: function (key, data, ttlMs) {
+            var fk = this._fullKey(key);
+            var entry = {
+              k: fk,
+              schema: OMNI_SWR_SCHEMA,
+              savedAt: Date.now(),
+              ttlMs: Number(ttlMs || OMNI_SWR_TTLS.bootstrap),
+              hash: this.hash(data),
+              data: data,
+            };
+            _omniMemCache[fk] = entry;
+            try {
+              if (win.localStorage && typeof win.localStorage.setItem === "function") {
+                var serialized = JSON.stringify(entry);
+                if (serialized.length < 450000) {
+                  win.localStorage.setItem(OMNI_SWR_LS_PREFIX + fk, serialized);
+                }
+              }
+            } catch (_e) {}
+            this._openDb().then(function (db) {
+              if (!db) return;
+              try {
+                var tx = db.transaction(OMNI_SWR_STORE, "readwrite");
+                tx.objectStore(OMNI_SWR_STORE).put(entry);
+              } catch (_e2) {}
+            });
+            return entry;
+          },
+          setHeaderSync: function (active) {
+            _omniSyncCount = Math.max(0, _omniSyncCount + (active ? 1 : -1));
+            try {
+              var badge = doc.getElementById("header-sync-badge");
+              if (badge) {
+                var show = _omniSyncCount > 0;
+                badge.classList.toggle("hidden", !show);
+                badge.setAttribute("aria-hidden", show ? "false" : "true");
+              }
+            } catch (_e) {}
+          },
+          cachePosters: function (urls) {
+            try {
+              if (typeof caches === "undefined" || !caches || typeof caches.open !== "function") return;
+              if (!Array.isArray(urls) || !urls.length) return;
+              var unique = [];
+              var seen = {};
+              for (var i = 0; i < urls.length && unique.length < 24; i++) {
+                var u = String(urls[i] || "").trim();
+                if (!u || !/^https:\/\//i.test(u) || seen[u]) continue;
+                seen[u] = true;
+                unique.push(u);
+              }
+              if (!unique.length) return;
+              caches.open("omniverse-posters-v1").then(function (cache) {
+                unique.forEach(function (u) {
+                  cache.match(u).then(function (hit) {
+                    if (!hit && typeof fetch === "function") {
+                      fetch(u, { mode: "no-cors" }).then(function (resp) {
+                        if (resp) cache.put(u, resp);
+                      }).catch(function () {});
+                    }
+                  }).catch(function () {});
+                });
+              }).catch(function () {});
+            } catch (_e) {}
+          },
+          loadBootstrapSWR: async function (opts) {
+            const { dom, refresh, state, bucket, normalizeBootstrapPayload, MoviesModule, ClientCache, gasCall, Reliability, SheetHealthScanner, ReleaseTracker, DetailModal, AuthGate, pushToast, render } = opts;
+            const swrKey = "bootstrap:" + dom;
+            const cached = this.getSync(swrKey);
+            const activeCache = dom === state.domain ? state.bootstrap : bucket?.bootstrap;
+            const hadBoot = Boolean(activeCache || cached?.data);
+            if (!refresh && cached && this.isFresh(cached, this.TTLS.bootstrap) && bucket?.loaded) return;
+            let prevHash = "";
+            if (dom === state.domain) {
+              if (!state.bootstrap && cached?.data) {
+                state.bootstrap = normalizeBootstrapPayload({ ...cached.data, domain: dom });
+                if (bucket) bucket.bootstrap = state.bootstrap;
+              }
+              if (state.bootstrap) prevHash = this.hash(state.bootstrap.records);
+              state.loading = !hadBoot;
+              state.loadError = null;
+              if (hadBoot) this.setHeaderSync(true); else render();
+            }
+            let changed = !hadBoot;
+            try {
+              const boot = await gasCall(MoviesModule.getBootRpc(dom), [], `${refresh ? "Refreshing" : "Loading"} ${dom === "movies" ? "Movies Watchlist" : "Anime Watchlist"}...`);
+              if (!boot || typeof boot !== "object") throw new Error("Empty response from Google Apps Script.");
+              const normalized = normalizeBootstrapPayload({ ...boot, domain: dom });
+              changed = !hadBoot || !prevHash || this.hash(normalized.records) !== prevHash;
+              const wsKey = MoviesModule.getWatchStateKey(dom);
+              const rawWs = boot.userWatchState ? ClientCache.mergeRemoteUserWatchState(boot.userWatchState, wsKey) : ClientCache.readUserWatchState(wsKey);
+              const mergedWs = ClientCache.reconcileUserWatchStateWithRecords(normalized.records, rawWs, wsKey);
+              if (bucket) { bucket.bootstrap = normalized; bucket.userWatchState = mergedWs; bucket.loaded = true; }
+              ClientCache.writeBootstrap(normalized, MoviesModule.getCacheKey(dom));
+              this.cachePosters((normalized.records || []).slice(0, 20).map((r) => r.cover_url || r.catalogue_poster_url));
+              if (boot.user) state.currentUser = boot.user;
+              if (boot.proxyConfig) { state.proxyConfig = boot.proxyConfig; state.proxyConfigLoaded = true; }
+              if (boot.providerConfig) state.movieProviderConfig = boot.providerConfig;
+              if (dom === state.domain) {
+                state.bootstrap = normalized; state.userWatchState = mergedWs; Reliability.setSyncError(null);
+                state.lastSyncAt = SheetHealthScanner.recordLastSync(boot.fetched_at || new Date().toISOString());
+                if (dom === "anime") void ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast, renderDetail: () => DetailModal.render() }, false);
+              }
+            } catch (err) {
+              if (AuthGate.handleAuthError(err)) return;
+              const msg = AuthGate.formatError(err, "Failed to load watchlist.");
+              if (dom === state.domain) {
+                if (hadBoot) { Reliability.setSyncError(msg); pushToast("error", `Sync refresh failed (showing cached data): ${msg}`); }
+                else { state.loadError = msg; pushToast("error", msg); }
+              }
+            } finally {
+              if (dom === state.domain) { state.loading = false; if (hadBoot) this.setHeaderSync(false); if (changed || refresh || state.loadError) render(); }
+            }
+          },
+        };
+        win.OmniDBCache = OmniDBCache;
+
+        // OTT Discover Module (Trending / Month / Year / Underrated / Overrated / Genres, 6h SWR Cache)
+        var DISCOVER_LOCAL_CACHE_KEY = "omni_discover_top10_cache_v2";
+        var DISCOVER_GENRES = [
+          "All", "Action", "Fantasy", "Sci-Fi", "Thriller", "Mystery",
+          "Romance", "Slice of Life", "Supernatural", "Comedy", "Psychological",
+        ];
         var DiscoverTop10 = {
           _snap: null,
           _loading: false,
           _filter: "all",
+          _genre: "All",
+          _genreCache: {},
+          _genreLoading: false,
           _selected: null,
           _savedScrollY: 0,
           _error: "",
@@ -7392,36 +7672,125 @@
             try { if (win.scrollTo) win.scrollTo(0, this._savedScrollY || 0); } catch (_e) {}
             return "discover-detail";
           },
-          load: function () {
+          _preloadPosters: function (snap) {
+            if (!snap) return;
+            var urls = [];
+            ["weeklyTrending", "monthSeasonTop", "yearTopRated", "underratedGems", "overratedHyped"].forEach(function (k) {
+              (Array.isArray(snap[k]) ? snap[k] : []).slice(0, 6).forEach(function (it) {
+                if (it && it.posterUrl) urls.push(it.posterUrl);
+              });
+            });
+            OmniDBCache.cachePosters(urls);
+          },
+          load: function (forceRefresh) {
             if (this._loading) return Promise.resolve(this._snap);
+            var cachedEntry = OmniDBCache.getSync("discover:snapshot:v2");
             if (!this._snap) {
-              try {
-                var cached = JSON.parse(win.localStorage.getItem(DISCOVER_LOCAL_CACHE_KEY) || "null");
-                if (cached && Array.isArray(cached.weeklyTrending) && cached.weeklyTrending.length) {
-                  this._snap = cached;
-                }
-              } catch (_e) {}
+              if (cachedEntry && cachedEntry.data && Array.isArray(cachedEntry.data.weeklyTrending)) {
+                this._snap = cachedEntry.data;
+              } else {
+                try {
+                  var legacy = JSON.parse(win.localStorage.getItem(DISCOVER_LOCAL_CACHE_KEY) || "null");
+                  if (legacy && Array.isArray(legacy.weeklyTrending) && legacy.weeklyTrending.length) {
+                    this._snap = legacy;
+                  }
+                } catch (_e) {}
+              }
+            }
+            if (!forceRefresh && cachedEntry && OmniDBCache.isFresh(cachedEntry, OmniDBCache.TTLS.discover)) {
+              this.renderIfActive();
+              return Promise.resolve(this._snap);
             }
             var self = this;
             this._loading = true;
             this._error = "";
+            OmniDBCache.setHeaderSync(true);
             this.renderIfActive();
             return callBackend("discoverGetSnapshot", [])
               .then(function (res) {
                 if (res && res.ok) {
-                  self._snap = res;
+                  var prevHash = cachedEntry ? cachedEntry.hash : "";
+                  var saved = OmniDBCache.set("discover:snapshot:v2", res, OmniDBCache.TTLS.discover);
                   try { win.localStorage.setItem(DISCOVER_LOCAL_CACHE_KEY, JSON.stringify(res)); } catch (_e2) {}
+                  if (!prevHash || saved.hash !== prevHash || !self._snap) {
+                    self._snap = res;
+                    self._lastRenderSig = "";
+                  }
+                  self._preloadPosters(res);
                 }
                 return res;
               })
               .catch(function (err) {
-                self._error = (err && err.message) ? err.message : "Could not refresh Top 10 charts.";
+                if (!self._snap) self._error = (err && err.message) ? err.message : "Could not refresh Top 10 charts.";
                 return null;
               })
               .finally(function () {
                 self._loading = false;
+                OmniDBCache.setHeaderSync(false);
                 self.renderIfActive();
               });
+          },
+          loadGenre: function (genre) {
+            if (!genre || genre === "All") {
+              this._genre = "All";
+              this._genreLoading = false;
+              this._lastRenderSig = "";
+              this.renderIfActive();
+              return Promise.resolve(null);
+            }
+            this._genre = genre;
+            var cacheKey = "discover:genre:" + genre.toLowerCase();
+            var cachedEntry = OmniDBCache.getSync(cacheKey);
+            if (cachedEntry && cachedEntry.data && Array.isArray(cachedEntry.data.items)) {
+              this._genreCache[genre] = cachedEntry.data.items;
+              if (OmniDBCache.isFresh(cachedEntry, OmniDBCache.TTLS.discover)) {
+                this._genreLoading = false;
+                this._lastRenderSig = "";
+                this.renderIfActive();
+                return Promise.resolve(cachedEntry.data);
+              }
+            }
+            var self = this;
+            this._genreLoading = true;
+            this._lastRenderSig = "";
+            OmniDBCache.setHeaderSync(true);
+            this.renderIfActive();
+            return callBackend("discoverGetGenre", [genre])
+              .then(function (res) {
+                if (res && res.ok && Array.isArray(res.items)) {
+                  self._genreCache[genre] = res.items;
+                  OmniDBCache.set(cacheKey, res, OmniDBCache.TTLS.discover);
+                  OmniDBCache.cachePosters(res.items.slice(0, 8).map(function (i) { return i.posterUrl; }));
+                }
+                return res;
+              })
+              .catch(function () { return null; })
+              .finally(function () {
+                self._genreLoading = false;
+                OmniDBCache.setHeaderSync(false);
+                self._lastRenderSig = "";
+                self.renderIfActive();
+              });
+          },
+          _getFilteredGenreFallback: function (genre) {
+            var snap = this._snap || {};
+            var seen = {};
+            var out = [];
+            var gLow = String(genre || "").toLowerCase();
+            ["weeklyTrending", "monthSeasonTop", "yearTopRated", "underratedGems", "overratedHyped"].forEach(function (k) {
+              (Array.isArray(snap[k]) ? snap[k] : []).forEach(function (it) {
+                if (!it || !it.title) return;
+                var key = String(it.id || it.title).toLowerCase();
+                if (seen[key]) return;
+                var gs = Array.isArray(it.genres) ? it.genres : [];
+                if (gs.some(function (g) { return String(g || "").toLowerCase() === gLow; })) {
+                  seen[key] = true;
+                  out.push(it);
+                }
+              });
+            });
+            out.sort(function (a, b) { return Number(b.score || 0) - Number(a.score || 0); });
+            return out.map(function (it, idx) { return Object.assign({}, it, { rank: idx + 1 }); });
           },
           _isDiscoverActive: function () {
             if (SelfServiceHub.isOpen()) return false;
@@ -7448,9 +7817,9 @@
               '<div class="omni-top10-sheet-card">' +
               '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
               '<button id="omni-top10-sheet-close" type="button" class="omni-btn" style="min-height:36px;padding:4px 12px;">← Back</button>' +
-              '<span class="omni-badge">#' + esc(item.rank || "—") + ' · ' + esc(item.source || "AniList") + '</span></div>' +
+              '<span class="omni-badge">#' + esc(item.rank || "—") + ' · ' + esc(item.source || "AniList") + (item.badge ? (' · ' + esc(item.badge)) : '') + '</span></div>' +
               '<div style="display:flex;gap:12px;margin-bottom:12px;">' +
-              (item.posterUrl ? '<img src="' + esc(item.posterUrl) + '" alt="' + esc(item.title) + '" style="width:94px;height:140px;object-fit:cover;border-radius:12px;flex-shrink:0;" />' : '') +
+              (item.posterUrl ? '<img src="' + esc(item.posterUrl) + '" alt="' + esc(item.title) + '" decoding="async" style="width:94px;height:140px;object-fit:cover;border-radius:12px;flex-shrink:0;" />' : '') +
               '<div style="min-width:0;">' +
               '<h3 style="margin:0 0 6px;font-size:17px;font-weight:900;color:#f8fafc;">' + esc(item.title) + '</h3>' +
               '<div style="font-size:12px;color:#fde68a;font-weight:800;margin-bottom:6px;">' +
@@ -7501,15 +7870,19 @@
               }, 80);
             };
           },
-          renderRowHtml: function (title, items) {
+          renderRowHtml: function (title, items, badgeKind) {
             if (!Array.isArray(items) || !items.length) return '';
-            var cards = items.slice(0, 10).map(function (it, idx) {
+            var maxCount = title.indexOf("Top ") === 0 && title.indexOf("Genre:") !== 0 ? 10 : 15;
+            var cards = items.slice(0, maxCount).map(function (it, idx) {
               var rnk = it.rank || (idx + 1);
               var pill = (it.episodes ? (it.episodes + ' ep') : '') + (it.episodes && it.year ? ' • ' : '') + (it.year || '');
+              var badgeText = it.badge || (badgeKind === "gem" ? "Hidden Gem" : (badgeKind === "hype" ? ("Mega Hype" + (it.score ? (" • ★ " + it.score) : "")) : ""));
+              var badgeCls = badgeKind === "hype" ? " is-hype" : " is-gem";
               return '<div class="omni-top10-card" data-top10-item="' + esc(title + '|' + idx) + '">' +
                 '<div class="omni-top10-poster-box">' +
-                (it.posterUrl ? '<img class="omni-top10-poster" loading="lazy" src="' + esc(it.posterUrl) + '" alt="' + esc(it.title) + '" />' : '') +
+                (it.posterUrl ? '<img class="omni-top10-poster" loading="lazy" decoding="async" src="' + esc(it.posterUrl) + '" alt="' + esc(it.title) + '" />' : '') +
                 '<span class="omni-top10-rank' + (rnk <= 3 ? ' is-top3' : '') + '">#' + esc(rnk) + '</span>' +
+                (badgeText ? '<span class="omni-top10-badge' + badgeCls + '">' + esc(badgeText) + '</span>' : '') +
                 (it.score ? '<span class="omni-top10-rating">★ ' + esc(it.score) + '</span>' : '') +
                 '</div>' +
                 '<div class="omni-top10-meta">' +
@@ -7531,12 +7904,16 @@
               return;
             }
             if (!this._snap && !this._loading && !this._error) {
-              void this.load();
+              void this.load(false);
               return;
             }
             var snap = this._snap || {};
             var f = this._filter;
-            var sig = f + "|" + (this._loading ? "1" : "0") + "|" + (this._error || "") + "|" + (snap.updatedAt || "");
+            var g = this._genre || "All";
+            var gItems = g !== "All"
+              ? (Array.isArray(this._genreCache[g]) && this._genreCache[g].length ? this._genreCache[g] : this._getFilteredGenreFallback(g))
+              : [];
+            var sig = f + "|" + g + "|" + gItems.length + "|" + (this._genreLoading ? "1" : "0") + "|" + (this._loading ? "1" : "0") + "|" + (this._error || "") + "|" + (snap.updatedAt || "");
             if (existing && this._lastRenderSig === sig) return;
             this._lastRenderSig = sig;
             if (!existing) {
@@ -7551,33 +7928,58 @@
               { id: "trending", label: "Trending" },
               { id: "month", label: "Month" },
               { id: "year", label: "Year" },
+              { id: "underrated", label: "Underrated" },
+              { id: "overrated", label: "Overrated" },
             ];
             var byMap = {};
             var sections = "";
-            var addSection = function (title, arr) {
+            var addSection = function (title, arr, badgeKind) {
               if (!Array.isArray(arr) || !arr.length) return;
-              arr.slice(0, 10).forEach(function (it, idx) { byMap[title + '|' + idx] = it; });
-              sections += DiscoverTop10.renderRowHtml(title, arr);
+              arr.slice(0, 15).forEach(function (it, idx) { byMap[title + '|' + idx] = it; });
+              sections += DiscoverTop10.renderRowHtml(title, arr, badgeKind);
             };
-            if (f === "all" || f === "trending") addSection("Weekly Trending Top 10", snap.weeklyTrending);
-            if (f === "all" || f === "month") addSection("Top 10 This Month / Season", snap.monthSeasonTop);
-            if (f === "all" || f === "year") addSection("Top 10 Highest-Rated This Year", snap.yearTopRated);
+            if (g !== "All") {
+              addSection("Genre: " + g + " (Top Rated)", gItems, "");
+            } else {
+              if (f === "all" || f === "trending") addSection("Weekly Trending Top 10", snap.weeklyTrending, "");
+              if (f === "all" || f === "month") addSection("Top 10 This Month / Season", snap.monthSeasonTop, "");
+              if (f === "all" || f === "year") addSection("Top 10 Highest-Rated This Year", snap.yearTopRated, "");
+              if (f === "all" || f === "underrated") addSection("Underrated Gems (Hidden Best)", snap.underratedGems, "gem");
+              if (f === "all" || f === "overrated") addSection("Overrated / Most Hyped Debates", snap.overratedHyped, "hype");
+            }
+
+            var genreChipsHtml =
+              '<div class="omni-top10-genres">' +
+              DISCOVER_GENRES.map(function (gn) {
+                return '<button type="button" class="omni-genre-chip' + (g === gn ? ' active' : '') + '" data-top10-genre="' + esc(gn) + '">' + esc(gn) + '</button>';
+              }).join("") +
+              '</div>';
 
             existing.innerHTML =
               '<div class="omni-top10-filters">' +
               pills.map(function (p) {
-                return '<button type="button" class="omni-top10-pill' + (f === p.id ? ' active' : '') + '" data-top10-filter="' + p.id + '">' + p.label + '</button>';
+                return '<button type="button" class="omni-top10-pill' + (g === "All" && f === p.id ? ' active' : '') + '" data-top10-filter="' + p.id + '">' + p.label + '</button>';
               }).join("") +
               '</div>' +
-              (this._loading && !sections ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">Loading Top 10 charts...</div>' : '') +
+              genreChipsHtml +
+              ((this._loading || this._genreLoading) && !sections ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">Loading Discover charts...</div>' : '') +
+              (!this._loading && !this._genreLoading && g !== "All" && !sections ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">Fetching top ' + esc(g) + ' picks...</div>' : '') +
               (!this._loading && this._error && !sections ? '<div class="omni-sprint-card" style="border-color:rgba(225,29,72,0.45);font-size:12px;color:#fda4af;">' + esc(this._error) + '</div>' : '') +
               sections;
 
             var self = this;
             existing.querySelectorAll("[data-top10-filter]").forEach(function (btn) {
               btn.onclick = function () {
+                self._genre = "All";
                 self._filter = btn.getAttribute("data-top10-filter") || "all";
+                self._lastRenderSig = "";
                 self.renderIfActive();
+              };
+            });
+            existing.querySelectorAll("[data-top10-genre]").forEach(function (btn) {
+              btn.onclick = function () {
+                var chosen = btn.getAttribute("data-top10-genre") || "All";
+                void self.loadGenre(chosen);
               };
             });
             existing.querySelectorAll("[data-top10-item]").forEach(function (card) {
@@ -7623,6 +8025,7 @@
           OfflineManager: OfflineManager,
           AppUpdater: AppUpdater,
           DiscoverTop10: DiscoverTop10,
+          OmniDBCache: OmniDBCache,
           NavStack: NavStack,
           showExitToast: showExitToast,
           isStrictNativeAndroid: isStrictNativeAndroid,
@@ -8179,6 +8582,9 @@
               if (!ls || typeof ls.setItem !== "function") return;
               var k = keyOverride || (boot.domain === "movies" ? AppConfig.CACHE.MOVIES_BOOTSTRAP_KEY : AppConfig.CACHE.BOOTSTRAP_KEY);
               ls.setItem(k, JSON.stringify({ savedAt: Date.now(), data: boot }));
+              if (win && win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
+                win.OmniDBCache.set("bootstrap:" + (boot.domain || "anime"), boot, win.OmniDBCache.TTLS.bootstrap);
+              }
             } catch (_err) {}
           },
           clearBootstrap: function (keyOverride) {
@@ -15195,67 +15601,13 @@
         }
 
         /* ---------------- Data Actions via google.script.run ---------------- */
-        async function loadBootstrap(refresh = false, targetDomain = null) {
+        function loadBootstrap(refresh = false, targetDomain = null) {
           const dom = targetDomain || state.domain || "anime";
-          const bucket = state.domainData?.[dom];
-          const activeCache = dom === state.domain ? state.bootstrap : bucket?.bootstrap;
-          const hadBootstrap = Boolean(activeCache);
-          if (dom === state.domain) {
-            state.loading = !hadBootstrap;
-            state.loadError = null;
-            render();
-          }
-          try {
-            const rpc = MoviesModule.getBootRpc(dom);
-            const boot = await gasCall(rpc, [], `${refresh ? "Refreshing" : "Loading"} ${dom === "movies" ? "Movies Watchlist" : "Anime Watchlist"}...`);
-            if (!boot || typeof boot !== "object") {
-              throw new Error("Empty response from Google Apps Script.");
-            }
-            const normalized = normalizeBootstrapPayload({ ...boot, domain: dom });
-            const wsKey = MoviesModule.getWatchStateKey(dom);
-            const rawWs = boot.userWatchState
-              ? ClientCache.mergeRemoteUserWatchState(boot.userWatchState, wsKey)
-              : ClientCache.readUserWatchState(wsKey);
-            const mergedWs = ClientCache.reconcileUserWatchStateWithRecords(normalized.records, rawWs, wsKey);
-            if (bucket) {
-              bucket.bootstrap = normalized;
-              bucket.userWatchState = mergedWs;
-              bucket.loaded = true;
-            }
-            ClientCache.writeBootstrap(normalized, MoviesModule.getCacheKey(dom));
-            if (boot.user) state.currentUser = boot.user;
-            if (boot.proxyConfig) {
-              state.proxyConfig = boot.proxyConfig;
-              state.proxyConfigLoaded = true;
-            }
-            if (boot.providerConfig) state.movieProviderConfig = boot.providerConfig;
-            if (dom === state.domain) {
-              state.bootstrap = normalized;
-              state.userWatchState = mergedWs;
-              Reliability.setSyncError(null);
-              state.lastSyncAt = SheetHealthScanner.recordLastSync(boot.fetched_at || new Date().toISOString());
-              if (dom === "anime") {
-                void ReleaseTracker.checkOngoingReleases({ state, gasCall, render, pushToast, renderDetail: () => DetailModal.render() }, false);
-              }
-            }
-          } catch (err) {
-            if (AuthGate.handleAuthError(err)) return;
-            const msg = AuthGate.formatError(err, "Failed to load watchlist.");
-            if (dom === state.domain) {
-              if (hadBootstrap) {
-                Reliability.setSyncError(msg);
-                pushToast("error", `Sync refresh failed (showing cached data): ${msg}`);
-              } else {
-                state.loadError = msg;
-                pushToast("error", msg);
-              }
-            }
-          } finally {
-            if (dom === state.domain) {
-              state.loading = false;
-              render();
-            }
-          }
+          return window.OmniDBCache.loadBootstrapSWR({
+            dom, refresh, state, bucket: state.domainData?.[dom],
+            normalizeBootstrapPayload, MoviesModule, ClientCache, gasCall,
+            Reliability, SheetHealthScanner, ReleaseTracker, DetailModal, AuthGate, pushToast, render,
+          });
         }
 
         async function loadHealth() {
