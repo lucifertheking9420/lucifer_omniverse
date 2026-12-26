@@ -17448,6 +17448,23 @@
                     '<span>' + esc(a.icon + " " + a.title) + '</span>' +
                     '<span class="omni-badge ' + (a.unlocked ? "" : "omni-badge-warn") + '">' + (a.unlocked ? "Unlocked" : "Locked") + '</span></div>';
                 }).join("") + '</div>';
+            } else if (this._tab === "tools") {
+              var bms = PlayerExtras.getBookmarks();
+              body +=
+                '<div class="omni-sprint-card"><strong>Sleep Timer</strong><div style="font-size:11px;color:#94a3b8;margin:4px 0 8px;">Player event mode: <strong>' + esc(PlayerExtras.mode) + '</strong></div>' +
+                '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+                [15, 30, 45, 60].map(function (m) {
+                  return '<button type="button" class="omni-btn" data-sleep-min="' + m + '">' + m + ' min</button>';
+                }).join("") +
+                '<button type="button" class="omni-btn omni-btn-danger" id="omni-sleep-cancel">Cancel</button></div></div>' +
+                '<div class="omni-sprint-card"><strong>Quick Episode Bookmark</strong>' +
+                '<input id="omni-bm-title" class="omni-input" placeholder="Anime title" />' +
+                '<input id="omni-bm-ep" class="omni-input" type="number" min="1" placeholder="Episode #" />' +
+                '<input id="omni-bm-note" class="omni-input" placeholder="Timestamp or note (e.g. 12:34 epic fight)" />' +
+                '<button id="omni-bm-save" type="button" class="omni-btn omni-btn-primary" style="margin-top:8px;width:100%;">Save Bookmark</button>' +
+                (bms.length ? '<div style="margin-top:10px;">' + bms.slice(0, 8).map(function (b) {
+                  return '<div style="font-size:11px;padding:4px 0;border-bottom:1px solid rgba(255,255,255,0.06);"><strong>' + esc(b.title) + '</strong> · Ep ' + esc(b.ep) + ' — ' + esc(b.note) + '</div>';
+                }).join("") + '</div>' : '') + '</div>';
             } else if (this._tab === "help") {
               body +=
                 '<div class="omni-sprint-card"><strong>What\'s New (v2.0 OTT Upgrade)</strong><ul style="margin:6px 0 0 18px;font-size:12px;color:#cbd5e1;line-height:1.6;">' +
@@ -17461,8 +17478,8 @@
               '<div class="omni-sprint-header"><div><strong>Omniverse Hub</strong><div style="font-size:11px;color:#94a3b8;">Profile • Feedback • Wrapped • Help</div></div>' +
               '<button id="omni-hub-close" type="button" class="omni-btn">✕ Close</button></div>' +
               '<div class="omni-sprint-tabs">' +
-              ["profile", "feedback", "wrapped", "help"].map(function (t) {
-                var labels = { profile: "Profile", feedback: "Feedback", wrapped: "Wrapped", help: "Help & News" };
+              ["profile", "feedback", "wrapped", "tools", "help"].map(function (t) {
+                var labels = { profile: "Profile", feedback: "Feedback", wrapped: "Wrapped", tools: "Timer & Notes", help: "Help & News" };
                 return '<button type="button" class="omni-btn ' + (self._tab === t ? "omni-btn-primary" : "") + '" data-hub-tab="' + t + '">' + labels[t] + '</button>';
               }).join("") + '</div>' + body;
 
@@ -17512,6 +17529,26 @@
             var copyWrap = doc.getElementById("omni-copy-wrapped");
             if (copyWrap) copyWrap.onclick = function () {
               copyText("My Lucifer Omniverse Wrapped: " + st.totalEp + " episodes (~" + st.hours + "h) • Top genre: " + st.topGenre + " • Highest rated: " + st.bestTitle, "Wrapped summary copied!");
+            };
+            el.querySelectorAll("[data-sleep-min]").forEach(function (b) {
+              b.onclick = function () {
+                var m = Number(b.getAttribute("data-sleep-min"));
+                PlayerExtras.startSleepTimer(m);
+                self._statusMsg = "Sleep timer set for " + m + " minutes.";
+                self.render();
+              };
+            });
+            var slCancel = doc.getElementById("omni-sleep-cancel");
+            if (slCancel) slCancel.onclick = function () { PlayerExtras.cancelSleepTimer(); self._statusMsg = "Sleep timer canceled."; self.render(); };
+            var bmSave = doc.getElementById("omni-bm-save");
+            if (bmSave) bmSave.onclick = function () {
+              var t = (doc.getElementById("omni-bm-title") || {}).value || "";
+              var ep = (doc.getElementById("omni-bm-ep") || {}).value || 1;
+              var nt = (doc.getElementById("omni-bm-note") || {}).value || "";
+              if (!t.trim()) { self._statusMsg = "Enter an anime title first."; self.render(); return; }
+              PlayerExtras.addBookmark(t.trim(), ep, nt.trim());
+              self._statusMsg = "Bookmark saved locally.";
+              self.render();
             };
           },
         };
