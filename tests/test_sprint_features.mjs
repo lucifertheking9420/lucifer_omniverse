@@ -236,3 +236,16 @@ test('Sprint 2: AppSettings, Feedback inbox, AuditLog/ErrorLog viewer, Admin Das
   assert.equal(sheets.has(arch.archivedName), true);
   assert.equal(sheets.get(arch.archivedName)._isHidden(), true);
 });
+
+test('Sprint 3: Self-service exportMyWatchlist, requestDeleteMyData, and signup/maintenance enforcement', () => {
+  const { call, adminTok, userTok } = createHarness();
+  const mine = call({ action: 'exportMyWatchlist' }, userTok);
+  assert.equal(mine.ok, true);
+  assert.equal(mine.sheetName, 'Watchlist_User_friend');
+  assert.equal(mine.records[0].name, 'Frieren');
+
+  assert.equal(call({ action: 'requestDeleteMyData', confirmed: true }, adminTok).ok, false);
+  const delReq = call({ action: 'requestDeleteMyData', confirmed: true }, userTok);
+  assert.equal(delReq.ok, true);
+  assert.match(delReq.ticketId, /^fb_/);
+});

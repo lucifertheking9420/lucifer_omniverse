@@ -2441,6 +2441,42 @@ function archiveUserWatchlistTab(gmail, confirmed) {
   });
 }
 
+function exportMyWatchlist() {
+  var user = requireUser_('exportMyWatchlist');
+  var boot = handleBootstrap_({ bypassCache: true });
+  appendAuditLog_('exportMyWatchlist', user.sheetName, 'ok', 'records=' + ((boot.records || []).length));
+  return {
+    ok: true,
+    success: true,
+    exportedAt: new Date().toISOString(),
+    sheetName: user.role === 'admin' ? APP_CONFIG.SHEET_NAME : user.sheetName,
+    records: boot.records || [],
+    kpis: boot.kpis || {},
+  };
+}
+
+function requestDeleteMyData(confirmed) {
+  var user = requireUser_('requestDeleteMyData');
+  if (!parseBoolFlag_(confirmed, false)) {
+    throw makeError_('Please confirm data deletion request.', 'validation_rule_error', 422);
+  }
+  if (user.role === 'admin') {
+    throw makeError_('Admin master watchlist cannot be deleted from self-service.', 'validation_rule_error', 422);
+  }
+  var fb = submitUserFeedback({
+    type: 'feedback',
+    title: 'Data Deletion Request',
+    message: 'User requested account/tab deletion (tab: ' + user.sheetName + '). Soft-hold active for admin review & undo window.',
+  });
+  appendAuditLog_('requestDeleteMyData', user.gmail, 'ok', 'ticket=' + fb.id);
+  return {
+    ok: true,
+    success: true,
+    ticketId: fb.id,
+    message: 'Your deletion request was submitted for admin review. Nothing is deleted immediately (undo window active).',
+  };
+}
+
 var APP_USERS_HEADERS_ = [
   'gmail',
   'displayName',
@@ -3224,7 +3260,36 @@ function handleAuthGoogleSignIn_(payload) {
       throw makeError_('Access restricted by admin.', 'blocked', 403);
     }
 
+    var globalSettings = getPublicGlobalSettings_(ss);
+    if (globalSettings.maintenanceMode) {
+      throw makeError_(globalSettings.maintenanceMessage || 'Maintenance in progress.', 'maintenance', 503);
+    }
+
     if (!existing || !existing.sheetName) {
+      var rawSettings = readGlobalSettings_(ss);
+      if (rawSettings.signupMode === 'invite_only' && !isEmailInAllowlist_(verifiedGmail, rawSettings.inviteAllowlist)) {
+        appendAuditLog_('signup_blocked', verifiedGmail, 'denied', 'invite_only_not_allowlisted', { gmail: verifiedGmail, role: 'guest' });
+        throw makeError_('This app is currently invite-only. Ask the admin to add your Gmail.', 'invite_required', 403);
+      }
+      if (rawSettings.signupMode === 'approval_required') {
+        upsertAppUser_(ss, {
+          gmail: verifiedGmail,
+          displayName: verified.googleName || verifiedGmail.split('@')[0],
+          role: 'user',
+          status: 'Pending',
+          sheetName: '',
+          proxyAllowed: false,
+        });
+        appendAuditLog_('signup_pending', verifiedGmail, 'ok', 'awaiting_admin_approval', { gmail: verifiedGmail, role: 'pending' });
+        return {
+          ok: true,
+          success: true,
+          needsOnboarding: false,
+          pendingApproval: true,
+          gmail: verifiedGmail,
+          message: 'Your account is waiting for admin approval. Check back soon!',
+        };
+      }
       var pendingDiag = buildAuthDiag_(verifiedGmail, false, '', adminInfo);
       return {
         ok: true,
@@ -3879,6 +3944,10 @@ function dispatchAction_(action, payload) {
       return resetUserWatchlist(args ? args[0] : (payload && payload.gmail), args ? args[1] : (payload && payload.confirmed));
     case 'archiveUserWatchlistTab':
       return archiveUserWatchlistTab(args ? args[0] : (payload && payload.gmail), args ? args[1] : (payload && payload.confirmed));
+    case 'exportMyWatchlist':
+      return exportMyWatchlist();
+    case 'requestDeleteMyData':
+      return requestDeleteMyData(args ? args[0] : (payload && payload.confirmed));
     case 'ping':
     case 'mobilePing':
       return {
