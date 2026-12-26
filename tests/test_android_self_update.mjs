@@ -354,21 +354,43 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   ctx.mod.SelfServiceHub.open('releases');
   assert.equal(panel.innerHTML.includes('Canary Channel'), false);
 
-  // Admin state
+  // Admin state: Hub menu must NOT contain Admin Release Control; it lives in Admin Command Center!
   ctx.mod.AppUpdater._applyStatePayload({
     ok: true,
     isAdmin: true,
-    stable: { versionCode: 1, versionName: '1.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1/app.apk' },
-    canary: { versionCode: 3, versionName: '3.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v3/app.apk', changelog: 'Beta fix' },
-    history: [{ versionCode: 1, versionName: '1.0', channel: 'stable' }, { versionCode: 2, versionName: '2.0', channel: 'stable' }],
-  }, { versionCode: 1, versionName: '1.0' });
+    stable: { versionCode: 1, versionName: '1.0.0', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.0.0/app-debug.apk' },
+    canary: { versionCode: 2, versionName: '1.1.1', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.1.1/app-debug.apk', changelog: 'Beta fix' },
+    history: [
+      { versionCode: 2, versionName: '1.1.1', channel: 'canary', changelog: 'Beta fix' },
+      { versionCode: 1, versionName: '1.0.0', channel: 'stable', changelog: 'Initial' },
+    ],
+  }, { versionCode: 1, versionName: '1.0.0' });
   assert.equal(ctx.mod.AppUpdater._sourceLabel, 'canary');
   assert.equal(ctx.mod.AppUpdater._updateAvailable, true);
   ctx.mod.SelfServiceHub.openTab();
-  assert.ok(panel.innerHTML.includes('Admin Release Control'));
-  assert.ok(panel.innerHTML.includes('CANARY'));
-  ctx.mod.SelfServiceHub.open('releases');
-  assert.ok(panel.innerHTML.includes('Install Canary on This Phone'));
-  assert.ok(panel.innerHTML.includes('Promote Canary to Everyone'));
-  assert.ok(panel.innerHTML.includes('Rollback / Set'));
+  assert.ok(panel.innerHTML.includes('Leaderboard'));
+  assert.ok(panel.innerHTML.includes('App Updates'));
+  assert.equal(panel.innerHTML.includes('Admin Release Control'), false);
+
+  // Admin Command Center renders scrollable version history & picker with semver labels + one-tap actions
+  const relHtml = ctx.mod.AppUpdater.renderAdminReleaseHtml();
+  assert.ok(relHtml.includes('Admin Release Control'));
+  assert.ok(relHtml.includes('id="adm-rel-history-list"'));
+  assert.ok(relHtml.includes('overflow-y:auto'));
+  assert.ok(relHtml.includes('1.0.0'));
+  assert.ok(relHtml.includes('1.1.1'));
+  assert.ok(relHtml.includes('code 1'));
+  assert.ok(relHtml.includes('code 2'));
+  assert.ok(relHtml.includes('Install Canary on This Phone'));
+  assert.ok(relHtml.includes('Stage Canary (Admin)'));
+  assert.ok(relHtml.includes('Promote to Everyone (Stable)'));
+  assert.ok(relHtml.includes('Select Earlier Version (Rollback Target)'));
+  assert.ok(relHtml.includes('INSTALL_FAILED_VERSION_DOWNGRADE'));
+
+  // AdminConsole wires Releases tab gated to Android admin only
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
+  assert.ok(html.includes('data-adm-tab="releases"'));
+  assert.ok(html.includes('showRelTab ?'));
+  assert.ok(html.includes('renderAdminReleaseHtml()'));
+  assert.ok(html.includes('bindAdminReleaseEvents(el)'));
 });
