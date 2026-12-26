@@ -312,3 +312,84 @@ test('Duplicate admin entry deduplication and safe Watchlist_* cleanup preserve 
   assert.equal(sheets.has('Anime Watchlist'), true);
   assert.equal(sheets.has('Watchlist_User_friend'), true);
 });
+
+test('Weekly & Monthly Leaderboard: Watch Activity Log, IST boundaries, bulk guard, Blocked exclusion & strict privacy', () => {
+  const { sandbox, sheets, call, adminTok, userTok } = createHarness();
+
+  // 1. Anime delta logging (2 episodes * 30m custom duration = 60m = 1.0h)
+  assert.equal(sandbox.appendWatchActivity_({
+    gmail: 'owner@gmail.com',
+    displayName: 'Owner',
+    mediaType: 'anime',
+    title: 'Black Clover',
+    unitsWatched: 2,
+    durationMinutes: 60,
+    source: 'tracker_update',
+  }), true);
+
+  // 2. Bulk retroactive edit (>24 episodes, manual) is skipped!
+  assert.equal(sandbox.appendWatchActivity_({
+    gmail: 'friend@gmail.com',
+    displayName: 'Friend',
+    mediaType: 'anime',
+    title: 'One Piece',
+    unitsWatched: 50,
+    durationMinutes: 1200,
+    source: 'tracker_update',
+  }), false);
+
+  // 3. Movie completion logs 1 unit + 120m
+  assert.equal(sandbox.appendWatchActivity_({
+    gmail: 'friend@gmail.com',
+    displayName: 'Friend',
+    mediaType: 'movie',
+    title: 'Your Name',
+    unitsWatched: 1,
+    durationMinutes: 120,
+    source: 'movie_complete',
+  }), true);
+
+  // 4. Hidden Watch Activity Log tab created
+  const logSh = sheets.get('Watch Activity Log');
+  assert.ok(logSh);
+  assert.equal(logSh._isHidden(), true);
+
+  // 5. Blocked user excluded & zero sensitive fields returned
+  const blockedTok = 'oms_blocked_lb';
+  const appUsers = sheets.get('App Users');
+  appUsers._rows[3] = ['blk@gmail.com', 'BlockedGuy', 'user', 'Blocked', 'Watchlist_Blk', 'Off', '', '', '', crypto.createHash('sha256').update(blockedTok).digest('hex'), new Date(Date.now() + 86400_000).toISOString(), '2026-01-01T00:00:00.000Z', '2026-12-26T00:00:00.000Z'];
+  sandbox.appendWatchActivity_({ gmail: 'blk@gmail.com', displayName: 'BlockedGuy', mediaType: 'anime', title: 'Hidden', unitsWatched: 10, durationMinutes: 600, source: 'player' });
+
+  // Blocked caller gets 403
+  assert.equal(call({ action: 'getLeaderboard', period: 'weekly' }, blockedTok).status_code, 403);
+
+  // Hours sort: Friend (2.0h, 1 mov) ranks #1 ahead of Owner (1.0h, 2 ep)
+  const wkHours = call({ action: 'getLeaderboard', period: 'weekly', sortBy: 'hours' }, userTok);
+  assert.equal(wkHours.ok, true);
+  assert.equal(wkHours.timezone, 'Asia/Kolkata');
+  assert.equal(wkHours.entries.length, 2);
+  assert.equal(wkHours.entries[0].displayName, 'Friend');
+  assert.equal(wkHours.entries[0].hoursWatched, 2);
+  assert.equal(wkHours.entries[0].unitsWatched, 1);
+  assert.equal(wkHours.entries[0].moviesCount, 1);
+  assert.equal(wkHours.entries[0].isMe, true);
+  assert.equal(wkHours.entries[1].displayName, 'Owner');
+  assert.equal(wkHours.myRank.rank, 1);
+  // Strict privacy: NO gmail, NO sheetName, NO private titles!
+  const serialized = JSON.stringify(wkHours);
+  assert.equal(serialized.includes('@'), false);
+  assert.equal(serialized.includes('Watchlist_'), false);
+  assert.equal(serialized.includes('Your Name'), false);
+  assert.equal(serialized.includes('Black Clover'), false);
+
+  // Units sort: Owner (2 ep) ranks #1 ahead of Friend (1 mov)
+  const wkUnits = call({ action: 'getLeaderboard', period: 'monthly', sortBy: 'units' }, adminTok);
+  assert.equal(wkUnits.entries[0].displayName, 'Owner');
+  assert.equal(wkUnits.entries[0].unitsWatched, 2);
+  assert.equal(wkUnits.entries[0].isMe, true);
+
+  // IST boundary sanity (Sunday 19:00 UTC = Monday 00:30 IST -> new week!)
+  const sunUtcMs = Date.UTC(2026, 11, 20, 19, 0, 0);
+  const b = sandbox.getIstPeriodBounds_('weekly', sunUtcMs);
+  assert.match(b.rangeLabel, /^Mon Dec 21 – Sun Dec 27$/);
+});

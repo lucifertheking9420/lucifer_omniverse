@@ -4734,6 +4734,28 @@
         border: 1.5px solid #000000; pointer-events: none;
       }
       .admin-unread-badge.hidden { display: none !important; }
+      .lb-seg-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-bottom: 8px; }
+      .lb-podium { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; align-items: end; }
+      .lb-pod-card {
+        background: #0b0d12; border: 1px solid rgba(255,255,255,0.12); border-radius: 14px;
+        padding: 10px 6px; text-align: center; font-variant-numeric: tabular-nums;
+      }
+      .lb-pod-gold { border-color: #f59e0b; box-shadow: 0 0 22px rgba(245,158,11,0.18); padding-top: 14px; }
+      .lb-pod-silver { border-color: #cbd5e1; }
+      .lb-pod-bronze { border-color: #fb923c; }
+      .lb-pod-me { box-shadow: 0 0 0 1.5px #e11d48, 0 0 22px rgba(225,29,72,0.28); }
+      .lb-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 10px 12px; border-radius: 12px; background: #121620;
+        border: 1px solid rgba(255,255,255,0.08); margin-bottom: 6px; font-variant-numeric: tabular-nums;
+      }
+      .lb-row-me { border-color: #e11d48; background: rgba(225,29,72,0.10); }
+      .lb-me-strip {
+        background: linear-gradient(135deg, #121620 0%, #240c16 100%);
+        border: 1px solid rgba(225,29,72,0.55); border-radius: 14px; padding: 11px 13px;
+        display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px;
+        font-variant-numeric: tabular-nums;
+      }
     </style>
   </head>
   <body>
@@ -5173,8 +5195,22 @@
           _historyPushed: false,
           _statusMsg: "",
           _leaderboard: null,
+          _lbPeriod: "weekly",
+          _lbSort: "hours",
+          _lbLoading: false,
+          _lbError: "",
           isOpen: function () { return Boolean(this._open); },
           getTab: function () { return this._tab; },
+          loadLeaderboard: function () {
+            var self = this;
+            this._lbLoading = true;
+            this._lbError = "";
+            this.render();
+            callBackend("getLeaderboard", [this._lbPeriod, this._lbSort])
+              .then(function (res) { self._leaderboard = res || null; })
+              .catch(function (err) { self._lbError = err && err.message ? err.message : "Could not load leaderboard."; })
+              .finally(function () { self._lbLoading = false; self.render(); });
+          },
           open: function (tab) {
             var wasOpen = this._open;
             if (tab) this._tab = tab;
@@ -5184,6 +5220,9 @@
               this._historyPushed = pushOverlayHistory("hub");
             }
             this.render();
+            if (this._tab === "leaderboard") {
+              this.loadLeaderboard();
+            }
           },
           handleBack: function (fromPopState) {
             if (!this._open) return "";
@@ -5278,6 +5317,55 @@
                 '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Title<input id="omni-fb-title" class="omni-input" maxlength="120" placeholder="Short summary or anime name" /></label>' +
                 '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Message<textarea id="omni-fb-msg" class="omni-textarea" rows="3" maxlength="1000" placeholder="Tell us details..."></textarea></label>' +
                 '<button id="omni-fb-send" type="button" class="omni-btn omni-btn-primary" style="margin-top:10px;width:100%;">Submit to Admin Inbox</button></div>';
+            } else if (this._tab === "leaderboard") {
+              var lb = this._leaderboard || {};
+              var entries = Array.isArray(lb.entries) ? lb.entries : [];
+              var my = lb.myRank || { rank: entries.length + 1, displayName: u.displayName || "You", unitsWatched: 0, hoursWatched: 0, animeEpisodes: 0, moviesCount: 0 };
+              var top3 = entries.slice(0, 3);
+              var rest = entries.slice(3);
+              var podHtml = top3.length
+                ? '<div class="lb-podium">' +
+                  [top3[1], top3[0], top3[2]].map(function (item) {
+                    if (!item) return '<div></div>';
+                    var cls = item.rank === 1 ? "lb-pod-gold" : (item.rank === 2 ? "lb-pod-silver" : "lb-pod-bronze");
+                    var medal = item.rank === 1 ? "🥇" : (item.rank === 2 ? "🥈" : "🥉");
+                    return '<div class="lb-pod-card ' + cls + (item.isMe ? " lb-pod-me" : "") + '">' +
+                      '<div style="font-size:18px;">' + medal + '</div>' +
+                      '<div style="font-size:12px;font-weight:800;margin-top:3px;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(item.displayName) + '</div>' +
+                      '<div style="font-size:14px;font-weight:900;color:#22d3ee;margin-top:2px;">' + esc(self._lbSort === "units" ? (item.unitsWatched + " ep") : (item.hoursWatched + "h")) + '</div>' +
+                      '<div style="font-size:10px;color:#94a3b8;">' + esc(self._lbSort === "units" ? (item.hoursWatched + "h") : (item.unitsWatched + " ep")) + '</div></div>';
+                  }).join("") + '</div>'
+                : '';
+              body +=
+                '<div class="lb-seg-wrap">' +
+                '<button type="button" class="omni-btn ' + (this._lbPeriod === "weekly" ? "omni-btn-primary" : "") + '" data-lb-period="weekly">This Week</button>' +
+                '<button type="button" class="omni-btn ' + (this._lbPeriod === "monthly" ? "omni-btn-primary" : "") + '" data-lb-period="monthly">This Month</button>' +
+                '</div>' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">' +
+                '<div style="font-size:11px;color:#94a3b8;">' + esc(lb.rangeLabel || (this._lbPeriod === "weekly" ? "Current Week (IST)" : "Current Month (IST)")) + ' • 1 movie = 1 ep</div>' +
+                '<div style="display:flex;gap:4px;">' +
+                '<button type="button" class="omni-btn ' + (this._lbSort === "hours" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="hours">Hours</button>' +
+                '<button type="button" class="omni-btn ' + (this._lbSort === "units" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="units">Episodes</button>' +
+                '</div></div>' +
+                '<div class="lb-me-strip">' +
+                '<div><div style="font-size:10px;color:#fda4af;font-weight:800;letter-spacing:0.06em;">YOUR STANDING</div>' +
+                '<div style="font-size:14px;font-weight:900;color:#f8fafc;">#' + esc(my.rank) + ' · ' + esc(my.displayName) + '</div></div>' +
+                '<div style="text-align:right;"><div style="font-size:15px;font-weight:900;color:#22d3ee;">' + esc(my.hoursWatched) + 'h</div>' +
+                '<div style="font-size:10px;color:#cbd5e1;">' + esc(my.animeEpisodes) + ' ep · ' + esc(my.moviesCount) + ' mov</div></div></div>' +
+                (this._lbError ? '<div class="omni-sprint-card" style="border-color:rgba(225,29,72,0.5);">' + esc(this._lbError) + '</div>' : '') +
+                (this._lbLoading && !entries.length
+                  ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">Loading leaderboard...</div>'
+                  : (!entries.length
+                      ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">No watch activity logged yet this ' + (this._lbPeriod === "weekly" ? "week" : "month") + '. Watch an episode or mark a movie completed to take #1!</div>'
+                      : podHtml + rest.map(function (it) {
+                          return '<div class="lb-row' + (it.isMe ? " lb-row-me" : "") + '">' +
+                            '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
+                            '<span style="font-weight:900;color:#94a3b8;width:24px;">#' + esc(it.rank) + '</span>' +
+                            '<span style="font-weight:700;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(it.displayName) + '</span></div>' +
+                            '<div style="text-align:right;white-space:nowrap;">' +
+                            '<strong style="color:#22d3ee;">' + esc(it.hoursWatched) + 'h</strong>' +
+                            '<span style="font-size:11px;color:#94a3b8;margin-left:8px;">' + esc(it.unitsWatched) + ' ep</span></div></div>';
+                        }).join("")));
             } else if (this._tab === "wrapped") {
               body +=
                 '<div class="omni-sprint-card" style="background:linear-gradient(135deg,#0f172a 0%,#1e1b4b 55%,#31102a 100%);border-color:rgba(34,211,238,0.45);">' +
@@ -5321,14 +5409,25 @@
               '<div class="omni-sprint-header"><div><strong>Omniverse Hub</strong><div style="font-size:11px;color:#94a3b8;">Profile • Feedback • Wrapped • Help</div></div>' +
               '<button id="omni-hub-close" type="button" class="omni-btn">✕ Close</button></div>' +
               '<div class="omni-sprint-tabs">' +
-              ["profile", "feedback", "wrapped", "tools", "help"].map(function (t) {
-                var labels = { profile: "Profile", feedback: "Feedback", wrapped: "Wrapped", tools: "Timer & Notes", help: "Help & News" };
+              ["profile", "leaderboard", "feedback", "wrapped", "tools", "help"].map(function (t) {
+                var labels = { profile: "Profile", leaderboard: "Board", feedback: "Feedback", wrapped: "Wrapped", tools: "Timer", help: "Help" };
                 return '<button type="button" class="omni-btn ' + (self._tab === t ? "omni-btn-primary" : "") + '" data-hub-tab="' + t + '">' + labels[t] + '</button>';
               }).join("") + '</div>' + body;
 
             doc.getElementById("omni-hub-close").onclick = function () { self.close(); };
             el.querySelectorAll("[data-hub-tab]").forEach(function (b) {
-              b.onclick = function () { self._tab = b.getAttribute("data-hub-tab"); self._statusMsg = ""; self.render(); };
+              b.onclick = function () {
+                self._tab = b.getAttribute("data-hub-tab");
+                self._statusMsg = "";
+                if (self._tab === "leaderboard") self.loadLeaderboard();
+                else self.render();
+              };
+            });
+            el.querySelectorAll("[data-lb-period]").forEach(function (b) {
+              b.onclick = function () { self._lbPeriod = b.getAttribute("data-lb-period"); self.loadLeaderboard(); };
+            });
+            el.querySelectorAll("[data-lb-sort]").forEach(function (b) {
+              b.onclick = function () { self._lbSort = b.getAttribute("data-lb-sort"); self.loadLeaderboard(); };
             });
             var expBtn = doc.getElementById("omni-exp-mine");
             if (expBtn) expBtn.onclick = function () {
@@ -5646,6 +5745,27 @@
           });
         }
 
+        function wrapMobileClientDuration() {
+          if (!win.MobileApiClient || typeof win.MobileApiClient.invoke !== "function" || win.MobileApiClient.__lbDurWrapped) return;
+          var origInvoke = win.MobileApiClient.invoke.bind(win.MobileApiClient);
+          win.MobileApiClient.__lbDurWrapped = true;
+          win.MobileApiClient.invoke = function (action, args, opts) {
+            if (/^(update|updateAnime|omniverseUpdateAnime|updateMovie)$/i.test(String(action || "")) && Array.isArray(args) && args[0] && typeof args[0] === "object") {
+              var p = Object.assign({}, args[0]);
+              if (p.durationMinutes === undefined && p.duration_minutes === undefined) {
+                try {
+                  var vid = doc.querySelector("video");
+                  if (vid && isFinite(vid.duration) && vid.duration >= 60 && vid.duration <= 28800) {
+                    p.durationMinutes = Math.round(vid.duration / 60);
+                  }
+                } catch (_vErr) {}
+              }
+              return origInvoke(action, [p].concat(args.slice(1)), opts);
+            }
+            return origInvoke(action, args, opts);
+          };
+        }
+
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
@@ -5664,6 +5784,7 @@
             AnnouncementBanner.sync();
             PlayerExtras.attachPostMessageProbe();
             bindSprintPopState();
+            wrapMobileClientDuration();
           },
         };
         if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { win.OmniverseSprintModules.init(); });

@@ -494,6 +494,19 @@ function updateAnime(payload) {
     SpreadsheetApp.flush();
     SheetCacheService.invalidateBootstrap();
 
+    if (validatedData.currentEpisode !== undefined && validatedData.currentEpisode > existingCurrentEp) {
+      var legacyDelta = validatedData.currentEpisode - existingCurrentEp;
+      var legacyEpMins = resolveEpisodeDurationMinutes_(payload);
+      appendWatchActivity_({
+        mediaType: 'anime',
+        title: validatedData.name || actualName,
+        unitsWatched: legacyDelta,
+        durationMinutes: legacyDelta * legacyEpMins,
+        source: String(payload.source || 'tracker_update'),
+        liveWatch: Boolean(payload.liveWatch),
+      });
+    }
+
     return {
       success: true,
       message: `Record on row ${row} updated successfully.`,
@@ -2635,6 +2648,236 @@ function requestDeleteMyData(confirmed) {
   };
 }
 
+var WATCH_ACTIVITY_LOG_SHEET_NAME_ = 'Watch Activity Log';
+var WATCH_ACTIVITY_LOG_HEADERS_ = ['timestamp', 'gmail', 'displayName', 'mediaType', 'title', 'unitsWatched', 'durationMinutes', 'source'];
+var IST_OFFSET_MS_ = 5.5 * 3600 * 1000;
+var MONTH_NAMES_FULL_ = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+var MONTH_NAMES_SHORT_ = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+var DAY_NAMES_SHORT_ = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function resolveEpisodeDurationMinutes_(payload) {
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var candidates = [p.durationMinutes, p.duration_minutes, p.episodeLengthMinutes, p.episode_length_minutes, p.episodeLength, p.episode_length];
+  for (var i = 0; i < candidates.length; i++) {
+    var n = Number(candidates[i]);
+    if (isFinite(n) && n >= 1 && n <= 240) return Math.round(n);
+  }
+  return 24;
+}
+
+function resolveMovieDurationMinutes_(payload) {
+  var p = payload && typeof payload === 'object' ? payload : {};
+  var candidates = [p.durationMinutes, p.duration_minutes, p.movieRuntimeMinutes, p.movie_runtime_minutes, p.runtime, p.runtimeMinutes];
+  for (var i = 0; i < candidates.length; i++) {
+    var n = Number(candidates[i]);
+    if (isFinite(n) && n >= 1 && n <= 480) return Math.round(n);
+  }
+  return 110;
+}
+
+/**
+ * Appends a timestamped watch event to the hidden 'Watch Activity Log' tab.
+ * Designed to run safely under an existing LockService lock; never writes to protected B/F/G cols.
+ */
+function appendWatchActivity_(entry) {
+  try {
+    if (!entry || typeof SpreadsheetApp === 'undefined' || typeof SpreadsheetApp.getActiveSpreadsheet !== 'function') return false;
+    var units = parseInt(entry.unitsWatched, 10) || 0;
+    if (units <= 0) return false;
+    var source = String(entry.source || 'tracker_update').trim();
+    var mediaType = String(entry.mediaType || 'anime').trim().toLowerCase() === 'movie' ? 'movie' : 'anime';
+    var isLive = Boolean(entry.liveWatch) || source === 'player';
+    // Backlog / bulk import guard: skip huge single manual edits (>24 episodes) unless live player watch
+    if (mediaType === 'anime' && !isLive && units > 24) return false;
+    var durMins = Number(entry.durationMinutes);
+    if (!isFinite(durMins) || durMins <= 0) {
+      durMins = mediaType === 'movie' ? units * 110 : units * 24;
+    }
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return false;
+    var sheet = ensureHiddenSystemSheet_(ss, WATCH_ACTIVITY_LOG_SHEET_NAME_, WATCH_ACTIVITY_LOG_HEADERS_);
+    if (!sheet) return false;
+    var actorEmail = normalizeEmail_(entry.gmail || (AUTH_CONTEXT_ && AUTH_CONTEXT_.gmail) || getAdminEmail_() || 'admin');
+    var actorName = String(entry.displayName || (AUTH_CONTEXT_ && AUTH_CONTEXT_.displayName) || actorEmail.split('@')[0] || 'Viewer').trim();
+    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    sheet.getRange(nextRow, 1, 1, WATCH_ACTIVITY_LOG_HEADERS_.length).setValues([[
+      entry.timestamp || new Date().toISOString(),
+      sanitizeSheetFormulaText_(actorEmail.slice(0, 120)),
+      sanitizeSheetFormulaText_(actorName.slice(0, 48)),
+      mediaType,
+      sanitizeSheetFormulaText_(String(entry.title || '').slice(0, 140)),
+      units,
+      Math.round(durMins),
+      sanitizeSheetFormulaText_(source.slice(0, 32)),
+    ]]);
+    return true;
+  } catch (_err) {
+    return false;
+  }
+}
+
+function getIstPeriodBounds_(period, nowMs) {
+  var cleanPeriod = String(period || 'weekly').trim().toLowerCase() === 'monthly' ? 'monthly' : 'weekly';
+  var refMs = typeof nowMs === 'number' && isFinite(nowMs) ? nowMs : Date.now();
+  var ist = new Date(refMs + IST_OFFSET_MS_);
+  var y = ist.getUTCFullYear();
+  var m = ist.getUTCMonth();
+  var d = ist.getUTCDate();
+  if (cleanPeriod === 'monthly') {
+    var startIstMs = Date.UTC(y, m, 1, 0, 0, 0, 0);
+    return {
+      period: 'monthly',
+      startMs: startIstMs - IST_OFFSET_MS_,
+      endMs: refMs,
+      rangeLabel: MONTH_NAMES_FULL_[m] + ' ' + y,
+    };
+  }
+  // Monday 00:00:00 IST (getUTCDay: 0=Sun..6=Sat -> Mon offset = (dow + 6) % 7)
+  var dow = ist.getUTCDay();
+  var daysSinceMonday = (dow + 6) % 7;
+  var monIst = new Date(Date.UTC(y, m, d - daysSinceMonday, 0, 0, 0, 0));
+  var sunIst = new Date(Date.UTC(y, m, d - daysSinceMonday + 6, 23, 59, 59, 999));
+  var rangeLabel =
+    DAY_NAMES_SHORT_[monIst.getUTCDay()] + ' ' + MONTH_NAMES_SHORT_[monIst.getUTCMonth()] + ' ' + monIst.getUTCDate() +
+    ' – ' +
+    DAY_NAMES_SHORT_[sunIst.getUTCDay()] + ' ' + MONTH_NAMES_SHORT_[sunIst.getUTCMonth()] + ' ' + sunIst.getUTCDate();
+  return {
+    period: 'weekly',
+    startMs: monIst.getTime() - IST_OFFSET_MS_,
+    endMs: refMs,
+    rangeLabel: rangeLabel,
+  };
+}
+
+/**
+ * Privacy-safe weekly/monthly leaderboard aggregated in IST (Asia/Kolkata).
+ * Excludes Blocked/Suspended/Pending users and NEVER returns gmail, sheetName, or titles.
+ */
+function getLeaderboard(period, sortBy) {
+  var me = requireUser_('getLeaderboard');
+  var cleanSort = String(sortBy || 'hours').trim().toLowerCase() === 'units' || String(sortBy || '').trim().toLowerCase() === 'episodes'
+    ? 'units'
+    : 'hours';
+  var bounds = getIstPeriodBounds_(period);
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+
+  var reg = readAppUsersRows_(ss, false);
+  var activeByEmail = {};
+  var blockedEmails = {};
+  for (var i = 0; i < reg.rows.length; i++) {
+    var u = reg.rows[i];
+    var em = normalizeEmail_(u.gmail);
+    if (!em) continue;
+    var st = String(u.status || 'Active').trim().toLowerCase();
+    if (st === 'blocked' || st === 'suspended' || st === 'pending') {
+      blockedEmails[em] = true;
+    } else {
+      activeByEmail[em] = u.displayName || em.split('@')[0];
+    }
+  }
+
+  var myEmail = normalizeEmail_(me.gmail);
+  var buckets = {};
+  var logSheet = ensureHiddenSystemSheet_(ss, WATCH_ACTIVITY_LOG_SHEET_NAME_, WATCH_ACTIVITY_LOG_HEADERS_);
+  var lastRow = logSheet && typeof logSheet.getLastRow === 'function' ? logSheet.getLastRow() : 1;
+  if (logSheet && lastRow >= 2) {
+    var rows = logSheet.getRange(2, 1, lastRow - 1, WATCH_ACTIVITY_LOG_HEADERS_.length).getDisplayValues();
+    for (var r = 0; r < rows.length; r++) {
+      var tsMs = Date.parse(rows[r][0] || '');
+      if (!tsMs || !isFinite(tsMs) || tsMs < bounds.startMs || tsMs > bounds.endMs) continue;
+      var email = normalizeEmail_(rows[r][1]);
+      if (!email || blockedEmails[email]) continue;
+      var mType = String(rows[r][3] || 'anime').trim().toLowerCase() === 'movie' ? 'movie' : 'anime';
+      var units = Number(rows[r][5]) || 0;
+      var mins = Number(rows[r][6]) || 0;
+      if (units <= 0 && mins <= 0) continue;
+      if (!buckets[email]) {
+        buckets[email] = {
+          email: email,
+          displayName: activeByEmail[email] || String(rows[r][2] || '').trim() || 'Viewer',
+          unitsWatched: 0,
+          totalMinutes: 0,
+          animeEpisodes: 0,
+          moviesCount: 0,
+          earliestReachedMs: tsMs,
+        };
+      }
+      var b = buckets[email];
+      b.unitsWatched += units;
+      b.totalMinutes += mins;
+      if (mType === 'movie') b.moviesCount += units;
+      else b.animeEpisodes += units;
+      if (tsMs < b.earliestReachedMs) b.earliestReachedMs = tsMs;
+    }
+  }
+
+  var list = Object.keys(buckets).map(function (em) {
+    var b = buckets[em];
+    return {
+      _email: em,
+      _earliest: b.earliestReachedMs,
+      displayName: b.displayName,
+      unitsWatched: b.unitsWatched,
+      hoursWatched: Number((b.totalMinutes / 60).toFixed(1)),
+      animeEpisodes: b.animeEpisodes,
+      moviesCount: b.moviesCount,
+      isMe: Boolean(myEmail && constantTimeEqualStr_(em, myEmail)),
+    };
+  });
+
+  list.sort(function (a, b) {
+    if (cleanSort === 'units') {
+      if (b.unitsWatched !== a.unitsWatched) return b.unitsWatched - a.unitsWatched;
+      if (b.hoursWatched !== a.hoursWatched) return b.hoursWatched - a.hoursWatched;
+      return a._earliest - b._earliest;
+    }
+    if (b.hoursWatched !== a.hoursWatched) return b.hoursWatched - a.hoursWatched;
+    if (b.unitsWatched !== a.unitsWatched) return b.unitsWatched - a.unitsWatched;
+    return a._earliest - b._earliest;
+  });
+
+  var sanitized = [];
+  var myRank = null;
+  for (var idx = 0; idx < list.length; idx++) {
+    var entry = {
+      rank: idx + 1,
+      displayName: list[idx].displayName,
+      unitsWatched: list[idx].unitsWatched,
+      hoursWatched: list[idx].hoursWatched,
+      animeEpisodes: list[idx].animeEpisodes,
+      moviesCount: list[idx].moviesCount,
+      isMe: list[idx].isMe,
+    };
+    if (entry.isMe) myRank = entry;
+    sanitized.push(entry);
+  }
+
+  if (!myRank) {
+    myRank = {
+      rank: sanitized.length + 1,
+      displayName: me.displayName || (activeByEmail[myEmail] || 'You'),
+      unitsWatched: 0,
+      hoursWatched: 0,
+      animeEpisodes: 0,
+      moviesCount: 0,
+      isMe: true,
+    };
+  }
+
+  return {
+    ok: true,
+    success: true,
+    period: bounds.period,
+    sortBy: cleanSort,
+    rangeLabel: bounds.rangeLabel,
+    timezone: 'Asia/Kolkata',
+    entries: sanitized,
+    totalParticipants: sanitized.length,
+    myRank: myRank,
+  };
+}
+
 function saveSocialSettings(optIn) {
   var user = requireUser_('saveSocialSettings');
   var enabled = parseBoolFlag_(optIn, false);
@@ -4192,6 +4435,11 @@ function dispatchAction_(action, payload) {
       return saveSocialSettings(args ? args[0] : (payload && payload.optIn));
     case 'getOptInLeaderboard':
       return getOptInLeaderboard();
+    case 'getLeaderboard':
+      return getLeaderboard(
+        args ? args[0] : (payload && payload.period),
+        args ? args[1] : (payload && payload.sortBy)
+      );
     case 'getWeeklyDigestPreview':
       return getWeeklyDigestPreview();
     case 'ping':
@@ -4792,6 +5040,18 @@ function handleUpdate_(payload) {
   SheetCacheService.invalidateBootstrap();
   var updatedRow = sheet.getRange(rowNum, 1, 1, 16).getDisplayValues()[0];
   var updatedRec = rowToRecord_(rowNum, updatedRow, b9Rules);
+  var epDeltaLogged = nextEpNow - (current.episode_watching_now || 0);
+  if (epDeltaLogged > 0) {
+    var epUnitMins = resolveEpisodeDurationMinutes_(payload);
+    appendWatchActivity_({
+      mediaType: 'anime',
+      title: (updatedRec && updatedRec.name) || nextName,
+      unitsWatched: epDeltaLogged,
+      durationMinutes: epDeltaLogged * epUnitMins,
+      source: String(payload.source || 'tracker_update'),
+      liveWatch: Boolean(payload.liveWatch),
+    });
+  }
   if (updatedRec && updatedRec.name) {
     recordUserWatchingActivity_(
       updatedRec.name,
@@ -9654,6 +9914,26 @@ function updateMovie_(payload) {
 
   SpreadsheetApp.flush();
   invalidateMoviesBootstrapCache_();
+  if (nextType === 'movie' && nextStatus === 'Completed' && current.status !== 'Completed') {
+    appendWatchActivity_({
+      mediaType: 'movie',
+      title: nextName,
+      unitsWatched: 1,
+      durationMinutes: resolveMovieDurationMinutes_(p),
+      source: String(p.source || 'movie_complete'),
+      liveWatch: Boolean(p.liveWatch) || p.source === 'player',
+    });
+  } else if (nextType !== 'movie' && nextEpNow > (current.episode_watching_now || 0)) {
+    var movEpDelta = nextEpNow - (current.episode_watching_now || 0);
+    appendWatchActivity_({
+      mediaType: 'anime',
+      title: nextName,
+      unitsWatched: movEpDelta,
+      durationMinutes: movEpDelta * resolveEpisodeDurationMinutes_(p),
+      source: String(p.source || 'tracker_update'),
+      liveWatch: Boolean(p.liveWatch),
+    });
+  }
   var updatedRow = sheet.getRange(rowNum, 1, 1, 17).getDisplayValues()[0];
   return { ok: true, success: true, record: movieRowToRecord_(rowNum, updatedRow) };
 }
