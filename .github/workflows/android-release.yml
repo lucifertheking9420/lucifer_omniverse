@@ -115,7 +115,7 @@ jobs:
           else
             NOTES="Automated release ${TAG} (versionCode ${VERSION_CODE})"
           fi
-          node -e '
+          APK_URL="$APK_URL" SHA256="$SHA256" NOTES="$NOTES" node -e '
             const fs = require("fs");
             const payload = {
               versionCode: Number(process.env.VERSION_CODE),
@@ -125,7 +125,7 @@ jobs:
               changelog: process.env.NOTES,
             };
             fs.writeFileSync("version.json", JSON.stringify(payload, null, 2) + "\n");
-          ' APK_URL="$APK_URL" SHA256="$SHA256" NOTES="$NOTES"
+          '
           echo "SHA256=$SHA256" >> "$GITHUB_ENV"
           echo "APK_URL=$APK_URL" >> "$GITHUB_ENV"
           ls -lh lucifer-omniverse.apk version.json
