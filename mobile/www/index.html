@@ -5865,7 +5865,26 @@
           },
           startUpdate: function (explicitTarget) {
             var target = explicitTarget || this._latest;
-            if (!isStrictNativeAndroid() || !target || !target.apkUrl) return Promise.resolve(null);
+            if (!isStrictNativeAndroid() || !target) return Promise.resolve(null);
+            // Prefer zero-uninstall live web-bundle OTA via @capgo/capacitor-updater when eligible
+            var instCode = Number((this._installed && this._installed.versionCode) || 0);
+            var minNative = Number(target.minNativeVersionCode || 0);
+            var capUpd = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.CapacitorUpdater;
+            var canOta = Boolean(
+              target.bundleUrl &&
+              capUpd &&
+              typeof capUpd.download === "function" &&
+              typeof capUpd.set === "function" &&
+              (minNative === 0 || instCode >= minNative)
+            );
+            if (canOta) {
+              return this.applyOtaBundle({
+                url: target.bundleUrl,
+                version: String(target.versionName || target.versionCode || "latest"),
+                checksum: target.bundleSha256 || "",
+              });
+            }
+            if (!target.apkUrl) return Promise.resolve(null);
             var pl = getUpdaterPlugin();
             if (!pl || typeof pl.downloadAndInstall !== "function") {
               this._error = "Native Android updater plugin is unavailable in this build.";
@@ -6145,6 +6164,9 @@
                 versionName: String(item.versionName || "").replace(/^v/i, ""),
                 apkUrl: String(item.apkUrl || ""),
                 sha256: String(item.sha256 || ""),
+                bundleUrl: String(item.bundleUrl || ""),
+                bundleSha256: String(item.bundleSha256 || ""),
+                minNativeVersionCode: Number(item.minNativeVersionCode || 0),
                 changelog: String(item.changelog || ""),
               });
             };

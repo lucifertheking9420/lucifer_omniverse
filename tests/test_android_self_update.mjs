@@ -601,3 +601,79 @@ test('Android rollout UI: non-admin hides Admin Release Control & canary; admin 
   assert.equal(capCfg.plugins.CapacitorUpdater.resetWhenUpdate, true);
   assert.equal(capCfg.plugins.CapacitorUpdater.appReadyTimeout, 10000);
 });
+
+test('v1.2.1 presence sanitization clamps Naruto 1095/1727 & OTA startUpdate routes eligible builds to Capgo web-bundle.zip', async () => {
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
+  assert.ok(codeGs.includes('repairStalePresenceLabels: true'));
+  const start = codeGs.indexOf('function getKnownSeriesEpisodeCap_(');
+  const end = codeGs.indexOf('function enforceWriteRateLimit_(');
+  assert.ok(start > 0 && end > start);
+  const writes = [];
+  const appUsers = [
+    { rowNumber: 2, gmail: 'owner@gmail.com', currentAnime: 'Naruto Shippuden', currentEpLabel: 'Ep 1095 / 1727' },
+    { rowNumber: 3, gmail: 'friend@gmail.com', currentAnime: 'Solo Leveling', currentEpLabel: 'Ep 7 / 12' },
+  ];
+  const sb = {
+    AUTH_CONTEXT_: { gmail: 'owner@gmail.com', role: 'admin' },
+    requireAdmin_: () => ({ gmail: 'owner@gmail.com', role: 'admin' }),
+    withScriptLock_: (fn) => fn(),
+    makeError_: (m) => new Error(m),
+    appendAuditLog_: () => {},
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({}) },
+    readAppUsersRows_: () => ({
+      rows: appUsers,
+      sheet: { getRange: (r, c) => ({ setValue: (v) => writes.push({ r, c, v }) }) },
+    }),
+  };
+  vm.runInNewContext(codeGs.slice(start, end), sb);
+
+  assert.equal(sb.sanitizePresenceEpLabel_('Naruto Shippuden', 'Ep 1095 / 1727', null), 'Ep 500 / 500');
+  assert.equal(
+    sb.sanitizePresenceEpLabel_('Naruto Shippuden', 'Ep 1095 / 1727', { currentEpisode: 96, totalEpisodes: 500 }),
+    'Ep 96 / 500'
+  );
+  assert.equal(sb.sanitizePresenceEpLabel_('Solo Leveling', 'Ep 7 / 12', null), 'Ep 7 / 12');
+
+  const rep = sb.repairStalePresenceLabels();
+  assert.equal(rep.repairedCount, 1);
+  assert.deepEqual(writes, [{ r: 2, c: 8, v: 'Ep 500 / 500' }]);
+
+  // OTA startUpdate prefers Capgo web-bundle.zip when installed.versionCode >= minNativeVersionCode
+  let capDl = 0;
+  let capSet = 0;
+  let apkDl = 0;
+  const ctx = loadSprintModules({
+    isNative: true,
+    platform: 'android',
+    updaterPlugin: { addListener() {}, downloadAndInstall: async () => { apkDl += 1; return { started: true }; } },
+  });
+  ctx.win.Capacitor.Plugins.CapacitorUpdater = {
+    download: async () => { capDl += 1; return { id: 'b1' }; },
+    set: async () => { capSet += 1; return {}; },
+    notifyAppReady: async () => ({}),
+  };
+  ctx.mod.AppUpdater._installed = { versionCode: 7, versionName: '1.2.0' };
+  await ctx.mod.AppUpdater.startUpdate({
+    versionCode: 8,
+    versionName: '1.2.1',
+    minNativeVersionCode: 7,
+    bundleUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.1/web-bundle.zip',
+    bundleSha256: 'a'.repeat(64),
+    apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.1/lucifer-omniverse.apk',
+  });
+  assert.equal(capDl, 1);
+  assert.equal(capSet, 1);
+  assert.equal(apkDl, 0);
+
+  // Older native shell (< minNativeVersionCode) falls back to APK installer
+  ctx.mod.AppUpdater._installed = { versionCode: 6, versionName: '1.1.4' };
+  await ctx.mod.AppUpdater.startUpdate({
+    versionCode: 8,
+    versionName: '1.2.1',
+    minNativeVersionCode: 7,
+    bundleUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.1/web-bundle.zip',
+    bundleSha256: 'a'.repeat(64),
+    apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.1/lucifer-omniverse.apk',
+  });
+  assert.equal(apkDl, 1);
+});

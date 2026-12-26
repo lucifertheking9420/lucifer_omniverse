@@ -107,7 +107,7 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon
 
-      - name: Verify APK signature, package lucifer-omniverse.apk, and generate version.json
+      - name: Verify APK signature, package assets (APK + web-bundle.zip), and generate version.json
         env:
           TAG: ${{ steps.ver.outputs.tag }}
           VERSION_CODE: ${{ steps.ver.outputs.version_code }}
@@ -116,6 +116,9 @@ jobs:
           INPUT_CHANGELOG: ${{ inputs.changelog }}
         run: |
           cp mobile/android/app/build/outputs/apk/release/app-release.apk lucifer-omniverse.apk
+          rm -f web-bundle.zip
+          (cd mobile/www && zip -r ../../web-bundle.zip .)
+          unzip -l web-bundle.zip | grep -q " index.html$" || { echo "::error::web-bundle.zip must contain index.html at zip root"; exit 1; }
           BUILD_TOOLS="$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -n1 || true)"
           if [ -n "$BUILD_TOOLS" ] && [ -x "$BUILD_TOOLS/apksigner" ]; then
             CERT_SHA256="$("$BUILD_TOOLS/apksigner" verify --print-certs lucifer-omniverse.apk | grep 'Signer #1 certificate SHA-256 digest:' | awk '{print $NF}')"
@@ -125,26 +128,34 @@ jobs:
           echo "CERT_SHA256=$CERT_SHA256" >> "$GITHUB_ENV"
           echo "Verified APK signer SHA-256: $CERT_SHA256"
           SHA256="$(sha256sum lucifer-omniverse.apk | awk '{print $1}')"
+          BUNDLE_SHA256="$(sha256sum web-bundle.zip | awk '{print $1}')"
           APK_URL="https://github.com/${REPO}/releases/download/${TAG}/lucifer-omniverse.apk"
+          BUNDLE_URL="https://github.com/${REPO}/releases/download/${TAG}/web-bundle.zip"
+          MIN_NATIVE_CODE=7
           if [ -n "$INPUT_CHANGELOG" ]; then
             NOTES="$INPUT_CHANGELOG"
           else
             NOTES="Release ${TAG} (versionCode ${VERSION_CODE})"
           fi
-          APK_URL="$APK_URL" SHA256="$SHA256" NOTES="$NOTES" node -e '
+          APK_URL="$APK_URL" SHA256="$SHA256" BUNDLE_URL="$BUNDLE_URL" BUNDLE_SHA256="$BUNDLE_SHA256" MIN_NATIVE_CODE="$MIN_NATIVE_CODE" NOTES="$NOTES" node -e '
             const fs = require("fs");
             const payload = {
               versionCode: Number(process.env.VERSION_CODE),
               versionName: process.env.VERSION_NAME,
               apkUrl: process.env.APK_URL,
               sha256: process.env.SHA256,
+              bundleUrl: process.env.BUNDLE_URL,
+              bundleSha256: process.env.BUNDLE_SHA256,
+              minNativeVersionCode: Number(process.env.MIN_NATIVE_CODE),
               changelog: process.env.NOTES,
             };
             fs.writeFileSync("version.json", JSON.stringify(payload, null, 2) + "\n");
           '
           echo "SHA256=$SHA256" >> "$GITHUB_ENV"
+          echo "BUNDLE_SHA256=$BUNDLE_SHA256" >> "$GITHUB_ENV"
           echo "APK_URL=$APK_URL" >> "$GITHUB_ENV"
-          ls -lh lucifer-omniverse.apk version.json
+          echo "BUNDLE_URL=$BUNDLE_URL" >> "$GITHUB_ENV"
+          ls -lh lucifer-omniverse.apk web-bundle.zip version.json
           cat version.json
 
       - name: Publish GitHub Release
@@ -157,30 +168,33 @@ jobs:
           if [ -n "$INPUT_CHANGELOG" ]; then
             BODY="versionCode: ${VERSION_CODE} — ${INPUT_CHANGELOG}"
           else
-            BODY="versionCode: ${VERSION_CODE} — Signed release APK."
+            BODY="versionCode: ${VERSION_CODE} — Signed release APK + OTA web-bundle.zip."
           fi
-          printf '%s\n\nSHA-256 (`lucifer-omniverse.apk`): `%s`\nSigner Cert SHA-256: `%s`\n' "$BODY" "$SHA256" "$CERT_SHA256" > /tmp/release-notes.md
+          printf '%s\n\nSHA-256 (`lucifer-omniverse.apk`): `%s`\nSHA-256 (`web-bundle.zip`): `%s`\nSigner Cert SHA-256: `%s`\n' "$BODY" "$SHA256" "$BUNDLE_SHA256" "$CERT_SHA256" > /tmp/release-notes.md
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" lucifer-omniverse.apk version.json --clobber
+            gh release upload "$TAG" lucifer-omniverse.apk web-bundle.zip version.json --clobber
             gh release edit "$TAG" --title "$TAG" --notes-file /tmp/release-notes.md
           else
-            gh release create "$TAG" lucifer-omniverse.apk version.json \
+            gh release create "$TAG" lucifer-omniverse.apk web-bundle.zip version.json \
               --title "$TAG" \
               --notes-file /tmp/release-notes.md
           fi
 
-      - name: Verify published APK URL returns HTTP 200
+      - name: Verify published APK and web-bundle URLs return HTTP 200
         run: |
-          for i in 1 2 3 4 5; do
-            CODE="$(curl -sI -L -o /dev/null -w '%{http_code}' "$APK_URL")"
-            echo "Attempt $i: HTTP $CODE for $APK_URL"
-            if [ "$CODE" = "200" ]; then
-              exit 0
+          for URL in "$APK_URL" "$BUNDLE_URL"; do
+            OK=0
+            for i in 1 2 3 4 5; do
+              CODE="$(curl -sI -L -o /dev/null -w '%{http_code}' "$URL")"
+              echo "Attempt $i: HTTP $CODE for $URL"
+              if [ "$CODE" = "200" ]; then OK=1; break; fi
+              sleep 5
+            done
+            if [ "$OK" != "1" ]; then
+              echo "::error::Published asset did not return HTTP 200: $URL"
+              exit 1
             fi
-            sleep 5
           done
-          echo "::error::Published APK URL did not return HTTP 200: $APK_URL"
-          exit 1
 
       - name: Clean up temporary keystore
         if: always()

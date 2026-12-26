@@ -3353,6 +3353,7 @@ var ADMIN_ONLY_ACTIONS_ = {
   rollbackStableVersion: true,
   syncGitHubReleases: true,
   clearCanaryRelease: true,
+  repairStalePresenceLabels: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -4205,12 +4206,43 @@ function touchUserLastActiveThrottled_(sheet, row) {
   } catch (_err) {}
 }
 
-function recordUserWatchingActivity_(animeTitle, epLabel) {
+function getKnownSeriesEpisodeCap_(title) {
+  var s = String(title || '').trim().toLowerCase();
+  if (/^naruto[\s:]*shippuden\b/.test(s)) return 500;
+  if (s === 'naruto' || /^naruto\s+(?:season|s\d|\()/.test(s)) return 220;
+  if (/^bleach\b/.test(s) && !/thousand[- ]year/.test(s)) return 366;
+  if (/^fullmetal alchemist[:\s]+brotherhood\b/.test(s)) return 64;
+  if (/^death note\b/.test(s)) return 37;
+  return 0;
+}
+
+function sanitizePresenceEpLabel_(animeTitle, epLabel, rowMeta) {
+  var raw = String(epLabel || '').trim();
+  if (!raw) return '';
+  if (rowMeta && rowMeta.isFranchiseRollup) return raw;
+  var m = raw.match(/^(?:Ep\s*)?(\d+)(?:\s*\/\s*(\d+))?$/i);
+  if (!m) return raw;
+  var cur = parseInt(m[1], 10);
+  var tot = m[2] ? parseInt(m[2], 10) : 0;
+  var cap = getKnownSeriesEpisodeCap_(animeTitle);
+  var metaCur = rowMeta && Number(rowMeta.currentEpisode) > 0 ? Math.floor(Number(rowMeta.currentEpisode)) : 0;
+  var metaTot = rowMeta && Number(rowMeta.totalEpisodes) > 0 ? Math.floor(Number(rowMeta.totalEpisodes)) : 0;
+  if (metaCur > 0 && (!cap || metaCur <= cap)) cur = metaCur;
+  if (metaTot > 0 && (!cap || metaTot <= cap)) tot = metaTot;
+  if (cap > 0) {
+    if (tot > cap) tot = cap;
+    if (cur > cap) cur = (metaCur > 0 && metaCur <= cap) ? metaCur : cap;
+  }
+  if (tot > 0 && cur > tot) cur = tot;
+  return 'Ep ' + Math.max(0, cur) + (tot > 0 ? ' / ' + tot : '');
+}
+
+function recordUserWatchingActivity_(animeTitle, epLabel, rowMeta) {
   try {
     if (!AUTH_CONTEXT_ || !AUTH_CONTEXT_.gmail || AUTH_CONTEXT_.gmail === 'admin') return;
     var cleanTitle = String(animeTitle || '').trim();
     if (!cleanTitle) return;
-    var cleanEp = String(epLabel || '').trim();
+    var cleanEp = sanitizePresenceEpLabel_(cleanTitle, epLabel, rowMeta);
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) return;
     var found = findAppUserByGmail_(ss, AUTH_CONTEXT_.gmail, false);
@@ -4219,6 +4251,27 @@ function recordUserWatchingActivity_(animeTitle, epLabel) {
     found.sheet.getRange(found.row.rowNumber, 7, 1, 3).setValues([[cleanTitle, cleanEp, nowIso]]);
     found.sheet.getRange(found.row.rowNumber, 13).setValue(nowIso);
   } catch (_err) {}
+}
+
+function repairStalePresenceLabels() {
+  var admin = requireAdmin_('repairStalePresenceLabels');
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+    var reg = readAppUsersRows_(ss, false);
+    var repaired = [];
+    for (var i = 0; i < reg.rows.length; i++) {
+      var u = reg.rows[i];
+      if (!u || !u.currentAnime || !u.currentEpLabel) continue;
+      var sanitized = sanitizePresenceEpLabel_(u.currentAnime, u.currentEpLabel, null);
+      if (sanitized !== u.currentEpLabel) {
+        reg.sheet.getRange(u.rowNumber, 8).setValue(sanitized);
+        repaired.push({ gmail: u.gmail, anime: u.currentAnime, before: u.currentEpLabel, after: sanitized });
+      }
+    }
+    appendAuditLog_('repairStalePresenceLabels', 'app_users', 'ok', 'repaired=' + repaired.length, admin);
+    return { ok: true, success: true, repairedCount: repaired.length, repaired: repaired };
+  });
 }
 
 function enforceWriteRateLimit_(action) {
@@ -4817,6 +4870,8 @@ function dispatchAction_(action, payload) {
       return syncGitHubReleases();
     case 'clearCanaryRelease':
       return clearCanaryRelease();
+    case 'repairStalePresenceLabels':
+      return repairStalePresenceLabels();
     case 'discoverGetSnapshot':
       return discoverGetSnapshot(false);
     case 'discoverGetGenre':
@@ -6577,7 +6632,10 @@ function saveUserWatchState(state) {
     var lw = saved && saved.lastWatched;
     if (lw && lw.name) {
       var epLabel = 'Ep ' + (lw.episode || 1) + (lw.totalEpisodes ? ' / ' + lw.totalEpisodes : '');
-      recordUserWatchingActivity_(lw.name, epLabel);
+      recordUserWatchingActivity_(lw.name, epLabel, {
+        currentEpisode: lw.episode || 0,
+        totalEpisodes: lw.totalEpisodes || 0,
+      });
     }
   } catch (_actErr) {}
   return saved;
@@ -11391,11 +11449,24 @@ function validateAndroidReleaseEntry_(raw) {
     throw makeError_('sha256 must be empty or a 64-character lowercase hex digest.', 'validation_rule_error', 422);
   }
   var changelog = String(src.changelog || '').trim().slice(0, 500);
+  var bundleUrl = String(src.bundleUrl || '').trim();
+  if (bundleUrl && !isAllowedAndroidReleaseUrl_(bundleUrl)) {
+    throw makeError_('bundleUrl must be an https:// GitHub Releases URL.', 'validation_rule_error', 422);
+  }
+  var bundleSha = String(src.bundleSha256 || '').trim().toLowerCase();
+  if (bundleSha && !/^[0-9a-f]{64}$/.test(bundleSha)) {
+    throw makeError_('bundleSha256 must be empty or a 64-character lowercase hex digest.', 'validation_rule_error', 422);
+  }
+  var minNativeRaw = Number(src.minNativeVersionCode || 0);
+  var minNative = isFinite(minNativeRaw) && minNativeRaw >= 1 ? Math.floor(minNativeRaw) : 0;
   return {
     versionCode: code,
     versionName: vName,
     apkUrl: apkUrl,
     sha256: sha,
+    bundleUrl: bundleUrl,
+    bundleSha256: bundleSha,
+    minNativeVersionCode: minNative,
     changelog: changelog,
     updatedAt: new Date().toISOString(),
   };
@@ -11573,6 +11644,7 @@ function fetchGitHubReleasesList_(forceRefresh) {
       var assets = Array.isArray(rel.assets) ? rel.assets : [];
       var apkAsset = null;
       var fallbackApkAsset = null;
+      var bundleAsset = null;
       var manifestAsset = null;
       for (var a = 0; a < assets.length; a++) {
         var as = assets[a];
@@ -11581,6 +11653,8 @@ function fetchGitHubReleasesList_(forceRefresh) {
           apkAsset = as;
         } else if (!fallbackApkAsset && nm.slice(-4) === '.apk' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
           fallbackApkAsset = as;
+        } else if (!bundleAsset && nm === 'web-bundle.zip' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
+          bundleAsset = as;
         } else if (!manifestAsset && nm === 'version.json' && isAllowedAndroidReleaseUrl_(as.browser_download_url)) {
           manifestAsset = as;
         }
@@ -11591,6 +11665,8 @@ function fetchGitHubReleasesList_(forceRefresh) {
       var vName = tag.replace(/^v/i, '') || '1.0.0';
       var vCode = 0;
       var sha256 = '';
+      var bundleSha256 = '';
+      var minNativeVersionCode = 0;
       var changelog = String(rel.body || '').trim().slice(0, 500);
       if (manifestAsset) {
         try {
@@ -11606,6 +11682,12 @@ function fetchGitHubReleasesList_(forceRefresh) {
               if (mJson && mJson.versionName) vName = String(mJson.versionName).replace(/^v/i, '').slice(0, 32);
               if (mJson && /^[0-9a-f]{64}$/i.test(String(mJson.sha256 || '').trim())) {
                 sha256 = String(mJson.sha256).trim().toLowerCase();
+              }
+              if (mJson && /^[0-9a-f]{64}$/i.test(String(mJson.bundleSha256 || '').trim())) {
+                bundleSha256 = String(mJson.bundleSha256).trim().toLowerCase();
+              }
+              if (mJson && Number(mJson.minNativeVersionCode) >= 1) {
+                minNativeVersionCode = Math.floor(Number(mJson.minNativeVersionCode));
               }
               if (mJson && mJson.changelog) changelog = String(mJson.changelog).trim().slice(0, 500);
             }
@@ -11626,6 +11708,9 @@ function fetchGitHubReleasesList_(forceRefresh) {
         tag: tag,
         apkUrl: String(apkAsset.browser_download_url),
         sha256: sha256,
+        bundleUrl: bundleAsset ? String(bundleAsset.browser_download_url) : '',
+        bundleSha256: bundleSha256,
+        minNativeVersionCode: minNativeVersionCode,
         changelog: changelog,
         publishedAt: String(rel.published_at || rel.created_at || ''),
         source: 'github',
