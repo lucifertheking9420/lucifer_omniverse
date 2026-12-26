@@ -7449,10 +7449,21 @@
         }
 
         // Persistent SWR Cache (IndexedDB + in-memory + localStorage mirror, scoped by schema + user email)
-        var OMNI_SWR_DB_NAME = "omniverse_swr_cache_v1";
+        var OMNI_SWR_DB_NAME = "omniverse_swr_cache_v2";
         var OMNI_SWR_STORE = "entries";
-        var OMNI_SWR_SCHEMA = 1;
-        var OMNI_SWR_LS_PREFIX = "omni_swr_v1:";
+        var OMNI_SWR_SCHEMA = 2;
+        var OMNI_SWR_LS_PREFIX = "omni_swr_v2:";
+        // One-time purge of stale inflated Naruto Shippuden (1095 / 1727) caches on pre-v1.2.2 clients
+        try {
+          if (win.localStorage && typeof win.localStorage.getItem === "function" && !win.localStorage.getItem("omni_cache_bust_v122")) {
+            var oldBootRaw = String(win.localStorage.getItem("omniverse_bootstrap_cache_v1") || "");
+            if (oldBootRaw && /naruto/i.test(oldBootRaw) && (oldBootRaw.indexOf("1727") !== -1 || oldBootRaw.indexOf("1095") !== -1)) {
+              win.localStorage.removeItem("omniverse_bootstrap_cache_v1");
+            }
+            win.localStorage.removeItem("omniverse_releases_cache_v1");
+            win.localStorage.setItem("omni_cache_bust_v122", "1");
+          }
+        } catch (_cbErr) {}
         var OMNI_SWR_TTLS = {
           bootstrap: 5 * 60 * 1000,       // 5 min
           leaderboard: 15 * 60 * 1000,    // 15 min
@@ -10876,13 +10887,21 @@
             if (!AppConfig.FEATURES.RELEASE_TRACKER || !rec) return null;
             var rs = releaseState || {};
             var key = CustomLists.normalizeKey(rec.name || rec.title);
-            var live =
-              (rec.row_number && rs.byRow && rs.byRow[String(rec.row_number)]) ||
-              (key && rs.byKey && rs.byKey[key]) ||
-              null;
+            // Strictly bind to the record's own row_number first so sibling rows/franchises never bleed state
+            var live = rec.row_number
+              ? ((rs.byRow && rs.byRow[String(rec.row_number)]) || null)
+              : ((key && rs.byKey && rs.byKey[key]) || null);
             var watchedEp = Math.max(0, Number(rec.episode_watching_now) || 0);
             var sheetTotal = Math.max(0, Number(rec.episodes_in_season) || 0);
             var liveLatest = live ? Math.max(0, Number(live.latest_episode) || 0) : 0;
+            var knownCap = (typeof HomeFeedCore !== "undefined" && typeof HomeFeedCore.getKnownSeriesEpisodeCap === "function")
+              ? HomeFeedCore.getKnownSeriesEpisodeCap(rec.name || rec.title)
+              : 0;
+            if (knownCap > 0) {
+              if (sheetTotal > knownCap) sheetTotal = knownCap;
+              if (liveLatest > knownCap) liveLatest = knownCap;
+              if (watchedEp > knownCap) watchedEp = knownCap;
+            }
             var latestEpisode = Math.max(liveLatest, sheetTotal);
             var isAiring = Boolean((live && live.is_airing) || rec.status === "Ongoing");
             var newCount = isAiring ? Math.max(0, latestEpisode - watchedEp) : 0;

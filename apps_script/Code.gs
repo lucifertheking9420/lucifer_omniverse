@@ -68,7 +68,7 @@ const APP_CONFIG = {
     AVERAGE_RATING: 'J5'
   },
   CACHE: {
-    BOOTSTRAP_KEY: 'omniverse:sheet:bootstrap:v1',
+    BOOTSTRAP_KEY: 'omniverse:sheet:bootstrap:v2',
     MOVIES_BOOTSTRAP_KEY: 'omniverse:movies:bootstrap:v1',
     BOOTSTRAP_TTL_SECONDS: 120,
     MAX_BYTES: 95000,
