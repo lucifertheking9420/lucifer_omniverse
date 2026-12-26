@@ -4741,6 +4741,91 @@
         overflow-y: auto; color: #f1f5f9;
       }
       .omni-sprint-overlay.hidden, .omni-announce-bar.hidden { display: none !important; }
+      /* Android-only scrolling update ticker (zero DOM footprint on iOS/web) */
+      .omni-update-ticker {
+        position: fixed;
+        top: calc(var(--safe-top, 36px) + 52px);
+        left: 10px;
+        right: 10px;
+        z-index: 95;
+        height: 32px;
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 0 6px 0 10px;
+        border-radius: 999px;
+        background: linear-gradient(90deg, rgba(6, 78, 99, 0.94) 0%, rgba(15, 23, 42, 0.95) 55%, rgba(88, 28, 135, 0.92) 100%);
+        border: 1px solid rgba(34, 211, 238, 0.55);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+        color: #ecfeff;
+        font-size: 12px;
+        font-weight: 700;
+        backdrop-filter: blur(12px);
+        overflow: hidden;
+      }
+      .omni-update-ticker.hidden,
+      body.watch-player-open .omni-update-ticker {
+        display: none !important;
+      }
+      .omni-update-ticker-tap {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        background: transparent;
+        border: 0;
+        padding: 0;
+        margin: 0;
+        color: inherit;
+        font: inherit;
+        text-align: left;
+        cursor: pointer;
+        height: 100%;
+        display: flex;
+        align-items: center;
+      }
+      .omni-update-ticker-track {
+        display: inline-block;
+        white-space: nowrap;
+        padding-left: 100%;
+        animation: omni-update-marquee 14s linear infinite;
+      }
+      .omni-update-ticker:hover .omni-update-ticker-track,
+      .omni-update-ticker:active .omni-update-ticker-track {
+        animation-play-state: paused;
+      }
+      .omni-update-ticker-close {
+        flex-shrink: 0;
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        background: rgba(15, 23, 42, 0.72);
+        color: #cbd5e1;
+        font-size: 11px;
+        line-height: 1;
+        cursor: pointer;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+      }
+      @keyframes omni-update-marquee {
+        0% { transform: translateX(0); }
+        100% { transform: translateX(-100%); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .omni-update-ticker-track {
+          padding-left: 0;
+          animation: none !important;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          max-width: 100%;
+        }
+      }
+      .omni-update-card-highlight {
+        border-color: rgba(34, 211, 238, 0.9) !important;
+        box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.35), 0 0 24px rgba(34, 211, 238, 0.28) !important;
+      }
       .omni-sprint-header {
         display: flex; align-items: center; justify-content: space-between; gap: 10px;
         padding-bottom: 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.09); margin-bottom: 12px;
@@ -5392,6 +5477,351 @@
         function getOfflinePlugin() {
           return (win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.OfflineDownloader) || null;
         }
+        function isStrictNativeAndroid() {
+          try {
+            var cap = win.Capacitor;
+            if (!cap) return false;
+            var isNative = typeof cap.isNativePlatform === "function" ? Boolean(cap.isNativePlatform()) : false;
+            var platform = typeof cap.getPlatform === "function" ? String(cap.getPlatform() || "").toLowerCase() : "";
+            return Boolean(isNative && platform === "android");
+          } catch (_e) {
+            return false;
+          }
+        }
+        function getUpdaterPlugin() {
+          if (!isStrictNativeAndroid()) return null;
+          return (win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.AppUpdater) || null;
+        }
+        var UPDATE_MANIFEST_URL = "https://github.com/lucifertheking9420/lucifer_omniverse/releases/latest/download/version.json";
+        var UPDATE_TICKER_TEXT = "A new update is available for a better experience • Tap to update";
+        var AppUpdater = {
+          _initialized: false,
+          _listenerAttached: false,
+          _checking: false,
+          _downloading: false,
+          _tickerDismissed: false,
+          _highlightCard: false,
+          _needsPermission: false,
+          _progressPct: 0,
+          _progressStatus: "",
+          _message: "",
+          _error: "",
+          _installed: { versionCode: 0, versionName: "—", canRequestPackageInstalls: true },
+          _latest: null,
+          _stable: null,
+          _canary: null,
+          _history: [],
+          _serverIsAdmin: false,
+          _downgradeNote: "Android blocks in-place installs when the target versionCode is lower than the installed versionCode (INSTALL_FAILED_VERSION_DOWNGRADE). Publish a hotfix with a higher versionCode containing the reverted code to roll back devices already on a newer build.",
+          _updateAvailable: false,
+          _versionMismatch: false,
+          _isDowngradeTarget: false,
+          _sourceLabel: "stable",
+          _checkedOnce: false,
+          _busyAdmin: false,
+          isSupported: function () { return isStrictNativeAndroid(); },
+          isAdminReleaseControlVisible: function () { return isStrictNativeAndroid() && (isAdminUser() || this._serverIsAdmin); },
+          _rerenderViews: function () {
+            this.renderTicker();
+            if (SelfServiceHub.isMenuOpen()) SelfServiceHub.renderMenu();
+            else if (SelfServiceHub._open && (SelfServiceHub._tab === "updates" || SelfServiceHub._tab === "releases")) SelfServiceHub.render();
+          },
+          _applyStatePayload: function (res, inst) {
+            if (inst) this._installed = inst;
+            var installedCode = Number((this._installed && this._installed.versionCode) || 0);
+            var isAdm = Boolean(res && res.isAdmin);
+            this._serverIsAdmin = isAdm;
+            this._stable = (res && res.stable) || null;
+            this._canary = isAdm ? ((res && res.canary) || null) : null;
+            this._history = (isAdm && res && Array.isArray(res.history)) ? res.history : [];
+            if (res && res.downgradeNote) this._downgradeNote = String(res.downgradeNote);
+
+            var target = this._stable;
+            var srcLabel = "stable";
+            if (isAdm && this._canary && Number(this._canary.versionCode || 0) > installedCode) {
+              target = this._canary;
+              srcLabel = "canary";
+            }
+            this._sourceLabel = srcLabel;
+            this._latest = target;
+            var targetCode = Number((target && target.versionCode) || 0);
+            this._updateAvailable = Boolean(target && target.apkUrl && targetCode > installedCode);
+            this._versionMismatch = Boolean(target && targetCode > 0 && targetCode !== installedCode);
+            this._isDowngradeTarget = Boolean(target && targetCode > 0 && targetCode < installedCode);
+            if (!this._updateAvailable && !this._isDowngradeTarget) {
+              this._message = "You're on the latest version";
+              this._needsPermission = false;
+            } else if (this._isDowngradeTarget) {
+              this._message = "Active stable version is older than your installed build.";
+            } else {
+              this._message = "";
+            }
+          },
+          init: function () {
+            if (!isStrictNativeAndroid()) {
+              this.removeTicker();
+              return;
+            }
+            if (this._initialized) return;
+            this._initialized = true;
+            this.attachListener();
+            void this.check(false);
+          },
+          attachListener: function () {
+            if (this._listenerAttached) return;
+            var pl = getUpdaterPlugin();
+            if (!pl || typeof pl.addListener !== "function") return;
+            this._listenerAttached = true;
+            var self = this;
+            pl.addListener("updateProgress", function (ev) {
+              if (!ev) return;
+              self._progressStatus = String(ev.status || "");
+              self._progressPct = Number(ev.percent || 0);
+              if (ev.status === "verifying") {
+                self._message = "Verifying APK SHA-256 checksum...";
+              } else if (ev.status === "ready") {
+                self._downloading = false;
+                self._message = "Opening Android installer...";
+              } else if (ev.status === "error") {
+                self._downloading = false;
+              }
+              if (SelfServiceHub._open && (SelfServiceHub._tab === "updates" || SelfServiceHub._tab === "releases")) SelfServiceHub.render();
+            });
+          },
+          removeTicker: function () {
+            var old = doc.getElementById("omni-update-ticker");
+            if (old && old.parentNode) old.parentNode.removeChild(old);
+          },
+          renderTicker: function () {
+            if (!isStrictNativeAndroid() || !this._updateAvailable || this._tickerDismissed) {
+              this.removeTicker();
+              return;
+            }
+            if (!doc.body || typeof doc.createElement !== "function") return;
+            var bar = doc.getElementById("omni-update-ticker");
+            if (!bar) {
+              bar = doc.createElement("div");
+              bar.id = "omni-update-ticker";
+              bar.className = "omni-update-ticker";
+              bar.setAttribute("role", "status");
+              bar.setAttribute("aria-live", "polite");
+              doc.body.appendChild(bar);
+            }
+            bar.innerHTML =
+              '<button type="button" id="omni-update-ticker-tap" class="omni-update-ticker-tap" aria-label="' + esc(UPDATE_TICKER_TEXT) + '">' +
+              '<span class="omni-update-ticker-track">' + esc(UPDATE_TICKER_TEXT) + '</span>' +
+              '</button>' +
+              '<button type="button" id="omni-update-ticker-close" class="omni-update-ticker-close" aria-label="Dismiss update banner">✕</button>';
+            var self = this;
+            var tap = doc.getElementById("omni-update-ticker-tap");
+            if (tap) {
+              tap.onclick = function () {
+                self._highlightCard = true;
+                SelfServiceHub.open("updates");
+              };
+            }
+            var closeBtn = doc.getElementById("omni-update-ticker-close");
+            if (closeBtn) {
+              closeBtn.onclick = function (e) {
+                if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+                self._tickerDismissed = true;
+                self.removeTicker();
+              };
+            }
+          },
+          check: function (manual) {
+            if (!isStrictNativeAndroid()) {
+              this.removeTicker();
+              return Promise.resolve(null);
+            }
+            var pl = getUpdaterPlugin();
+            var self = this;
+            this._checking = true;
+            this._error = "";
+            if (manual) this._message = "Checking for updates...";
+            this._rerenderViews();
+
+            var getInst = (pl && typeof pl.getInstalledVersion === "function")
+              ? Promise.resolve(pl.getInstalledVersion()).catch(function () { return self._installed; })
+              : Promise.resolve(self._installed);
+
+            return getInst.then(function (inst) {
+              if (inst) self._installed = inst;
+              // Primary: backend rollout state (strictly separates admin canary/history from stable users)
+              return callBackend("getAndroidReleaseState", [])
+                .then(function (stateRes) {
+                  if (stateRes && stateRes.ok && (stateRes.stable || stateRes.canary || stateRes.isAdmin)) {
+                    self._checking = false;
+                    self._checkedOnce = true;
+                    self._applyStatePayload(stateRes, inst);
+                    self._rerenderViews();
+                    return stateRes;
+                  }
+                  return null;
+                })
+                .catch(function () { return null; })
+                .then(function (handled) {
+                  if (handled) return handled;
+                  // Fallback: public GitHub Releases version.json (stable channel only)
+                  if (!pl || typeof pl.checkUpdate !== "function") {
+                    self._checking = false;
+                    self._checkedOnce = true;
+                    if (manual) self._error = "Native Android updater plugin is unavailable in this build.";
+                    self._rerenderViews();
+                    return null;
+                  }
+                  return Promise.resolve(pl.checkUpdate({ manifestUrl: UPDATE_MANIFEST_URL }))
+                    .then(function (res) {
+                      self._checking = false;
+                      self._checkedOnce = true;
+                      var nextInst = (res && res.installed) || self._installed;
+                      self._applyStatePayload({
+                        ok: true,
+                        isAdmin: isAdminUser(),
+                        stable: res && res.versionCode ? {
+                          versionCode: res.versionCode,
+                          versionName: res.versionName || "",
+                          apkUrl: res.apkUrl || "",
+                          sha256: res.sha256 || "",
+                          changelog: res.changelog || "",
+                        } : null,
+                        canary: self._canary,
+                        history: self._history,
+                      }, nextInst);
+                      self._rerenderViews();
+                      return res;
+                    })
+                    .catch(function (err) {
+                      self._checking = false;
+                      self._checkedOnce = true;
+                      if (manual) {
+                        self._error = (err && err.message) ? err.message : "Could not check for updates.";
+                        self._message = "";
+                      }
+                      self._rerenderViews();
+                      return null;
+                    });
+                });
+            });
+          },
+          startUpdate: function (explicitTarget) {
+            var target = explicitTarget || this._latest;
+            if (!isStrictNativeAndroid() || !target || !target.apkUrl) return Promise.resolve(null);
+            var pl = getUpdaterPlugin();
+            if (!pl || typeof pl.downloadAndInstall !== "function") {
+              this._error = "Native Android updater plugin is unavailable in this build.";
+              this._rerenderViews();
+              return Promise.resolve(null);
+            }
+            var self = this;
+            this._downloading = true;
+            this._needsPermission = false;
+            this._error = "";
+            this._progressPct = 0;
+            this._progressStatus = "downloading";
+            this._message = "Downloading update APK...";
+            this._rerenderViews();
+            return Promise.resolve(pl.downloadAndInstall({
+              url: target.apkUrl,
+              sha256: target.sha256 || "",
+            }))
+              .then(function (res) {
+                self._downloading = false;
+                if (res && res.needsInstallPermission) {
+                  self._needsPermission = true;
+                  self._message = res.message || "Allow 'Install unknown apps' for Lucifer Omniverse, then tap Update Now again.";
+                } else if (res && res.started) {
+                  self._message = res.checksumVerified
+                    ? "Checksum verified. Installer opened."
+                    : "Download complete. Installer opened.";
+                }
+                self._rerenderViews();
+                return res;
+              })
+              .catch(function (err) {
+                self._downloading = false;
+                self._error = (err && err.message) ? err.message : "Update download failed.";
+                self._message = "";
+                self._rerenderViews();
+                return null;
+              });
+          },
+          publishCanary: function (entry) {
+            if (!this.isAdminReleaseControlVisible()) return Promise.resolve(null);
+            var self = this;
+            this._busyAdmin = true;
+            this._error = "";
+            this._message = "Publishing canary release...";
+            this._rerenderViews();
+            return callBackend("publishCanaryRelease", [entry])
+              .then(function (res) {
+                self._busyAdmin = false;
+                self._applyStatePayload(Object.assign({ isAdmin: true }, res), self._installed);
+                self._message = (res && res.message) || "Canary published.";
+                self._rerenderViews();
+                return res;
+              })
+              .catch(function (err) {
+                self._busyAdmin = false;
+                self._error = (err && err.message) ? err.message : "Failed to publish canary.";
+                self._message = "";
+                self._rerenderViews();
+                return null;
+              });
+          },
+          promoteCanary: function () {
+            if (!this.isAdminReleaseControlVisible()) return Promise.resolve(null);
+            var self = this;
+            this._busyAdmin = true;
+            this._error = "";
+            this._message = "Promoting canary to stable...";
+            this._rerenderViews();
+            return callBackend("promoteCanaryToStable", [])
+              .then(function (res) {
+                self._busyAdmin = false;
+                self._applyStatePayload(Object.assign({ isAdmin: true }, res), self._installed);
+                self._message = (res && res.message) || "Canary promoted to stable.";
+                self._rerenderViews();
+                return res;
+              })
+              .catch(function (err) {
+                self._busyAdmin = false;
+                self._error = (err && err.message) ? err.message : "Failed to promote canary.";
+                self._message = "";
+                self._rerenderViews();
+                return null;
+              });
+          },
+          rollbackTo: function (versionCode) {
+            if (!this.isAdminReleaseControlVisible()) return Promise.resolve(null);
+            var self = this;
+            this._busyAdmin = true;
+            this._error = "";
+            this._message = "Updating stable channel...";
+            this._rerenderViews();
+            return callBackend("rollbackStableVersion", [Number(versionCode)])
+              .then(function (res) {
+                self._busyAdmin = false;
+                self._applyStatePayload(Object.assign({ isAdmin: true }, res), self._installed);
+                self._message = (res && res.message) || "Stable version updated.";
+                if (res && res.downgradeWarning) self._message += " " + res.downgradeWarning;
+                self._rerenderViews();
+                return res;
+              })
+              .catch(function (err) {
+                self._busyAdmin = false;
+                self._error = (err && err.message) ? err.message : "Failed to update stable version.";
+                self._message = "";
+                self._rerenderViews();
+                return null;
+              });
+          },
+          openPermissionSettings: function () {
+            var pl = getUpdaterPlugin();
+            if (!pl || typeof pl.openInstallPermissionSettings !== "function") return;
+            void Promise.resolve(pl.openInstallPermissionSettings()).catch(function () {});
+          },
+        };
         var OfflineManager = {
           _downloads: [],
           _totalBytes: 0,
@@ -5656,12 +6086,33 @@
             var rows = [
               { id: "leaderboard", icon: "🏆", label: "Leaderboard", desc: "Weekly & monthly watch rankings", badge: "" },
               { id: "downloads", icon: "⬇", label: "Downloads", desc: "Offline episodes & storage", badge: dlCount > 0 ? String(dlCount) : "" },
+            ];
+            if (isStrictNativeAndroid()) {
+              rows.push({
+                id: "updates",
+                icon: "🔄",
+                label: "App Updates",
+                desc: AppUpdater._updateAvailable ? "New Android build available" : "Check installed APK version",
+                badge: AppUpdater._updateAvailable ? "NEW" : "",
+              });
+              if (AppUpdater.isAdminReleaseControlVisible()) {
+                rows.push({
+                  id: "releases",
+                  icon: "🧪",
+                  label: "Admin Release Control",
+                  desc: AppUpdater._canary ? ("Canary v" + AppUpdater._canary.versionName + " staged") : "Canary, promote & rollback",
+                  badge: AppUpdater._canary ? "CANARY" : "",
+                  isAdmin: true,
+                });
+              }
+            }
+            rows.push(
               { id: "profile", icon: "👤", label: "Profile", desc: "Library stats & data export", badge: "" },
               { id: "wrapped", icon: "✨", label: "Wrapped & Achievements", desc: "Highlights & unlocked milestones", badge: "" },
               { id: "tools", icon: "⏱", label: "Timer & Notes", desc: "Sleep timer & episode bookmarks", badge: "" },
               { id: "feedback", icon: "💬", label: "Feedback & Bug Report", desc: "Report bugs or request anime", badge: "" },
-              { id: "help", icon: "❓", label: "Help & News", desc: "Release notes & FAQ", badge: "" },
-            ];
+              { id: "help", icon: "❓", label: "Help & News", desc: "Release notes & FAQ", badge: "" }
+            );
             if (isAdminUser()) {
               rows.push({ id: "admin", icon: "🛡", label: "Admin Command Center", desc: "Users, inbox, logs & sheet health", badge: admUnread > 0 ? String(admUnread) : "", errBadge: admUnread > 0, isAdmin: true });
             }
@@ -5736,6 +6187,19 @@
             if (WatchTogether && WatchTogether.isOpen()) WatchTogether.close(true);
             var wasOpen = this._open || this._menuOpen;
             this._menuOpen = false;
+            var nextTab = tab || this._tab;
+            if (nextTab === "updates" && !isStrictNativeAndroid()) {
+              this._open = false;
+              this._menuOpen = true;
+              this.renderMenu();
+              return;
+            }
+            if (nextTab === "releases" && !AppUpdater.isAdminReleaseControlVisible()) {
+              this._open = false;
+              this._menuOpen = true;
+              this.renderMenu();
+              return;
+            }
             if (tab) this._tab = tab;
             this._open = true;
             if (!wasOpen && !this._historyPushed) {
@@ -5746,6 +6210,7 @@
             try { if (win.scrollTo) win.scrollTo(0, 0); } catch (_sErr) {}
             if (this._tab === "leaderboard") this.loadLeaderboard();
             else if (this._tab === "downloads") void OfflineManager.refresh();
+            else if ((this._tab === "updates" || this._tab === "releases") && isStrictNativeAndroid() && !AppUpdater._checkedOnce) void AppUpdater.check(false);
           },
           handleBack: function (fromPopState) {
             if (OfflineManager._playing) {
@@ -5969,6 +6434,83 @@
                             '<button type="button" class="omni-btn omni-btn-danger" style="min-height:36px;padding:4px 10px;" data-dl-del="' + esc(d.id) + '">✕</button>' +
                             '</div></div></div>';
                         }).join("")));
+            } else if (this._tab === "updates" && isStrictNativeAndroid()) {
+              var inst = AppUpdater._installed || { versionCode: 0, versionName: "—" };
+              var lat = AppUpdater._latest;
+              var hasUpd = Boolean(AppUpdater._updateAvailable && lat);
+              var hlCls = AppUpdater._highlightCard ? " omni-update-card-highlight" : "";
+              AppUpdater._highlightCard = false;
+              body +=
+                '<div id="omni-update-card" class="omni-sprint-card' + hlCls + '">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
+                '<strong>Android App Updates</strong>' +
+                '<span class="omni-badge">' + (hasUpd ? "Update Available" : "Up to Date") + '</span></div>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;margin-bottom:10px;">' +
+                '<div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);">' +
+                '<div style="color:#94a3b8;font-size:10px;">INSTALLED</div>' +
+                '<div style="font-weight:800;margin-top:2px;">v' + esc(inst.versionName || "—") + ' (' + esc(inst.versionCode || 0) + ')</div></div>' +
+                '<div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);">' +
+                '<div style="color:#94a3b8;font-size:10px;">LATEST</div>' +
+                '<div style="font-weight:800;margin-top:2px;">' + (lat && lat.versionCode ? ('v' + esc(lat.versionName || "—") + ' (' + esc(lat.versionCode) + ')') : "Not checked") + '</div></div></div>' +
+                (hasUpd && lat.changelog ? '<div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;line-height:1.5;white-space:pre-line;">' + esc(lat.changelog) + '</div>' : '') +
+                (!hasUpd && !AppUpdater._isDowngradeTarget && AppUpdater._checkedOnce && !AppUpdater._error ? '<div style="font-size:12px;color:#6ee7b7;margin-bottom:10px;">You\'re on the latest version</div>' : '') +
+                (AppUpdater._isDowngradeTarget ? '<div style="font-size:11px;color:#fde68a;background:rgba(120,53,15,0.28);border:1px solid rgba(251,191,36,0.4);padding:8px 10px;border-radius:10px;margin-bottom:10px;">' + esc(AppUpdater._downgradeNote) + '</div>' : '') +
+                (AppUpdater._message ? '<div style="font-size:12px;color:#a5f3fc;margin-bottom:8px;">' + esc(AppUpdater._message) + '</div>' : '') +
+                (AppUpdater._error ? '<div style="font-size:12px;color:#fda4af;margin-bottom:8px;">' + esc(AppUpdater._error) + '</div>' : '') +
+                (AppUpdater._downloading ? '<div class="omni-dl-bar" style="margin-bottom:10px;"><div class="omni-dl-fill" style="width:' + esc(AppUpdater._progressPct || 0) + '%;"></div></div>' : '') +
+                '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
+                '<button id="omni-upd-check-btn" type="button" class="omni-btn"' + (AppUpdater._checking || AppUpdater._downloading ? ' disabled' : '') + '>' + (AppUpdater._checking ? 'Checking...' : 'Check for Updates') + '</button>' +
+                (hasUpd ? '<button id="omni-upd-install-btn" type="button" class="omni-btn omni-btn-primary"' + (AppUpdater._downloading ? ' disabled' : '') + '>' + (AppUpdater._downloading ? ('Downloading ' + esc(AppUpdater._progressPct || 0) + '%') : (AppUpdater._sourceLabel === "canary" ? 'Install Canary' : 'Update Now')) + '</button>' : '') +
+                (AppUpdater._needsPermission ? '<button id="omni-upd-perm-btn" type="button" class="omni-btn omni-btn-danger">Open Install Settings</button>' : '') +
+                (AppUpdater.isAdminReleaseControlVisible() ? '<button id="omni-upd-open-releases" type="button" class="omni-btn">🧪 Admin Release Control</button>' : '') +
+                '</div></div>';
+            } else if (this._tab === "releases" && AppUpdater.isAdminReleaseControlVisible()) {
+              var canary = AppUpdater._canary;
+              var stable = AppUpdater._stable;
+              var hist = Array.isArray(AppUpdater._history) ? AppUpdater._history : [];
+              body +=
+                (AppUpdater._message ? '<div class="omni-sprint-card" style="border-color:rgba(34,211,238,0.45);font-size:12px;color:#a5f3fc;">' + esc(AppUpdater._message) + '</div>' : '') +
+                (AppUpdater._error ? '<div class="omni-sprint-card" style="border-color:rgba(225,29,72,0.55);font-size:12px;color:#fda4af;">' + esc(AppUpdater._error) + '</div>' : '') +
+                '<div class="omni-sprint-card" style="border-color:rgba(225,29,72,0.38);">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
+                '<strong>Canary Channel (Admin-Only)</strong>' +
+                '<span class="omni-badge">' + (canary ? ('v' + esc(canary.versionName) + ' (' + esc(canary.versionCode) + ')') : 'None') + '</span></div>' +
+                (canary
+                  ? '<div style="font-size:12px;color:#cbd5e1;margin-bottom:8px;">' + esc(canary.changelog || 'No changelog') + '</div>' +
+                    '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:10px;">' +
+                    '<button id="omni-rel-install-canary" type="button" class="omni-btn omni-btn-primary"' + (AppUpdater._downloading ? ' disabled' : '') + '>Install Canary on This Phone</button>' +
+                    '<button id="omni-rel-promote" type="button" class="omni-btn omni-btn-danger"' + (AppUpdater._busyAdmin ? ' disabled' : '') + '>Promote Canary to Everyone</button>' +
+                    '</div>'
+                  : '<div style="font-size:12px;color:#94a3b8;margin-bottom:8px;">No canary build staged. Stage one below to test on your phone first.</div>') +
+                '<div style="border-top:1px solid rgba(255,255,255,0.08);padding-top:10px;display:grid;gap:6px;">' +
+                '<div style="font-size:11px;font-weight:800;color:#fda4af;">PUBLISH CANARY</div>' +
+                '<div style="display:grid;grid-template-columns:1fr 1fr;gap:6px;">' +
+                '<input id="omni-rel-code" class="omni-input" type="number" min="1" placeholder="versionCode (e.g. 2)" />' +
+                '<input id="omni-rel-name" class="omni-input" placeholder="versionName (e.g. 2.1)" />' +
+                '</div>' +
+                '<input id="omni-rel-url" class="omni-input" placeholder="https://github.com/.../lucifer-omniverse.apk" />' +
+                '<input id="omni-rel-sha" class="omni-input" placeholder="Optional SHA-256 (64 hex chars)" />' +
+                '<textarea id="omni-rel-notes" class="omni-textarea" rows="2" placeholder="Changelog"></textarea>' +
+                '<button id="omni-rel-publish-btn" type="button" class="omni-btn omni-btn-primary"' + (AppUpdater._busyAdmin ? ' disabled' : '') + '>Publish Canary</button>' +
+                '</div></div>' +
+                '<div class="omni-sprint-card">' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">' +
+                '<strong>Stable Channel &amp; Rollback</strong>' +
+                '<span class="omni-badge">' + (stable ? ('v' + esc(stable.versionName) + ' (' + esc(stable.versionCode) + ')') : 'Unset') + '</span></div>' +
+                '<div style="font-size:11px;color:#fde68a;background:rgba(120,53,15,0.28);border:1px solid rgba(251,191,36,0.4);padding:8px 10px;border-radius:10px;margin-bottom:10px;">' + esc(AppUpdater._downgradeNote) + '</div>' +
+                (hist.length
+                  ? hist.map(function (h) {
+                      var isActiveStable = stable && Number(stable.versionCode) === Number(h.versionCode);
+                      return '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid rgba(255,255,255,0.06);">' +
+                        '<div style="min-width:0;font-size:12px;"><strong>v' + esc(h.versionName || "—") + ' (' + esc(h.versionCode) + ')</strong>' +
+                        '<div style="font-size:10px;color:#94a3b8;">' + esc(h.channel || "stable") + (h.changelog ? (' • ' + esc(h.changelog).slice(0, 60)) : '') + '</div></div>' +
+                        (isActiveStable
+                          ? '<span class="omni-badge">Active</span>'
+                          : '<button type="button" class="omni-btn" style="min-height:32px;padding:4px 10px;font-size:11px;" data-rel-rollback="' + esc(h.versionCode) + '">Rollback / Set</button>') +
+                        '</div>';
+                    }).join("")
+                  : '<div style="font-size:12px;color:#94a3b8;">No previous releases recorded yet.</div>') +
+                '</div>';
             } else if (this._tab === "help") {
               body +=
                 '<div class="omni-sprint-card"><strong>What\'s New (v2.0 OTT Upgrade)</strong><ul style="margin:6px 0 0 18px;font-size:12px;color:#cbd5e1;line-height:1.6;">' +
@@ -5981,6 +6523,8 @@
             var subTitles = {
               leaderboard: "Leaderboard",
               downloads: "Offline Downloads",
+              updates: "App Updates",
+              releases: "Admin Release Control",
               profile: "Profile",
               wrapped: "Wrapped & Achievements",
               tools: "Timer & Notes",
@@ -5995,6 +6539,40 @@
               body;
 
             doc.getElementById("omni-hub-back").onclick = function () { self.handleBack(false); };
+            var updCheck = doc.getElementById("omni-upd-check-btn");
+            if (updCheck) updCheck.onclick = function () { void AppUpdater.check(true); };
+            var updInstall = doc.getElementById("omni-upd-install-btn");
+            if (updInstall) updInstall.onclick = function () { void AppUpdater.startUpdate(); };
+            var updPerm = doc.getElementById("omni-upd-perm-btn");
+            if (updPerm) updPerm.onclick = function () { AppUpdater.openPermissionSettings(); };
+            var updOpenRel = doc.getElementById("omni-upd-open-releases");
+            if (updOpenRel) updOpenRel.onclick = function () { self.open("releases"); };
+            var relInstCan = doc.getElementById("omni-rel-install-canary");
+            if (relInstCan) relInstCan.onclick = function () { if (AppUpdater._canary) void AppUpdater.startUpdate(AppUpdater._canary); };
+            var relPromote = doc.getElementById("omni-rel-promote");
+            if (relPromote) relPromote.onclick = function () {
+              if (!win.confirm("Promote the current canary build to stable for ALL Android users?")) return;
+              void AppUpdater.promoteCanary();
+            };
+            var relPub = doc.getElementById("omni-rel-publish-btn");
+            if (relPub) relPub.onclick = function () {
+              void AppUpdater.publishCanary({
+                versionCode: Number((doc.getElementById("omni-rel-code") || {}).value || 0),
+                versionName: String((doc.getElementById("omni-rel-name") || {}).value || "").trim(),
+                apkUrl: String((doc.getElementById("omni-rel-url") || {}).value || "").trim(),
+                sha256: String((doc.getElementById("omni-rel-sha") || {}).value || "").trim(),
+                changelog: String((doc.getElementById("omni-rel-notes") || {}).value || "").trim(),
+              });
+            };
+            el.querySelectorAll("[data-rel-rollback]").forEach(function (b) {
+              b.onclick = function () {
+                var vc = Number(b.getAttribute("data-rel-rollback") || 0);
+                var curCode = AppUpdater._stable ? Number(AppUpdater._stable.versionCode || 0) : 0;
+                var warn = vc < curCode ? ("\n\nWarning: " + AppUpdater._downgradeNote) : "";
+                if (!win.confirm("Set stable channel to versionCode " + vc + "?" + warn)) return;
+                void AppUpdater.rollbackTo(vc);
+              };
+            });
             var dlClear = doc.getElementById("omni-dl-clear");
             if (dlClear) dlClear.onclick = function () {
               if (!win.confirm("Delete ALL offline downloaded episodes?")) return;
@@ -6640,6 +7218,8 @@
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
           OfflineManager: OfflineManager,
+          AppUpdater: AppUpdater,
+          isStrictNativeAndroid: isStrictNativeAndroid,
           WatchTogether: WatchTogether,
           AdminSuite: AdminSuite,
           PlayerExtras: PlayerExtras,
@@ -6659,6 +7239,7 @@
             wrapMobileClientDuration();
             OfflineManager.attachListener();
             OfflineManager.mountPlayerDownloadButton();
+            AppUpdater.init();
             void OfflineManager.flushQueue();
             if (typeof win.addEventListener === "function") {
               win.addEventListener("online", function () { void OfflineManager.flushQueue(); });

@@ -3176,6 +3176,10 @@ var ADMIN_ONLY_ACTIONS_ = {
   exportUserWatchlistJson: true,
   resetUserWatchlist: true,
   archiveUserWatchlistTab: true,
+  publishCanaryRelease: true,
+  promoteCanaryToStable: true,
+  setStableVersion: true,
+  rollbackStableVersion: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -4626,6 +4630,16 @@ function dispatchAction_(action, payload) {
       return wtLeaveRoom(args ? args[0] : (payload && payload.code));
     case 'getWeeklyDigestPreview':
       return getWeeklyDigestPreview();
+    case 'getAndroidReleaseState':
+      return getAndroidReleaseState();
+    case 'publishCanaryRelease':
+      return publishCanaryRelease(args ? args[0] : payload);
+    case 'promoteCanaryToStable':
+      return promoteCanaryToStable();
+    case 'setStableVersion':
+      return setStableVersion(args ? args[0] : payload);
+    case 'rollbackStableVersion':
+      return rollbackStableVersion(args ? args[0] : (payload && payload.versionCode));
     case 'ping':
     case 'mobilePing':
       return {
@@ -11145,4 +11159,251 @@ function movieResolveWatch(tmdbId, mediaType, season, episode) {
       error: err && err.message ? err.message : String(err),
     };
   }
+}
+
+// ============================================================================
+// ANDROID-ONLY RELEASE ROLLOUT STATE (Canary / Stable / History / Rollback)
+// Stored strictly in Script Properties — zero Sheet/Watchlist writes.
+// ============================================================================
+
+var ANDROID_RELEASE_STATE_PROP_KEY_ = 'ANDROID_RELEASE_STATE_JSON';
+var ANDROID_RELEASE_MAX_HISTORY_ = 15;
+var ANDROID_RELEASE_DOWNGRADE_NOTE_ =
+  'Android blocks in-place installs when the target versionCode is lower than the installed versionCode (INSTALL_FAILED_VERSION_DOWNGRADE). ' +
+  'To roll back devices already on a newer build without uninstalling, publish a hotfix build with a higher versionCode containing the reverted code.';
+
+function isAllowedAndroidReleaseUrl_(rawUrl) {
+  var u = String(rawUrl || '').trim();
+  if (!u || !/^https:\/\//i.test(u)) return false;
+  var m = u.match(/^https:\/\/([^\/:?#]+)(?:[\/:?#]|$)/i);
+  if (!m) return false;
+  var host = String(m[1] || '').toLowerCase();
+  return (
+    host === 'github.com' ||
+    host === 'raw.githubusercontent.com' ||
+    host === 'objects.githubusercontent.com' ||
+    host === 'release-assets.githubusercontent.com' ||
+    /\.githubusercontent\.com$/.test(host)
+  );
+}
+
+function validateAndroidReleaseEntry_(raw) {
+  var src = (raw && typeof raw === 'object') ? raw : {};
+  var code = Number(src.versionCode);
+  if (!isFinite(code) || Math.floor(code) !== code || code < 1) {
+    throw makeError_('versionCode must be a positive integer.', 'validation_rule_error', 422);
+  }
+  var vName = String(src.versionName || '').trim().slice(0, 32);
+  if (!vName) {
+    throw makeError_('versionName is required.', 'validation_rule_error', 422);
+  }
+  var apkUrl = String(src.apkUrl || '').trim();
+  if (!isAllowedAndroidReleaseUrl_(apkUrl)) {
+    throw makeError_('apkUrl must be an https:// GitHub Releases URL.', 'validation_rule_error', 422);
+  }
+  var sha = String(src.sha256 || '').trim().toLowerCase();
+  if (sha && !/^[0-9a-f]{64}$/.test(sha)) {
+    throw makeError_('sha256 must be empty or a 64-character lowercase hex digest.', 'validation_rule_error', 422);
+  }
+  var changelog = String(src.changelog || '').trim().slice(0, 500);
+  return {
+    versionCode: code,
+    versionName: vName,
+    apkUrl: apkUrl,
+    sha256: sha,
+    changelog: changelog,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function readAndroidReleaseState_() {
+  var empty = { stable: null, canary: null, history: [] };
+  try {
+    var raw = PropertiesService.getScriptProperties().getProperty(ANDROID_RELEASE_STATE_PROP_KEY_);
+    if (!raw) return empty;
+    var parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return empty;
+    return {
+      stable: parsed.stable && typeof parsed.stable === 'object' ? parsed.stable : null,
+      canary: parsed.canary && typeof parsed.canary === 'object' ? parsed.canary : null,
+      history: Array.isArray(parsed.history) ? parsed.history.slice(0, ANDROID_RELEASE_MAX_HISTORY_) : [],
+    };
+  } catch (_err) {
+    return empty;
+  }
+}
+
+function writeAndroidReleaseState_(stateObj) {
+  var clean = {
+    stable: stateObj.stable || null,
+    canary: stateObj.canary || null,
+    history: Array.isArray(stateObj.history) ? stateObj.history.slice(0, ANDROID_RELEASE_MAX_HISTORY_) : [],
+  };
+  var serialized = JSON.stringify(clean);
+  while (serialized.length > 8500 && clean.history.length > 1) {
+    clean.history.pop();
+    serialized = JSON.stringify(clean);
+  }
+  if (serialized.length > 8900) {
+    throw makeError_('Release state exceeds Script Properties storage limit.', 'validation_rule_error', 422);
+  }
+  PropertiesService.getScriptProperties().setProperty(ANDROID_RELEASE_STATE_PROP_KEY_, serialized);
+  return clean;
+}
+
+function pushReleaseHistory_(history, entry, channel) {
+  if (!entry || !entry.versionCode) return Array.isArray(history) ? history : [];
+  var list = Array.isArray(history) ? history.slice() : [];
+  var filtered = list.filter(function (item) {
+    return !(item && Number(item.versionCode) === Number(entry.versionCode) && String(item.apkUrl || '') === String(entry.apkUrl || ''));
+  });
+  filtered.unshift({
+    versionCode: Number(entry.versionCode),
+    versionName: String(entry.versionName || ''),
+    apkUrl: String(entry.apkUrl || ''),
+    sha256: String(entry.sha256 || ''),
+    changelog: String(entry.changelog || '').slice(0, 500),
+    channel: String(channel || 'stable'),
+    recordedAt: new Date().toISOString(),
+  });
+  return filtered.slice(0, ANDROID_RELEASE_MAX_HISTORY_);
+}
+
+function getAndroidReleaseState() {
+  var user = requireUser_('getAndroidReleaseState');
+  var st = readAndroidReleaseState_();
+  var isAdm = isAdminEmail_(user.gmail);
+  if (!isAdm) {
+    return {
+      ok: true,
+      success: true,
+      isAdmin: false,
+      channel: 'stable',
+      stable: st.stable,
+    };
+  }
+  return {
+    ok: true,
+    success: true,
+    isAdmin: true,
+    channel: 'admin',
+    stable: st.stable,
+    canary: st.canary,
+    history: st.history,
+    downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
+  };
+}
+
+function publishCanaryRelease(entry) {
+  var admin = requireAdmin_('publishCanaryRelease');
+  var clean = validateAndroidReleaseEntry_(entry);
+  return withScriptLock_(function () {
+    var st = readAndroidReleaseState_();
+    var nextHistory = pushReleaseHistory_(st.history, clean, 'canary');
+    var saved = writeAndroidReleaseState_({
+      stable: st.stable,
+      canary: clean,
+      history: nextHistory,
+    });
+    appendAuditLog_('publishCanaryRelease', 'android_release', 'ok', 'v' + clean.versionName + ' (' + clean.versionCode + ')', admin);
+    return {
+      ok: true,
+      success: true,
+      message: 'Published canary v' + clean.versionName + ' (' + clean.versionCode + ') for admin testing.',
+      stable: saved.stable,
+      canary: saved.canary,
+      history: saved.history,
+      downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
+    };
+  });
+}
+
+function promoteCanaryToStable() {
+  var admin = requireAdmin_('promoteCanaryToStable');
+  return withScriptLock_(function () {
+    var st = readAndroidReleaseState_();
+    if (!st.canary || !st.canary.versionCode) {
+      throw makeError_('No canary build is currently staged to promote.', 'validation_rule_error', 422);
+    }
+    var promoted = Object.assign({}, st.canary, { updatedAt: new Date().toISOString() });
+    var nextHistory = st.history;
+    if (st.stable) {
+      nextHistory = pushReleaseHistory_(nextHistory, st.stable, 'stable');
+    }
+    nextHistory = pushReleaseHistory_(nextHistory, promoted, 'stable');
+    var saved = writeAndroidReleaseState_({
+      stable: promoted,
+      canary: null,
+      history: nextHistory,
+    });
+    appendAuditLog_('promoteCanaryToStable', 'android_release', 'ok', 'v' + promoted.versionName + ' (' + promoted.versionCode + ')', admin);
+    return {
+      ok: true,
+      success: true,
+      message: 'Promoted v' + promoted.versionName + ' (' + promoted.versionCode + ') to stable for all Android users.',
+      stable: saved.stable,
+      canary: saved.canary,
+      history: saved.history,
+      downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
+    };
+  });
+}
+
+function setStableVersion(entryOrVersionCode) {
+  var admin = requireAdmin_('setStableVersion');
+  return withScriptLock_(function () {
+    var st = readAndroidReleaseState_();
+    var target = null;
+    if (entryOrVersionCode && typeof entryOrVersionCode === 'object' && entryOrVersionCode.apkUrl) {
+      target = validateAndroidReleaseEntry_(entryOrVersionCode);
+    } else {
+      var codeNum = (entryOrVersionCode && typeof entryOrVersionCode === 'object')
+        ? Number(entryOrVersionCode.versionCode)
+        : Number(entryOrVersionCode);
+      if (!isFinite(codeNum) || codeNum < 1) {
+        throw makeError_('Provide a valid versionCode from history or a full release object.', 'validation_rule_error', 422);
+      }
+      var match = (st.history || []).filter(function (item) {
+        return item && Number(item.versionCode) === codeNum;
+      })[0];
+      if (!match) {
+        throw makeError_('Version code ' + codeNum + ' was not found in release history.', 'not_found', 404);
+      }
+      target = validateAndroidReleaseEntry_(match);
+    }
+    var prevStableCode = st.stable ? Number(st.stable.versionCode || 0) : 0;
+    var isDowngrade = prevStableCode > 0 && target.versionCode < prevStableCode;
+    var nextHistory = st.history;
+    if (st.stable) {
+      nextHistory = pushReleaseHistory_(nextHistory, st.stable, 'stable');
+    }
+    nextHistory = pushReleaseHistory_(nextHistory, target, 'stable');
+    var saved = writeAndroidReleaseState_({
+      stable: target,
+      canary: st.canary,
+      history: nextHistory,
+    });
+    appendAuditLog_(
+      isDowngrade ? 'rollbackStableVersion' : 'setStableVersion',
+      'android_release',
+      'ok',
+      'v' + target.versionName + ' (' + target.versionCode + ')' + (isDowngrade ? ' downgradeFrom=' + prevStableCode : ''),
+      admin
+    );
+    return {
+      ok: true,
+      success: true,
+      isDowngrade: isDowngrade,
+      downgradeWarning: isDowngrade ? ANDROID_RELEASE_DOWNGRADE_NOTE_ : '',
+      message: (isDowngrade ? 'Rolled back' : 'Set') + ' stable channel to v' + target.versionName + ' (' + target.versionCode + ').',
+      stable: saved.stable,
+      canary: saved.canary,
+      history: saved.history,
+      downgradeNote: ANDROID_RELEASE_DOWNGRADE_NOTE_,
+    };
+  });
+}
+
+function rollbackStableVersion(versionCode) {
+  return setStableVersion(versionCode);
 }
