@@ -2753,17 +2753,78 @@ function getIstPeriodBounds_(period, nowMs) {
  * Privacy-safe weekly/monthly leaderboard aggregated in IST (Asia/Kolkata).
  * Excludes Blocked/Suspended/Pending users and NEVER returns gmail, sheetName, or titles.
  */
+function readUserWatchlistSummary_(ss, sheetName, fallbackMinutesFromLog) {
+  var out = {
+    episodesWatched: 0,
+    hoursWatched: 0,
+    completedCount: 0,
+    avgRating: 0,
+  };
+  if (!ss || !sheetName) return out;
+  var sh = null;
+  try { sh = ss.getSheetByName(String(sheetName)); } catch (_e) { return out; }
+  if (!sh || typeof sh.getLastRow !== 'function') return out;
+  var lastRow = sh.getLastRow();
+  var kpiEp = 0;
+  var kpiHrs = 0;
+  try {
+    var kpiVals = sh.getRange(5, 4, 1, 3).getValues()[0]; // D5:F5 (D5=ep, F5=hours)
+    if (kpiVals) {
+      var d5 = Number(kpiVals[0]);
+      var f5 = Number(kpiVals[2]);
+      if (isFinite(d5) && d5 > 0) kpiEp = Math.round(d5);
+      if (isFinite(f5) && f5 > 0) kpiHrs = Number(f5.toFixed(1));
+    }
+  } catch (_kErr) {}
+
+  var rowEpSum = 0;
+  var completed = 0;
+  var ratingSum = 0;
+  var ratingCnt = 0;
+  if (lastRow >= APP_CONFIG.MIN_RECORD_ROW) {
+    var rowCount = Math.min(lastRow - APP_CONFIG.MIN_RECORD_ROW + 1, 500);
+    try {
+      var vals = sh.getRange(APP_CONFIG.MIN_RECORD_ROW, 1, rowCount, 6).getDisplayValues();
+      for (var r = 0; r < vals.length; r++) {
+        var title = String(vals[r][0] || '').trim();
+        if (!title) continue;
+        var status = String(vals[r][2] || '').trim(); // Col C
+        var epVal = Number(vals[r][3]); // Col D
+        var ratingVal = Number(vals[r][4]); // Col E
+        if (isFinite(epVal) && epVal > 0) rowEpSum += Math.round(epVal);
+        if (status.toLowerCase() === 'completed') completed += 1;
+        if (isFinite(ratingVal) && ratingVal > 0 && ratingVal <= 10) {
+          ratingSum += ratingVal;
+          ratingCnt += 1;
+        }
+      }
+    } catch (_rErr) {}
+  }
+
+  var finalEp = Math.max(rowEpSum, kpiEp);
+  var calcHrs = Number(((finalEp * 24) / 60).toFixed(1));
+  var logHrs = Number(((Number(fallbackMinutesFromLog) || 0) / 60).toFixed(1));
+  var finalHrs = kpiHrs > 0 ? kpiHrs : Math.max(calcHrs, logHrs);
+  out.episodesWatched = finalEp;
+  out.hoursWatched = Number(finalHrs.toFixed(1));
+  out.completedCount = completed;
+  out.avgRating = ratingCnt > 0 ? Number((ratingSum / ratingCnt).toFixed(2)) : 0;
+  return out;
+}
+
 function getLeaderboard(period, sortBy) {
   var me = requireUser_('getLeaderboard');
+  var cleanPeriod = String(period || 'all').trim().toLowerCase();
+  var isAllTime = (cleanPeriod === 'all' || cleanPeriod === 'alltime' || cleanPeriod === 'all_time' || cleanPeriod === 'overall');
   var cleanSort = String(sortBy || 'hours').trim().toLowerCase() === 'units' || String(sortBy || '').trim().toLowerCase() === 'episodes'
     ? 'units'
     : 'hours';
-  var bounds = getIstPeriodBounds_(period);
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
 
   var reg = readAppUsersRows_(ss, false);
   var activeByEmail = {};
+  var sheetByEmail = {};
   var blockedEmails = {};
   for (var i = 0; i < reg.rows.length; i++) {
     var u = reg.rows[i];
@@ -2774,10 +2835,118 @@ function getLeaderboard(period, sortBy) {
       blockedEmails[em] = true;
     } else {
       activeByEmail[em] = u.displayName || em.split('@')[0];
+      if (u.sheetName) sheetByEmail[em] = String(u.sheetName);
     }
   }
 
   var myEmail = normalizeEmail_(me.gmail);
+  if (myEmail && !activeByEmail[myEmail]) {
+    activeByEmail[myEmail] = me.displayName || 'Viewer';
+    if (me.sheetName) sheetByEmail[myEmail] = String(me.sheetName);
+  }
+  var adminEmail = normalizeEmail_(getAdminEmail_ ? getAdminEmail_() : '');
+  if (adminEmail && !sheetByEmail[adminEmail] && !blockedEmails[adminEmail]) {
+    if (!activeByEmail[adminEmail]) activeByEmail[adminEmail] = 'Admin';
+    sheetByEmail[adminEmail] = APP_CONFIG.SHEET_NAME;
+  }
+
+  if (isAllTime) {
+    // Sum any Watch Activity Log minutes per user as telemetry floor
+    var logMinsByEmail = {};
+    var logUnitsByEmail = {};
+    var allLogSheet = ensureHiddenSystemSheet_(ss, WATCH_ACTIVITY_LOG_SHEET_NAME_, WATCH_ACTIVITY_LOG_HEADERS_);
+    var allLogLast = allLogSheet && typeof allLogSheet.getLastRow === 'function' ? allLogSheet.getLastRow() : 1;
+    if (allLogSheet && allLogLast >= 2) {
+      var allRows = allLogSheet.getRange(2, 1, allLogLast - 1, WATCH_ACTIVITY_LOG_HEADERS_.length).getDisplayValues();
+      for (var ar = 0; ar < allRows.length; ar++) {
+        var aem = normalizeEmail_(allRows[ar][1]);
+        if (!aem || blockedEmails[aem]) continue;
+        logUnitsByEmail[aem] = (logUnitsByEmail[aem] || 0) + (Number(allRows[ar][5]) || 0);
+        logMinsByEmail[aem] = (logMinsByEmail[aem] || 0) + (Number(allRows[ar][6]) || 0);
+      }
+    }
+
+    var allEmails = Object.keys(activeByEmail);
+    var allList = [];
+    for (var ui = 0; ui < allEmails.length; ui++) {
+      var userEm = allEmails[ui];
+      if (blockedEmails[userEm]) continue;
+      var shName = sheetByEmail[userEm] || (isAdminEmail_(userEm) ? APP_CONFIG.SHEET_NAME : '');
+      var summary = readUserWatchlistSummary_(ss, shName, logMinsByEmail[userEm] || 0);
+      var epFinal = Math.max(summary.episodesWatched, logUnitsByEmail[userEm] || 0);
+      var hrsFinal = summary.hoursWatched;
+      if (hrsFinal <= 0 && epFinal > 0) hrsFinal = Number(((epFinal * 24) / 60).toFixed(1));
+      allList.push({
+        _email: userEm,
+        displayName: activeByEmail[userEm] || 'Viewer',
+        unitsWatched: epFinal,
+        episodesWatched: epFinal,
+        hoursWatched: hrsFinal,
+        animeEpisodes: epFinal,
+        moviesCount: 0,
+        completedCount: summary.completedCount,
+        avgRating: summary.avgRating,
+        isMe: Boolean(myEmail && constantTimeEqualStr_(userEm, myEmail)),
+      });
+    }
+
+    allList.sort(function (a, b) {
+      if (cleanSort === 'units') {
+        if (b.episodesWatched !== a.episodesWatched) return b.episodesWatched - a.episodesWatched;
+        if (b.hoursWatched !== a.hoursWatched) return b.hoursWatched - a.hoursWatched;
+        return b.completedCount - a.completedCount;
+      }
+      if (b.hoursWatched !== a.hoursWatched) return b.hoursWatched - a.hoursWatched;
+      if (b.episodesWatched !== a.episodesWatched) return b.episodesWatched - a.episodesWatched;
+      return b.completedCount - a.completedCount;
+    });
+
+    var allSanitized = [];
+    var allMyRank = null;
+    for (var ai = 0; ai < allList.length; ai++) {
+      var item = {
+        rank: ai + 1,
+        displayName: allList[ai].displayName,
+        unitsWatched: allList[ai].unitsWatched,
+        episodesWatched: allList[ai].episodesWatched,
+        hoursWatched: allList[ai].hoursWatched,
+        animeEpisodes: allList[ai].animeEpisodes,
+        moviesCount: allList[ai].moviesCount,
+        completedCount: allList[ai].completedCount,
+        avgRating: allList[ai].avgRating,
+        isMe: allList[ai].isMe,
+      };
+      if (item.isMe) allMyRank = item;
+      allSanitized.push(item);
+    }
+    if (!allMyRank) {
+      allMyRank = {
+        rank: allSanitized.length + 1,
+        displayName: me.displayName || 'You',
+        unitsWatched: 0,
+        episodesWatched: 0,
+        hoursWatched: 0,
+        animeEpisodes: 0,
+        moviesCount: 0,
+        completedCount: 0,
+        avgRating: 0,
+        isMe: true,
+      };
+    }
+    return {
+      ok: true,
+      success: true,
+      period: 'all',
+      sortBy: cleanSort,
+      rangeLabel: 'All Time (Full Watchlists)',
+      timezone: 'Asia/Kolkata',
+      entries: allSanitized,
+      totalParticipants: allSanitized.length,
+      myRank: allMyRank,
+    };
+  }
+
+  var bounds = getIstPeriodBounds_(period);
   var buckets = {};
   var logSheet = ensureHiddenSystemSheet_(ss, WATCH_ACTIVITY_LOG_SHEET_NAME_, WATCH_ACTIVITY_LOG_HEADERS_);
   var lastRow = logSheet && typeof logSheet.getLastRow === 'function' ? logSheet.getLastRow() : 1;
@@ -3129,6 +3298,7 @@ var PUBLIC_AUTH_ACTIONS_ = {
   googleSignIn: true,
   authCompleteOnboarding: true,
   completeOnboarding: true,
+  discoverGetSnapshot: true,
 };
 
 var ADMIN_ONLY_ACTIONS_ = {
@@ -4643,6 +4813,8 @@ function dispatchAction_(action, payload) {
       return rollbackStableVersion(args ? args[0] : (payload && payload.versionCode));
     case 'syncGitHubReleases':
       return syncGitHubReleases();
+    case 'discoverGetSnapshot':
+      return discoverGetSnapshot(false);
     case 'ping':
     case 'mobilePing':
       return {
@@ -11578,4 +11750,158 @@ function setStableVersion(entryOrVersionCode) {
 
 function rollbackStableVersion(versionCode) {
   return setStableVersion(versionCode);
+}
+
+// ============================================================================
+// DISCOVER TOP 10 SNAPSHOT (AniList GraphQL Batched + Kitsu Backup, 6h Cache)
+// ============================================================================
+
+var DISCOVER_TOP10_CACHE_KEY_ = 'omniverse_discover_top10_v1';
+var DISCOVER_TOP10_TTL_SEC_ = 21600; // 6 hours in CacheService
+
+function getCurrentAnimeSeason_(dateObj) {
+  var m = (dateObj || new Date()).getUTCMonth(); // 0..11
+  if (m <= 2) return 'WINTER';
+  if (m <= 5) return 'SPRING';
+  if (m <= 8) return 'SUMMER';
+  return 'FALL';
+}
+
+function mapAniListTop10Node_(m, idx) {
+  if (!m) return null;
+  var title = (m.title && (m.title.english || m.title.romaji)) || '';
+  if (!title) return null;
+  var desc = String(m.description || '').replace(/<[^>]*>/g, '').replace(/\s+/g, ' ').trim().slice(0, 380);
+  return {
+    rank: idx + 1,
+    id: Number(m.id || 0),
+    title: String(title),
+    name: String(title),
+    synopsis: desc,
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+    score: m.averageScore ? Number((Number(m.averageScore) / 10).toFixed(1)) : null,
+    rating: m.averageScore ? Number((Number(m.averageScore) / 10).toFixed(1)) : null,
+    popularity: Number(m.popularity || 0),
+    episodes: m.episodes ? Number(m.episodes) : null,
+    year: m.seasonYear ? Number(m.seasonYear) : null,
+    status: String(m.status || ''),
+    posterUrl: (m.coverImage && (m.coverImage.large || m.coverImage.medium)) || '',
+    coverUrl: (m.coverImage && (m.coverImage.large || m.coverImage.medium)) || '',
+    source: 'AniList',
+  };
+}
+
+function fetchDiscoverTop10AniList_() {
+  var now = new Date();
+  var year = now.getUTCFullYear();
+  var season = getCurrentAnimeSeason_(now);
+  var query =
+    'query ($year: Int, $season: MediaSeason) {' +
+    ' trending: Page(perPage: 10) { media(type: ANIME, sort: TRENDING_DESC, isAdult: false) { ...F } }' +
+    ' seasonTop: Page(perPage: 10) { media(type: ANIME, season: $season, seasonYear: $year, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false, popularity_greater: 1000) { ...F } }' +
+    ' yearTop: Page(perPage: 10) { media(type: ANIME, seasonYear: $year, sort: SCORE_DESC, isAdult: false, popularity_greater: 5000) { ...F } }' +
+    '}' +
+    'fragment F on Media { id title { english romaji } description(asHtml: false) genres averageScore popularity episodes seasonYear status coverImage { large medium } }';
+
+  var resp = UrlFetchApp.fetch('https://graphql.anilist.co', {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ query: query, variables: { year: year, season: season } }),
+    muteHttpExceptions: true,
+    headers: { Accept: 'application/json', 'User-Agent': 'LuciferOmniverse/1.1' },
+  });
+  if (resp.getResponseCode() !== 200) throw new Error('AniList HTTP ' + resp.getResponseCode());
+  var json = JSON.parse(resp.getContentText() || '{}');
+  var d = json.data || {};
+  var mapPage = function (p) {
+    return (p && Array.isArray(p.media) ? p.media : []).slice(0, 10).map(mapAniListTop10Node_).filter(Boolean);
+  };
+  return {
+    ok: true,
+    success: true,
+    source: 'AniList',
+    year: year,
+    season: season,
+    updatedAt: now.toISOString(),
+    weeklyTrending: mapPage(d.trending),
+    monthSeasonTop: mapPage(d.seasonTop),
+    yearTopRated: mapPage(d.yearTop),
+    cached: false,
+  };
+}
+
+function fetchDiscoverTop10Kitsu_() {
+  var mapItem = function (item, idx) {
+    var attr = (item && item.attributes) || {};
+    var title = attr.canonicalTitle || (attr.titles && (attr.titles.en || attr.titles.en_jp)) || '';
+    if (!title) return null;
+    var score = attr.averageRating ? Number((Number(attr.averageRating) / 10).toFixed(1)) : null;
+    var yearStr = String(attr.startDate || '').slice(0, 4);
+    var poster = (attr.posterImage && (attr.posterImage.large || attr.posterImage.medium || attr.posterImage.small)) || '';
+    return {
+      rank: idx + 1,
+      id: Number((item && item.id) || 0),
+      title: String(title),
+      name: String(title),
+      synopsis: String(attr.synopsis || '').slice(0, 380),
+      genres: [],
+      score: score,
+      rating: score,
+      popularity: Number(attr.userCount || 0),
+      episodes: attr.episodeCount ? Number(attr.episodeCount) : null,
+      year: yearStr ? Number(yearStr) : null,
+      status: String(attr.status || ''),
+      posterUrl: poster,
+      coverUrl: poster,
+      source: 'Kitsu',
+    };
+  };
+  var rTrend = UrlFetchApp.fetch('https://kitsu.io/api/edge/trending/anime?limit=10', { muteHttpExceptions: true });
+  var rPop = UrlFetchApp.fetch('https://kitsu.io/api/edge/anime?sort=-averageRating&page[limit]=10&filter[status]=current', { muteHttpExceptions: true });
+  var rYear = UrlFetchApp.fetch('https://kitsu.io/api/edge/anime?sort=-averageRating&page[limit]=10&filter[seasonYear]=' + new Date().getUTCFullYear(), { muteHttpExceptions: true });
+  var parseData = function (r) {
+    if (!r || r.getResponseCode() !== 200) return [];
+    var j = JSON.parse(r.getContentText() || '{}');
+    return (Array.isArray(j.data) ? j.data : []).slice(0, 10).map(mapItem).filter(Boolean);
+  };
+  var trend = parseData(rTrend);
+  var month = parseData(rPop);
+  var yearList = parseData(rYear);
+  return {
+    ok: true,
+    success: true,
+    source: 'Kitsu',
+    year: new Date().getUTCFullYear(),
+    season: getCurrentAnimeSeason_(new Date()),
+    updatedAt: new Date().toISOString(),
+    weeklyTrending: trend,
+    monthSeasonTop: month.length ? month : trend,
+    yearTopRated: yearList.length ? yearList : month,
+    cached: false,
+  };
+}
+
+function discoverGetSnapshot(forceRefresh) {
+  var cache = (typeof CacheService !== 'undefined') ? CacheService.getScriptCache() : null;
+  if (cache && !forceRefresh) {
+    try {
+      var raw = cache.get(DISCOVER_TOP10_CACHE_KEY_);
+      if (raw) {
+        var parsed = JSON.parse(raw);
+        if (parsed && Array.isArray(parsed.weeklyTrending) && parsed.weeklyTrending.length) {
+          return Object.assign({}, parsed, { cached: true });
+        }
+      }
+    } catch (_cErr) {}
+  }
+  var snap = null;
+  try {
+    snap = fetchDiscoverTop10AniList_();
+  } catch (_aErr) {
+    snap = fetchDiscoverTop10Kitsu_();
+  }
+  if (cache && snap) {
+    try { cache.put(DISCOVER_TOP10_CACHE_KEY_, JSON.stringify(snap), DISCOVER_TOP10_TTL_SEC_); } catch (_pErr) {}
+  }
+  return snap;
 }

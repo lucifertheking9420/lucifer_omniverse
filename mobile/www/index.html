@@ -4826,6 +4826,72 @@
         border-color: rgba(34, 211, 238, 0.9) !important;
         box-shadow: 0 0 0 2px rgba(34, 211, 238, 0.35), 0 0 24px rgba(34, 211, 238, 0.28) !important;
       }
+      /* OTT Top 10 Discover Carousels & Detail Sheet */
+      .omni-top10-wrap { display: flex; flex-direction: column; gap: 14px; margin-bottom: 16px; }
+      .omni-top10-filters { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; }
+      .omni-top10-pill {
+        min-height: 34px; padding: 5px 13px; border-radius: 999px;
+        border: 1px solid rgba(255,255,255,0.12); background: rgba(15,23,42,0.82);
+        color: #cbd5e1; font-size: 12px; font-weight: 700; cursor: pointer; white-space: nowrap;
+      }
+      .omni-top10-pill.active {
+        border-color: rgba(34,211,238,0.65); background: rgba(34,211,238,0.16); color: #ecfeff;
+      }
+      .omni-top10-head {
+        display: flex; align-items: center; justify-content: space-between; margin: 4px 0 8px;
+      }
+      .omni-top10-title { font-size: 16px; font-weight: 900; color: #f8fafc; letter-spacing: -0.02em; margin: 0; }
+      .omni-top10-row {
+        display: flex; gap: 12px; overflow-x: auto; scroll-snap-type: x proximity; padding: 2px 2px 10px;
+      }
+      .omni-top10-card {
+        flex: 0 0 132px; scroll-snap-align: start; position: relative; cursor: pointer;
+        border-radius: 14px; overflow: hidden; background: #0f172a;
+        border: 1px solid rgba(255,255,255,0.09); transition: transform 150ms ease, border-color 150ms ease;
+      }
+      .omni-top10-card:active { transform: scale(0.97); border-color: rgba(34,211,238,0.6); }
+      .omni-top10-poster-box { position: relative; width: 100%; aspect-ratio: 2 / 3; background: #0b0d12; overflow: hidden; }
+      .omni-top10-poster { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .omni-top10-rank {
+        position: absolute; top: 6px; left: 6px; min-width: 28px; height: 26px; padding: 0 6px;
+        border-radius: 8px; display: inline-flex; align-items: center; justify-content: center;
+        font-size: 12px; font-weight: 900; color: #020617;
+        background: linear-gradient(135deg, #67e8f9 0%, #22d3ee 100%);
+        box-shadow: 0 4px 12px rgba(0,0,0,0.6);
+      }
+      .omni-top10-rank.is-top3 {
+        background: linear-gradient(135deg, #fde68a 0%, #f59e0b 100%);
+      }
+      .omni-top10-rating {
+        position: absolute; bottom: 6px; right: 6px; padding: 2px 6px; border-radius: 7px;
+        background: rgba(2,6,23,0.88); border: 1px solid rgba(251,191,36,0.45);
+        color: #fde68a; font-size: 10px; font-weight: 800;
+      }
+      .omni-top10-meta { padding: 7px 8px 8px; }
+      .omni-top10-name {
+        font-size: 12px; font-weight: 800; color: #f8fafc; line-height: 1.25;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      }
+      .omni-top10-sub { font-size: 10px; color: #94a3b8; margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .omni-top10-sheet {
+        position: fixed; inset: 0; z-index: 9985; display: flex; align-items: flex-end; justify-content: center;
+        background: rgba(2,6,23,0.78); backdrop-filter: blur(10px);
+      }
+      .omni-top10-sheet.hidden { display: none !important; }
+      .omni-top10-sheet-card {
+        width: 100%; max-width: 520px; max-height: 82vh; overflow-y: auto;
+        background: #0b0f17; border-top: 1px solid rgba(34,211,238,0.35);
+        border-radius: 20px 20px 0 0; padding: 14px 16px calc(22px + var(--nav-bar-height, 0px));
+        color: #f1f5f9;
+      }
+      .omni-exit-toast {
+        position: fixed; left: 50%; bottom: calc(78px + var(--nav-bar-height, 0px)); transform: translateX(-50%);
+        z-index: 9999; padding: 9px 16px; border-radius: 999px;
+        background: rgba(15,23,42,0.95); border: 1px solid rgba(34,211,238,0.5);
+        color: #ecfeff; font-size: 12px; font-weight: 700; box-shadow: 0 10px 26px rgba(0,0,0,0.6);
+        pointer-events: none;
+      }
+      .lb-seg-wrap { grid-template-columns: repeat(3, 1fr) !important; }
       .omni-sprint-header {
         display: flex; align-items: center; justify-content: space-between; gap: 10px;
         padding-bottom: 10px; border-bottom: 1px solid rgba(255, 255, 255, 0.09); margin-bottom: 12px;
@@ -6300,7 +6366,7 @@
           _historyPushed: false,
           _statusMsg: "",
           _leaderboard: null,
-          _lbPeriod: "weekly",
+          _lbPeriod: "all",
           _lbSort: "hours",
           _lbLoading: false,
           _lbError: "",
@@ -6625,11 +6691,12 @@
                 : '';
               body +=
                 '<div class="lb-seg-wrap">' +
+                '<button type="button" class="omni-btn ' + (this._lbPeriod === "all" ? "omni-btn-primary" : "") + '" data-lb-period="all">All Time</button>' +
                 '<button type="button" class="omni-btn ' + (this._lbPeriod === "weekly" ? "omni-btn-primary" : "") + '" data-lb-period="weekly">This Week</button>' +
                 '<button type="button" class="omni-btn ' + (this._lbPeriod === "monthly" ? "omni-btn-primary" : "") + '" data-lb-period="monthly">This Month</button>' +
                 '</div>' +
                 '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">' +
-                '<div style="font-size:11px;color:#94a3b8;">' + esc(lb.rangeLabel || (this._lbPeriod === "weekly" ? "Current Week (IST)" : "Current Month (IST)")) + '</div>' +
+                '<div style="font-size:11px;color:#94a3b8;">' + esc(lb.rangeLabel || (this._lbPeriod === "all" ? "All Time (Full Watchlists)" : (this._lbPeriod === "weekly" ? "Current Week (IST)" : "Current Month (IST)"))) + '</div>' +
                 '<div style="display:flex;gap:4px;">' +
                 '<button type="button" class="omni-btn ' + (this._lbSort === "hours" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="hours">Hours</button>' +
                 '<button type="button" class="omni-btn ' + (this._lbSort === "units" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="units">Episodes</button>' +
@@ -6638,17 +6705,19 @@
                 '<div><div style="font-size:10px;color:#fda4af;font-weight:800;letter-spacing:0.06em;">YOUR STANDING</div>' +
                 '<div style="font-size:14px;font-weight:900;color:#f8fafc;">#' + esc(my.rank) + ' · ' + esc(my.displayName) + '</div></div>' +
                 '<div style="text-align:right;"><div style="font-size:15px;font-weight:900;color:#22d3ee;">' + esc(my.hoursWatched) + 'h</div>' +
-                '<div style="font-size:10px;color:#cbd5e1;">' + esc(my.animeEpisodes) + ' ep · ' + esc(my.moviesCount) + ' mov</div></div></div>' +
+                '<div style="font-size:10px;color:#cbd5e1;">' + esc(my.episodesWatched !== undefined ? my.episodesWatched : my.animeEpisodes) + ' ep' + (my.completedCount ? (' · ' + esc(my.completedCount) + ' done') : (my.moviesCount ? (' · ' + esc(my.moviesCount) + ' mov') : '')) + '</div></div></div>' +
                 (this._lbError ? '<div class="omni-sprint-card" style="border-color:rgba(225,29,72,0.5);">' + esc(this._lbError) + '</div>' : '') +
                 (this._lbLoading && !entries.length
                   ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">Loading leaderboard...</div>'
                   : (!entries.length
-                      ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">No watch activity logged yet this ' + (this._lbPeriod === "weekly" ? "week" : "month") + '. Watch an episode or mark a movie completed to take #1!</div>'
+                      ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">No watch activity logged yet for this period.</div>'
                       : podHtml + rest.map(function (it) {
                           return '<div class="lb-row' + (it.isMe ? " lb-row-me" : "") + '">' +
                             '<div style="display:flex;align-items:center;gap:10px;min-width:0;">' +
                             '<span style="font-weight:900;color:#94a3b8;width:24px;">#' + esc(it.rank) + '</span>' +
-                            '<span style="font-weight:700;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(it.displayName) + '</span></div>' +
+                            '<div style="min-width:0;"><div style="font-weight:700;color:#f8fafc;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + esc(it.displayName) + '</div>' +
+                            ((it.completedCount || it.avgRating) ? '<div style="font-size:10px;color:#94a3b8;">' + (it.completedCount ? (esc(it.completedCount) + ' done') : '') + (it.completedCount && it.avgRating ? ' · ' : '') + (it.avgRating ? ('★ ' + esc(it.avgRating)) : '') + '</div>' : '') +
+                            '</div></div>' +
                             '<div style="text-align:right;white-space:nowrap;">' +
                             '<strong style="color:#22d3ee;">' + esc(it.hoursWatched) + 'h</strong>' +
                             '<span style="font-size:11px;color:#94a3b8;margin-left:8px;">' + esc(it.unitsWatched) + ' ep</span></div></div>';
@@ -7421,11 +7490,256 @@
           };
         }
 
+        // OTT Top 10 Discover Module (AniList batched + Kitsu fallback, 6h CacheService)
+        var DISCOVER_LOCAL_CACHE_KEY = "omni_discover_top10_cache_v1";
+        var DiscoverTop10 = {
+          _snap: null,
+          _loading: false,
+          _filter: "all",
+          _selected: null,
+          _savedScrollY: 0,
+          _error: "",
+          isDetailOpen: function () { return Boolean(this._selected); },
+          closeDetail: function () {
+            this._selected = null;
+            var sh = doc.getElementById("omni-top10-sheet");
+            if (sh) sh.classList.add("hidden");
+            try { if (win.scrollTo) win.scrollTo(0, this._savedScrollY || 0); } catch (_e) {}
+            return "discover-detail";
+          },
+          load: function () {
+            if (this._loading) return Promise.resolve(this._snap);
+            if (!this._snap) {
+              try {
+                var cached = JSON.parse(win.localStorage.getItem(DISCOVER_LOCAL_CACHE_KEY) || "null");
+                if (cached && Array.isArray(cached.weeklyTrending) && cached.weeklyTrending.length) {
+                  this._snap = cached;
+                }
+              } catch (_e) {}
+            }
+            var self = this;
+            this._loading = true;
+            this._error = "";
+            this.renderIfActive();
+            return callBackend("discoverGetSnapshot", [])
+              .then(function (res) {
+                if (res && res.ok) {
+                  self._snap = res;
+                  try { win.localStorage.setItem(DISCOVER_LOCAL_CACHE_KEY, JSON.stringify(res)); } catch (_e2) {}
+                }
+                return res;
+              })
+              .catch(function (err) {
+                self._error = (err && err.message) ? err.message : "Could not refresh Top 10 charts.";
+                return null;
+              })
+              .finally(function () {
+                self._loading = false;
+                self.renderIfActive();
+              });
+          },
+          _isDiscoverActive: function () {
+            if (SelfServiceHub.isOpen()) return false;
+            var btn = doc.querySelector('[data-tab-btn="discover"].active');
+            return Boolean(btn);
+          },
+          openDetail: function (item) {
+            if (!item) return;
+            try { this._savedScrollY = Number(win.scrollY || 0); } catch (_e) { this._savedScrollY = 0; }
+            this._selected = item;
+            var sh = doc.getElementById("omni-top10-sheet");
+            if (!sh && doc.body) {
+              sh = doc.createElement("div");
+              sh.id = "omni-top10-sheet";
+              sh.className = "omni-top10-sheet";
+              doc.body.appendChild(sh);
+            }
+            if (!sh) return;
+            sh.classList.remove("hidden");
+            var genres = (Array.isArray(item.genres) ? item.genres : []).slice(0, 4).map(function (g) {
+              return '<span class="omni-badge">' + esc(g) + '</span>';
+            }).join(" ");
+            sh.innerHTML =
+              '<div class="omni-top10-sheet-card">' +
+              '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">' +
+              '<button id="omni-top10-sheet-close" type="button" class="omni-btn" style="min-height:36px;padding:4px 12px;">← Back</button>' +
+              '<span class="omni-badge">#' + esc(item.rank || "—") + ' · ' + esc(item.source || "AniList") + '</span></div>' +
+              '<div style="display:flex;gap:12px;margin-bottom:12px;">' +
+              (item.posterUrl ? '<img src="' + esc(item.posterUrl) + '" alt="' + esc(item.title) + '" style="width:94px;height:140px;object-fit:cover;border-radius:12px;flex-shrink:0;" />' : '') +
+              '<div style="min-width:0;">' +
+              '<h3 style="margin:0 0 6px;font-size:17px;font-weight:900;color:#f8fafc;">' + esc(item.title) + '</h3>' +
+              '<div style="font-size:12px;color:#fde68a;font-weight:800;margin-bottom:6px;">' +
+              (item.score ? ('★ ' + esc(item.score) + '  ') : '') +
+              (item.year ? ('• ' + esc(item.year) + '  ') : '') +
+              (item.episodes ? ('• ' + esc(item.episodes) + ' eps') : '') +
+              '</div><div style="display:flex;flex-wrap:wrap;gap:4px;">' + genres + '</div></div></div>' +
+              (item.synopsis ? '<p style="font-size:12px;color:#cbd5e1;line-height:1.55;margin:0 0 14px;">' + esc(item.synopsis) + '</p>' : '') +
+              '<div id="omni-top10-sheet-msg" style="font-size:12px;color:#6ee7b7;margin-bottom:8px;"></div>' +
+              '<div style="display:flex;gap:8px;">' +
+              '<button id="omni-top10-add-btn" type="button" class="omni-btn omni-btn-primary" style="flex:1;">+ Watchlist</button>' +
+              '<button id="omni-top10-watch-btn" type="button" class="omni-btn" style="flex:1;">▶ Watch Now</button>' +
+              '</div></div>';
+            var self = this;
+            var closeBtn = doc.getElementById("omni-top10-sheet-close");
+            if (closeBtn) closeBtn.onclick = function () { self.closeDetail(); };
+            sh.onclick = function (ev) { if (ev && ev.target === sh) self.closeDetail(); };
+            var addBtn = doc.getElementById("omni-top10-add-btn");
+            if (addBtn) addBtn.onclick = function () {
+              var msg = doc.getElementById("omni-top10-sheet-msg");
+              addBtn.disabled = true;
+              callBackend("omniverseAddAnime", [{
+                name: item.title,
+                status: "Plan to Watch",
+                episode_watching_now: 0,
+                episodes_in_season: item.episodes || "",
+                genre: (item.genres || []).join(", "),
+                rating: item.score || "",
+                catalogue_poster_url: item.posterUrl || "",
+              }]).then(function () {
+                if (msg) msg.textContent = "Added to Plan to Watch!";
+              }).catch(function (err) {
+                if (msg) msg.textContent = (err && err.message) ? err.message : "Could not add title.";
+                addBtn.disabled = false;
+              });
+            };
+            var watchBtn = doc.getElementById("omni-top10-watch-btn");
+            if (watchBtn) watchBtn.onclick = function () {
+              self.closeDetail();
+              var srchBtn = doc.getElementById("header-search-btn");
+              if (srchBtn && typeof srchBtn.click === "function") srchBtn.click();
+              setTimeout(function () {
+                var inp = doc.getElementById("search-overlay-input") || doc.querySelector('input[type="search"]');
+                if (inp) {
+                  inp.value = item.title;
+                  try { inp.dispatchEvent(new Event("input", { bubbles: true })); } catch (_ev) {}
+                }
+              }, 80);
+            };
+          },
+          renderRowHtml: function (title, items) {
+            if (!Array.isArray(items) || !items.length) return '';
+            var cards = items.slice(0, 10).map(function (it, idx) {
+              var rnk = it.rank || (idx + 1);
+              var pill = (it.episodes ? (it.episodes + ' ep') : '') + (it.episodes && it.year ? ' • ' : '') + (it.year || '');
+              return '<div class="omni-top10-card" data-top10-item="' + esc(title + '|' + idx) + '">' +
+                '<div class="omni-top10-poster-box">' +
+                (it.posterUrl ? '<img class="omni-top10-poster" loading="lazy" src="' + esc(it.posterUrl) + '" alt="' + esc(it.title) + '" />' : '') +
+                '<span class="omni-top10-rank' + (rnk <= 3 ? ' is-top3' : '') + '">#' + esc(rnk) + '</span>' +
+                (it.score ? '<span class="omni-top10-rating">★ ' + esc(it.score) + '</span>' : '') +
+                '</div>' +
+                '<div class="omni-top10-meta">' +
+                '<div class="omni-top10-name">' + esc(it.title) + '</div>' +
+                (pill ? '<div class="omni-top10-sub">' + esc(pill) + '</div>' : '') +
+                '</div></div>';
+            }).join("");
+            return '<div><div class="omni-top10-head"><h3 class="omni-top10-title">' + esc(title) + '</h3></div>' +
+              '<div class="omni-top10-row">' + cards + '</div></div>';
+          },
+          _lastRenderSig: "",
+          renderIfActive: function () {
+            var main = doc.getElementById("main-content");
+            if (!main) return;
+            var existing = doc.getElementById("omni-discover-top10");
+            if (!this._isDiscoverActive()) {
+              this._lastRenderSig = "";
+              if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+              return;
+            }
+            if (!this._snap && !this._loading && !this._error) {
+              void this.load();
+              return;
+            }
+            var snap = this._snap || {};
+            var f = this._filter;
+            var sig = f + "|" + (this._loading ? "1" : "0") + "|" + (this._error || "") + "|" + (snap.updatedAt || "");
+            if (existing && this._lastRenderSig === sig) return;
+            this._lastRenderSig = sig;
+            if (!existing) {
+              existing = doc.createElement("section");
+              existing.id = "omni-discover-top10";
+              existing.className = "omni-top10-wrap";
+              if (main.firstChild) main.insertBefore(existing, main.firstChild);
+              else main.appendChild(existing);
+            }
+            var pills = [
+              { id: "all", label: "All" },
+              { id: "trending", label: "Trending" },
+              { id: "month", label: "Month" },
+              { id: "year", label: "Year" },
+            ];
+            var byMap = {};
+            var sections = "";
+            var addSection = function (title, arr) {
+              if (!Array.isArray(arr) || !arr.length) return;
+              arr.slice(0, 10).forEach(function (it, idx) { byMap[title + '|' + idx] = it; });
+              sections += DiscoverTop10.renderRowHtml(title, arr);
+            };
+            if (f === "all" || f === "trending") addSection("Weekly Trending Top 10", snap.weeklyTrending);
+            if (f === "all" || f === "month") addSection("Top 10 This Month / Season", snap.monthSeasonTop);
+            if (f === "all" || f === "year") addSection("Top 10 Highest-Rated This Year", snap.yearTopRated);
+
+            existing.innerHTML =
+              '<div class="omni-top10-filters">' +
+              pills.map(function (p) {
+                return '<button type="button" class="omni-top10-pill' + (f === p.id ? ' active' : '') + '" data-top10-filter="' + p.id + '">' + p.label + '</button>';
+              }).join("") +
+              '</div>' +
+              (this._loading && !sections ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">Loading Top 10 charts...</div>' : '') +
+              (!this._loading && this._error && !sections ? '<div class="omni-sprint-card" style="border-color:rgba(225,29,72,0.45);font-size:12px;color:#fda4af;">' + esc(this._error) + '</div>' : '') +
+              sections;
+
+            var self = this;
+            existing.querySelectorAll("[data-top10-filter]").forEach(function (btn) {
+              btn.onclick = function () {
+                self._filter = btn.getAttribute("data-top10-filter") || "all";
+                self.renderIfActive();
+              };
+            });
+            existing.querySelectorAll("[data-top10-item]").forEach(function (card) {
+              card.onclick = function () {
+                var key = card.getAttribute("data-top10-item");
+                if (byMap[key]) self.openDetail(byMap[key]);
+              };
+            });
+          },
+        };
+
+        // Unified Navigation Stack & Double-Back Exit Toast
+        var _omniNavStack = [];
+        var _omniLastExitToastAt = 0;
+        function showExitToast(msg) {
+          var t = doc.getElementById("omni-exit-toast");
+          if (!t && doc.body) {
+            t = doc.createElement("div");
+            t.id = "omni-exit-toast";
+            t.className = "omni-exit-toast";
+            doc.body.appendChild(t);
+          }
+          if (!t) return;
+          t.textContent = msg || "Swipe back again to exit";
+          t.style.display = "block";
+          _omniLastExitToastAt = Date.now();
+          setTimeout(function () { if (t) t.style.display = "none"; }, 1900);
+        }
+        var NavStack = {
+          push: function (entry) {
+            if (!entry) return;
+            if (_omniNavStack[_omniNavStack.length - 1] !== entry) _omniNavStack.push(entry);
+            if (_omniNavStack.length > 40) _omniNavStack.shift();
+          },
+          pop: function () { return _omniNavStack.pop() || ""; },
+          size: function () { return _omniNavStack.length; },
+          clear: function () { _omniNavStack.length = 0; },
+        };
+
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
           OfflineManager: OfflineManager,
           AppUpdater: AppUpdater,
+          DiscoverTop10: DiscoverTop10,
+          NavStack: NavStack,
+          showExitToast: showExitToast,
           isStrictNativeAndroid: isStrictNativeAndroid,
           WatchTogether: WatchTogether,
           AdminSuite: AdminSuite,
@@ -7434,6 +7748,7 @@
           isHubOpen: function () { return SelfServiceHub.isOpen(); },
           isAdminSuiteOpen: function () { return AdminSuite.isOpen(); },
           handleOverlayBack: function () {
+            if (DiscoverTop10.isDetailOpen()) return DiscoverTop10.closeDetail();
             if (AdminSuite.isOpen()) return AdminSuite.handleBack(false);
             if (SelfServiceHub.isOpen()) return SelfServiceHub.handleBack(false);
             return "";
@@ -7447,6 +7762,24 @@
             OfflineManager.attachListener();
             OfflineManager.mountPlayerDownloadButton();
             AppUpdater.init();
+            // Keep Discover Top 10 mounted whenever Discover tab activates
+            if (typeof MutationObserver !== "undefined" && doc.body) {
+              var top10Mo = new MutationObserver(function () { DiscoverTop10.renderIfActive(); });
+              top10Mo.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
+              DiscoverTop10.renderIfActive();
+            }
+            // Track root tab clicks on unified navStack
+            if (doc.body && typeof doc.body.addEventListener === "function") {
+              doc.body.addEventListener("click", function (ev) {
+                var btn = ev && ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-tab-btn]") : null;
+                if (btn) {
+                  var activeBtn = doc.querySelector("[data-tab-btn].active");
+                  var curTab = activeBtn ? activeBtn.getAttribute("data-tab-btn") : "";
+                  var nextTab = btn.getAttribute("data-tab-btn") || "";
+                  if (curTab && nextTab && curTab !== nextTab) NavStack.push(curTab);
+                }
+              }, true);
+            }
             void OfflineManager.flushQueue();
             if (typeof win.addEventListener === "function") {
               win.addEventListener("online", function () { void OfflineManager.flushQueue(); });

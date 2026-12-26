@@ -1287,6 +1287,9 @@
           if (typeof h.closeForm === 'function') h.closeForm();
           return 'form-modal';
         }
+        if (global && global.OmniverseSprintModules && global.OmniverseSprintModules.DiscoverTop10 && typeof global.OmniverseSprintModules.DiscoverTop10.isDetailOpen === 'function' && global.OmniverseSprintModules.DiscoverTop10.isDetailOpen()) {
+          return global.OmniverseSprintModules.DiscoverTop10.closeDetail() || 'discover-detail';
+        }
         if (typeof h.isDetailOpen === 'function' && h.isDetailOpen()) {
           if (typeof h.closeDetail === 'function') h.closeDetail();
           return 'detail';
@@ -1295,14 +1298,33 @@
           if (typeof h.closeSearch === 'function') h.closeSearch();
           return 'search';
         }
-        if (typeof h.isNonHomeTab === 'function' && h.isNonHomeTab() && typeof h.goHome === 'function') {
-          h.goHome();
-          return 'home';
+        // Pop centralized NavStack before jumping straight to Home
+        if (global && global.OmniverseSprintModules && global.OmniverseSprintModules.NavStack && typeof global.OmniverseSprintModules.NavStack.size === 'function' && global.OmniverseSprintModules.NavStack.size() > 0) {
+          var prevTab = global.OmniverseSprintModules.NavStack.pop();
+          var tabBtn = typeof document !== 'undefined' && prevTab ? document.querySelector('[data-tab-btn="' + prevTab + '"]') : null;
+          if (tabBtn && typeof tabBtn.click === 'function') {
+            tabBtn.click();
+            return 'navstack:' + prevTab;
+          }
         }
         if (typeof h.canGoBack === 'function' && h.canGoBack() && typeof h.applyBack === 'function') {
           h.applyBack();
           return 'navigate-back';
         }
+        if (typeof h.isNonHomeTab === 'function' && h.isNonHomeTab() && typeof h.goHome === 'function') {
+          h.goHome();
+          return 'home';
+        }
+      }
+      // Double-back-to-exit confirmation toast on root when showExitToast is available
+      if (global && global.OmniverseSprintModules && typeof global.OmniverseSprintModules.showExitToast === 'function' && isNativeAndroid()) {
+        var nowMs = Date.now();
+        if (!this._lastBackExitAt || nowMs - this._lastBackExitAt > 2000) {
+          this._lastBackExitAt = nowMs;
+          global.OmniverseSprintModules.showExitToast('Swipe back again to exit');
+          return 'exit-toast';
+        }
+        this._lastBackExitAt = 0;
       }
       if (appPlugin && typeof appPlugin.minimizeApp === 'function') {
         appPlugin.minimizeApp();
