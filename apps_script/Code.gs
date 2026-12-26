@@ -3919,7 +3919,7 @@ function resolveRequestAuth_(e, payloadOrParams, action) {
     var sessionHash = sha256Hex_(sessionToken);
     var found = findAppUserBySessionHash_(ss, sessionHash);
     if (!found.row) {
-      throw makeError_('Session invalid or revoked. Please sign in again.', 'unauthorized', 403);
+      throw makeError_('Session invalid or revoked. Please sign in again.', 'session_expired', 403);
     }
     var userRow = found.row;
     var isAdmin = isAdminEmail_(userRow.gmail) || userRow.role === 'admin';

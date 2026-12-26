@@ -8,9 +8,11 @@
 (function (global) {
   'use strict';
 
-  // Public /exec endpoint only (NO admin/proxy/TMDB secrets ever stored in Git)
+  // Public /exec endpoint & Web OAuth Client ID only (NO admin/proxy/TMDB secrets ever stored in Git)
   var DEFAULT_PUBLIC_EXEC_URL =
     'https://script.google.com/macros/s/AKfycbz92hp85m9l2jA64MnFRMs2gtzLbU0mUQVaUedlg8nl1gtE7ay6IGN4cxfswFAd1Jb1Kg/exec';
+  var DEFAULT_PUBLIC_GOOGLE_WEB_CLIENT_ID =
+    '277365407499-gb2skd59rui6bpk83hh65g6f1ov7eea5.apps.googleusercontent.com';
 
   var STORAGE_KEYS = {
     EXEC_URL: 'lucifer_mobile_exec_url',
@@ -415,8 +417,15 @@
         var authErr = new Error('Auth failed (' + effectiveStatus + '): ' + errMsg + ' Check MOBILE_API_KEY in ⚙ Settings.');
         authErr.statusCode = effectiveStatus;
         authErr.code = errCode || (effectiveStatus === 403 ? 'forbidden' : 'unauthorized');
-        if (errCode === 'blocked' || errCode === 'session_expired') {
+        var isInvalidSession =
+          errCode === 'blocked' ||
+          errCode === 'session_expired' ||
+          errCode === 'session_invalid' ||
+          (errCode === 'unauthorized' && /session|sign in/i.test(errMsg)) ||
+          /session invalid|revoked|expired/i.test(errMsg);
+        if (isInvalidSession) {
           authErr.message = errMsg;
+          // Clear ONLY local sessionToken/userProfile; keep /exec, proxyUrl, proxyToken, and tmdbApiKey strictly intact
           clearSession();
         }
         if (global && typeof global.__omniverseOnAuthError === 'function') {
@@ -784,9 +793,16 @@
 
   installMediaFetchBypass();
 
+  if (global) {
+    global.OMNIVERSE_PUBLIC_EXEC_URL = DEFAULT_PUBLIC_EXEC_URL;
+    if (!global.OMNIVERSE_GOOGLE_CLIENT_ID) {
+      global.OMNIVERSE_GOOGLE_CLIENT_ID = DEFAULT_PUBLIC_GOOGLE_WEB_CLIENT_ID;
+    }
+  }
   var MobileApiClient = {
     STORAGE_KEYS: STORAGE_KEYS,
     DEFAULT_PUBLIC_EXEC_URL: DEFAULT_PUBLIC_EXEC_URL,
+    DEFAULT_PUBLIC_GOOGLE_WEB_CLIENT_ID: DEFAULT_PUBLIC_GOOGLE_WEB_CLIENT_ID,
     isValidExecUrl: isValidExecUrl,
     ready: function () {
       return hydratePreferences(false);

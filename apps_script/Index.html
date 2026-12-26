@@ -12610,7 +12610,7 @@
             var slot = win.document.getElementById("auth-google-btn-slot");
             var errEl = win.document.getElementById("auth-login-err");
             var cfgP = win.OMNIVERSE_GOOGLE_CLIENT_ID
-              ? Promise.resolve({ googleClientId: win.OMNIVERSE_GOOGLE_CLIENT_ID })
+              ? Promise.resolve({ googleClientId: win.OMNIVERSE_GOOGLE_CLIENT_ID, googleAuthEnabled: true })
               : (win.MobileApiClient && win.MobileApiClient.getAuthConfig ? win.MobileApiClient.getAuthConfig() : Promise.resolve({ googleClientId: "" }));
             return cfgP.then(function (cfg) {
               var clientId = (cfg && (cfg.googleWebClientId || cfg.googleClientId)) || "";
@@ -12671,16 +12671,27 @@
             if (!err) return false;
             var code = String(err.code || "").toLowerCase();
             var status = Number(err.statusCode || 0);
-            if (code === "blocked" || (status === 403 && /restricted|blocked/i.test(String(err.message || "")))) {
+            var msg = String(err.message || "");
+            if (code === "blocked" || (status === 403 && /restricted|blocked/i.test(msg))) {
               if (win.MobileApiClient && win.MobileApiClient.clearSession) win.MobileApiClient.clearSession();
               if (this._hooks.state) this._hooks.state.currentUser = null;
-              this.showBlocked(err.message);
+              this.showBlocked(msg);
               return true;
             }
-            if (code === "session_expired") {
+            var isSessionGone =
+              code === "session_expired" ||
+              code === "session_invalid" ||
+              (code === "unauthorized" && (status === 401 || status === 403)) ||
+              ((status === 401 || status === 403) && /session invalid|revoked|expired|please sign in/i.test(msg));
+            if (isSessionGone) {
               if (win.MobileApiClient && win.MobileApiClient.clearSession) win.MobileApiClient.clearSession();
-              if (this._hooks.state) this._hooks.state.currentUser = null;
-              void this.showLogin("Your session expired. Sign in with Google to continue.");
+              if (this._hooks.state) {
+                this._hooks.state.currentUser = null;
+                this._hooks.state.loadError = null;
+              }
+              // Deduplicate parallel failing requests so only one clean login screen appears (no stacked red banners)
+              if (this._hooks.state && this._hooks.state.authGateMode === "login") return true;
+              void this.showLogin("Your session ended. Tap Continue with Google to sign back in.");
               return true;
             }
             return false;

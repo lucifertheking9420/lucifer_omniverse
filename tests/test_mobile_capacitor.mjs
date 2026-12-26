@@ -1604,3 +1604,34 @@ test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay 
   const indexHtml = fs.readFileSync(path.join(ROOT, 'apps_script', 'Index.html'), 'utf8');
   assert.ok(indexHtml.indexOf('id: "leaderboard"') < indexHtml.indexOf('id: "downloads"'), 'Leaderboard must be first in Chrome-style Hub menu');
 });
+
+test('403 session invalid/revoked clears ONLY sessionToken/profile, preserves /exec & proxy secrets, and bakes public Web Client ID', () => {
+  let caughtErr = null;
+  const { win, lsStore } = loadMobileBridgeContext({
+    storage: {
+      lucifer_mobile_exec_url: 'https://script.google.com/macros/s/AKfycbTest123/exec',
+      lucifer_mobile_proxy_url: 'https://lucifer-hls-proxy.test.workers.dev',
+      lucifer_mobile_proxy_token: 'keep-proxy-tok-403',
+      lucifer_mobile_tmdb_api_key: 'keep-tmdb-403',
+      lucifer_mobile_session_token: 'oms_revoked_123',
+      lucifer_mobile_user_profile: JSON.stringify({ role: 'admin', sheetName: 'Anime Watchlist' }),
+    },
+  });
+  win.__omniverseOnAuthError = (e) => { caughtErr = e; };
+  assert.ok(win.OMNIVERSE_GOOGLE_CLIENT_ID.endsWith('.apps.googleusercontent.com'));
+  assert.ok(win.MobileApiClient.DEFAULT_PUBLIC_EXEC_URL.endsWith('/exec'));
+  assert.throws(() => {
+    win.__OmniverseMobileTestHooks.parseResponseData(
+      JSON.stringify({ ok: false, status_code: 403, code: 'unauthorized', error: 'Session invalid or revoked. Please sign in again.' }),
+      403,
+      'https://script.google.com/macros/s/AKfycbTest123/exec',
+      'https://script.google.com/macros/s/AKfycbTest123/exec'
+    );
+  }, /Session invalid or revoked/);
+  assert.equal(win.MobileApiClient.hasSession(), false);
+  assert.equal(lsStore.get('lucifer_mobile_exec_url'), 'https://script.google.com/macros/s/AKfycbTest123/exec');
+  assert.equal(lsStore.get('lucifer_mobile_proxy_url'), 'https://lucifer-hls-proxy.test.workers.dev');
+  assert.equal(lsStore.get('lucifer_mobile_proxy_token'), 'keep-proxy-tok-403');
+  assert.equal(lsStore.get('lucifer_mobile_tmdb_api_key'), 'keep-tmdb-403');
+  assert.equal(caughtErr?.statusCode, 403);
+});
