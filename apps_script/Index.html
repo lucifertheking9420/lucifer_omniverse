@@ -4399,6 +4399,91 @@
         aspect-ratio: 2 / 3;
         border-radius: 14px;
       }
+
+      /* Full-screen Google Sign-In, Onboarding & Blocked Lock Gate (OLED #000000) */
+      .auth-gate-overlay {
+        position: fixed;
+        inset: 0;
+        z-index: 950;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: max(24px, var(--status-bar-height, 0px)) 20px max(24px, var(--nav-bar-height, 0px));
+        background: #000000;
+      }
+      .auth-gate-card {
+        width: 100%;
+        max-width: 400px;
+        background: rgba(15, 23, 42, 0.88);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+        border-radius: 20px;
+        padding: 28px 24px;
+        text-align: center;
+        box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
+      }
+      .auth-gate-card h2 {
+        margin: 12px 0 8px;
+        font-size: 21px;
+        font-weight: 800;
+        color: #f8fafc;
+      }
+      .auth-gate-card p {
+        margin: 0 0 18px;
+        font-size: 13px;
+        line-height: 1.5;
+        color: #94a3b8;
+      }
+      .auth-gate-logo {
+        width: 56px;
+        height: 56px;
+        border-radius: 14px;
+        margin: 0 auto;
+        display: block;
+        border: 1px solid rgba(34, 211, 238, 0.35);
+      }
+      .auth-google-btn-slot {
+        display: flex;
+        justify-content: center;
+        min-height: 44px;
+        margin-bottom: 12px;
+      }
+      .admin-user-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        padding: 10px 0;
+        border-top: 1px solid rgba(51, 65, 85, 0.55);
+      }
+      .admin-user-meta {
+        min-width: 0;
+        text-align: left;
+      }
+      .admin-user-name {
+        font-size: 13px;
+        font-weight: 700;
+        color: #f8fafc;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .admin-user-sub {
+        font-size: 11px;
+        color: #94a3b8;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .status-pill-blocked {
+        color: #fca5a5;
+        border-color: rgba(248, 113, 113, 0.45);
+        background: rgba(127, 29, 29, 0.3);
+      }
+      .status-pill-active {
+        color: #6ee7b7;
+        border-color: rgba(52, 211, 153, 0.45);
+        background: rgba(6, 78, 59, 0.28);
+      }
     </style>
   </head>
   <body>
@@ -4469,6 +4554,8 @@
       </div>
 
       <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+      <div id="auth-gate-overlay" class="auth-gate-overlay hidden" role="dialog" aria-modal="true" aria-label="Account Access"></div>
 
       <main id="main-content" class="main-container"></main>
 
@@ -8133,12 +8220,16 @@
               '<div><div style="font-size:13px;font-weight:700;">Clear Cached Data</div><div class="hero-sub">Clears cached Sheet bootstrap, release tracker &amp; episode cache (keeps watch history)</div></div>' +
               '<button id="settings-clear-cache-btn" type="button" class="btn-chip btn-chip-cyan">Clear Cache</button>' +
               "</div>" +
-              '<div class="settings-row">' +
-              '<div><div style="font-size:13px;font-weight:700;">HLS Stream Proxy</div><div class="hero-sub">' +
-              (proxyReady ? "Mode A Ready (Cloudflare Worker configured)" : "Mode B Iframe Fallback") +
-              "</div></div>" +
-              '<button id="settings-open-proxy-btn" type="button" class="btn-ghost">Configure Proxy ⚙</button>' +
-              "</div></div>" +
+              ((!state || !state.currentUser || state.currentUser.role === "admin")
+                ? '<div class="settings-row">' +
+                  '<div><div style="font-size:13px;font-weight:700;">HLS Stream Proxy</div><div class="hero-sub">' +
+                  (proxyReady ? "Mode A Ready (Cloudflare Worker configured)" : "Mode B Iframe Fallback") +
+                  "</div></div>" +
+                  '<button id="settings-open-proxy-btn" type="button" class="btn-ghost">Configure Proxy ⚙</button>' +
+                  "</div>"
+                : '<div class="settings-row"><div><div style="font-size:13px;font-weight:700;">Stream Mode</div><div class="hero-sub">Personal isolated mode (admin proxy token stays private)</div></div></div>') +
+              "</div>" +
+              (win.OmniverseModules && win.OmniverseModules.AuthGate ? win.OmniverseModules.AuthGate.renderAccountAndAdminHtml(state) : "") +
               Reliability.renderDebugPanelHtml() +
               "</section>"
             );
@@ -8191,6 +8282,9 @@
             var proxyBtn = doc.getElementById("settings-open-proxy-btn");
             if (proxyBtn && typeof deps.openProxyModal === "function") {
               proxyBtn.onclick = function () { void deps.openProxyModal(); };
+            }
+            if (win.OmniverseModules && win.OmniverseModules.AuthGate) {
+              win.OmniverseModules.AuthGate.bindAccountAndAdmin(doc, deps);
             }
             var backBtn = doc.getElementById("settings-back-btn");
             if (backBtn && typeof deps.navigateTo === "function") {
@@ -10371,8 +10465,325 @@
           },
         };
 
+        var AuthGate = {
+          _pendingIdToken: "",
+          _pendingGmail: "",
+          _pendingName: "",
+          _gsiLoading: false,
+          _usersLoading: false,
+          _usersLoaded: false,
+          _usersAttempted: false,
+          _users: [],
+          _usersError: "",
+          _hooks: {},
+          configure: function (hooks) {
+            this._hooks = hooks || {};
+          },
+          getOverlay: function () {
+            return win && win.document ? win.document.getElementById("auth-gate-overlay") : null;
+          },
+          renderAccountAndAdminHtml: function (appState) {
+            var u = (appState && appState.currentUser) || (win.MobileApiClient && win.MobileApiClient.getUserProfile && win.MobileApiClient.getUserProfile()) || null;
+            var hasSession = Boolean(win.MobileApiClient && win.MobileApiClient.hasSession && win.MobileApiClient.hasSession());
+            var isAdmin = !u || u.role === "admin";
+            var html = "";
+            if (u) {
+              html +=
+                '<div class="panel-card"><h3>Account</h3>' +
+                '<div class="settings-row">' +
+                '<div><div style="font-size:13px;font-weight:700;">' + esc(u.displayName || "User") +
+                ' <span class="btn-chip ' + (isAdmin ? "btn-chip-cyan" : "btn-ghost") + '" style="margin-left:6px;padding:2px 8px;font-size:10px;">' + (isAdmin ? "ADMIN" : "USER") + '</span></div>' +
+                '<div class="hero-sub">' + esc(u.gmail || "") + (u.sheetName ? " • Tab: " + esc(u.sheetName) : "") + '</div></div>' +
+                (hasSession ? '<button id="settings-signout-btn" type="button" class="btn-ghost">Sign Out</button>' : '') +
+                '</div></div>';
+            }
+            if (isAdmin) {
+              var body = "";
+              if (this._usersLoading) {
+                body = '<p class="muted-note">Loading registered users...</p>';
+              } else if (this._usersError) {
+                body = '<div class="alert-error">' + esc(this._usersError) + '</div>';
+              } else if (!this._users.length) {
+                body = '<p class="muted-note">No users registered yet. Once friends sign in with Google, they appear here for instant Block / Unblock control.</p>';
+              } else {
+                body = this._users.map(function (usr) {
+                  var isBlocked = usr.status === "Blocked";
+                  var selfAdmin = usr.role === "admin";
+                  return (
+                    '<div class="admin-user-row">' +
+                    '<div class="admin-user-meta">' +
+                    '<div class="admin-user-name">' + esc(usr.displayName || usr.gmail) +
+                    ' <span class="btn-chip ' + (isBlocked ? "status-pill-blocked" : "status-pill-active") + '" style="padding:1px 7px;font-size:10px;margin-left:4px;">' + esc(usr.status) + '</span></div>' +
+                    '<div class="admin-user-sub">' + esc(usr.gmail) + (usr.sheetName ? " • " + esc(usr.sheetName) : "") + (usr.lastActiveAt ? " • " + esc(String(usr.lastActiveAt).slice(0, 10)) : "") + '</div>' +
+                    '</div>' +
+                    (selfAdmin
+                      ? '<span class="muted-note" style="font-size:11px;">Owner</span>'
+                      : '<button type="button" class="btn-chip ' + (isBlocked ? "btn-chip-cyan" : "status-pill-blocked") + '" data-toggle-user-gmail="' + esc(usr.gmail) + '" data-toggle-user-status="' + (isBlocked ? "Active" : "Blocked") + '">' + (isBlocked ? "Unblock" : "Block") + '</button>') +
+                    '</div>'
+                  );
+                }).join("");
+              }
+              html +=
+                '<div class="panel-card"><div class="section-header" style="margin:0 0 8px;">' +
+                '<div><h3 style="margin:0;">Users &amp; Access</h3><p class="hero-sub">Admin-only Instagram-style Block / Unblock (tabs are preserved)</p></div>' +
+                '<button id="admin-refresh-users-btn" type="button" class="btn-ghost">↻ Refresh</button>' +
+                '</div>' + body + '</div>';
+            }
+            return html;
+          },
+          bindAccountAndAdmin: function (doc, deps) {
+            var self = this;
+            if (!doc) return;
+            var signOutBtn = doc.getElementById("settings-signout-btn");
+            if (signOutBtn) {
+              signOutBtn.onclick = function () {
+                var p = (win.MobileApiClient && win.MobileApiClient.signOut) ? win.MobileApiClient.signOut() : Promise.resolve();
+                p.then(function () {
+                  if (deps && deps.state) { deps.state.currentUser = null; deps.state.bootstrap = null; }
+                  void self.showLogin("Signed out. Sign in with Google to continue.");
+                });
+              };
+            }
+            var refreshBtn = doc.getElementById("admin-refresh-users-btn");
+            if (refreshBtn) {
+              refreshBtn.onclick = function () { void self.loadUsers(deps, true); };
+              if (!this._usersAttempted && !this._usersLoading) {
+                this._usersAttempted = true;
+                void self.loadUsers(deps, false);
+              }
+            }
+            doc.querySelectorAll("[data-toggle-user-gmail]").forEach(function (btn) {
+              btn.onclick = function () {
+                var gmail = btn.getAttribute("data-toggle-user-gmail");
+                var nextStatus = btn.getAttribute("data-toggle-user-status");
+                if (!gmail || !nextStatus) return;
+                btn.disabled = true;
+                var callFn = (deps && deps.gasCall) || self._hooks.gasCall;
+                if (!callFn) { btn.disabled = false; return; }
+                Promise.resolve(callFn("setUserAccessStatus", [gmail, nextStatus], (nextStatus === "Blocked" ? "Blocking " : "Unblocking ") + gmail + "..."))
+                  .then(function (res) {
+                    if (deps && typeof deps.pushToast === "function") deps.pushToast("success", (res && res.message) || ("Updated " + gmail + " to " + nextStatus + "."));
+                    return self.loadUsers(deps, true);
+                  })
+                  .catch(function (err) {
+                    if (deps && typeof deps.pushToast === "function") deps.pushToast("error", err && err.message ? err.message : "Failed to update user status.");
+                  })
+                  .finally(function () { btn.disabled = false; });
+              };
+            });
+          },
+          loadUsers: function (deps, force) {
+            var self = this;
+            if (this._usersLoading && !force) return Promise.resolve();
+            var callFn = (deps && deps.gasCall) || this._hooks.gasCall;
+            if (!callFn) return Promise.resolve();
+            this._usersAttempted = true;
+            this._usersLoading = true;
+            this._usersError = "";
+            if (deps && typeof deps.render === "function") deps.render();
+            return Promise.resolve(callFn("listAppUsers", [], ""))
+              .then(function (res) {
+                self._users = (res && Array.isArray(res.users)) ? res.users : [];
+                self._usersLoaded = true;
+              })
+              .catch(function (err) {
+                self._usersError = err && err.message ? err.message : "Failed to load App Users.";
+              })
+              .finally(function () {
+                self._usersLoading = false;
+                if (deps && typeof deps.render === "function") deps.render();
+              });
+          },
+          hide: function () {
+            var el = this.getOverlay();
+            if (el) el.classList.add("hidden");
+            if (this._hooks.state) this._hooks.state.authGateMode = null;
+          },
+          showBlocked: function (message) {
+            var self = this;
+            var el = this.getOverlay();
+            if (!el) return;
+            if (this._hooks.state) this._hooks.state.authGateMode = "blocked";
+            el.classList.remove("hidden");
+            el.innerHTML =
+              '<div class="auth-gate-card">' +
+              '<img class="auth-gate-logo" src="./assets/asta-192.png" alt="Lucifer Omniverse" onerror="this.style.display=\'none\'" />' +
+              '<h2>Access restricted by admin</h2>' +
+              '<p>' + esc(message || "Your account access has been paused. Your watchlist tab is preserved and will return if unblocked.") + '</p>' +
+              '<button id="auth-retry-signin-btn" type="button" class="btn-primary" style="width:100%;">Continue with Google</button>' +
+              '</div>';
+            var retryBtn = win.document.getElementById("auth-retry-signin-btn");
+            if (retryBtn) retryBtn.addEventListener("click", function () { void self.showLogin(""); });
+          },
+          showOnboarding: function (info) {
+            var self = this;
+            this._pendingIdToken = (info && info.idToken) || "";
+            this._pendingGmail = (info && info.gmail) || "";
+            this._pendingName = (info && info.suggestedName) || "";
+            var el = this.getOverlay();
+            if (!el) return;
+            if (this._hooks.state) this._hooks.state.authGateMode = "onboarding";
+            el.classList.remove("hidden");
+            el.innerHTML =
+              '<div class="auth-gate-card">' +
+              '<img class="auth-gate-logo" src="./assets/asta-192.png" alt="Lucifer Omniverse" onerror="this.style.display=\'none\'" />' +
+              '<h2>What should we call you?</h2>' +
+              '<p>Setting up your private watchlist for <strong>' + esc(this._pendingGmail) + '</strong>.</p>' +
+              '<form id="auth-onboarding-form" class="form-stack">' +
+              '<label class="field" style="text-align:left;"><span>Display Name</span>' +
+              '<input id="auth-display-name-input" type="text" maxlength="32" minlength="2" required value="' + esc(this._pendingName) + '" placeholder="e.g. Alex" /></label>' +
+              '<div id="auth-onboarding-err" class="alert-error hidden"></div>' +
+              '<button id="auth-onboarding-submit" type="submit" class="btn-primary" style="width:100%;">Create My Watchlist</button>' +
+              '</form></div>';
+            var form = win.document.getElementById("auth-onboarding-form");
+            var inp = win.document.getElementById("auth-display-name-input");
+            var errEl = win.document.getElementById("auth-onboarding-err");
+            var submitBtn = win.document.getElementById("auth-onboarding-submit");
+            if (form) {
+              form.addEventListener("submit", function (e) {
+                e.preventDefault();
+                var cleanName = String((inp && inp.value) || "").trim();
+                if (cleanName.length < 2) {
+                  if (errEl) { errEl.textContent = "Enter at least 2 characters."; errEl.classList.remove("hidden"); }
+                  return;
+                }
+                if (submitBtn) submitBtn.disabled = true;
+                if (errEl) errEl.classList.add("hidden");
+                win.MobileApiClient.completeOnboarding(self._pendingIdToken, cleanName)
+                  .then(function (res) {
+                    if (self._hooks.state) self._hooks.state.currentUser = res.user || null;
+                    self.hide();
+                    if (typeof self._hooks.onAuthenticated === "function") self._hooks.onAuthenticated();
+                  })
+                  .catch(function (err) {
+                    if (err && err.code === "blocked") { self.showBlocked(err.message); return; }
+                    if (errEl) { errEl.textContent = err && err.message ? err.message : "Could not finish setup."; errEl.classList.remove("hidden"); }
+                  })
+                  .finally(function () { if (submitBtn) submitBtn.disabled = false; });
+              });
+            }
+          },
+          loadGsiScript: function () {
+            var self = this;
+            if (win.google && win.google.accounts && win.google.accounts.id) return Promise.resolve(true);
+            if (this._gsiLoading) return Promise.resolve(false);
+            this._gsiLoading = true;
+            return new Promise(function (resolve) {
+              var s = win.document.createElement("script");
+              s.src = "https://accounts.google.com/gsi/client";
+              s.async = true;
+              s.defer = true;
+              s.onload = function () { self._gsiLoading = false; resolve(true); };
+              s.onerror = function () { self._gsiLoading = false; resolve(false); };
+              win.document.head.appendChild(s);
+            });
+          },
+          handleGoogleCredential: function (idToken) {
+            var self = this;
+            var errEl = win.document.getElementById("auth-login-err");
+            if (errEl) errEl.classList.add("hidden");
+            return win.MobileApiClient.signInWithGoogle(idToken)
+              .then(function (res) {
+                if (res && res.needsOnboarding) {
+                  self.showOnboarding({ idToken: idToken, gmail: res.gmail, suggestedName: res.suggestedName });
+                  return;
+                }
+                if (self._hooks.state) self._hooks.state.currentUser = res.user || null;
+                self.hide();
+                if (typeof self._hooks.onAuthenticated === "function") self._hooks.onAuthenticated();
+              })
+              .catch(function (err) {
+                if (err && err.code === "blocked") { self.showBlocked(err.message); return; }
+                if (errEl) { errEl.textContent = err && err.message ? err.message : "Google Sign-In failed."; errEl.classList.remove("hidden"); }
+              });
+          },
+          showLogin: function (notice) {
+            var self = this;
+            var el = this.getOverlay();
+            if (!el) return Promise.resolve();
+            if (this._hooks.state) this._hooks.state.authGateMode = "login";
+            el.classList.remove("hidden");
+            el.innerHTML =
+              '<div class="auth-gate-card">' +
+              '<img class="auth-gate-logo" src="./assets/asta-192.png" alt="Lucifer Omniverse" onerror="this.style.display=\'none\'" />' +
+              '<h2>Lucifer Omniverse</h2>' +
+              '<p>' + esc(notice || "Sign in once with Google to open your own private anime & movie watchlist.") + '</p>' +
+              '<div id="auth-google-btn-slot" class="auth-google-btn-slot"><span class="muted-note">Loading Google Sign-In...</span></div>' +
+              '<div id="auth-login-err" class="alert-error hidden"></div>' +
+              '<button id="auth-admin-key-link" type="button" class="btn-ghost" style="margin-top:8px;font-size:12px;">Admin API Key Setup ⚙</button>' +
+              '</div>';
+            var adminLink = win.document.getElementById("auth-admin-key-link");
+            if (adminLink) {
+              adminLink.addEventListener("click", function () {
+                self.hide();
+                if (typeof self._hooks.openProxyModal === "function") self._hooks.openProxyModal();
+              });
+            }
+            var slot = win.document.getElementById("auth-google-btn-slot");
+            var errEl = win.document.getElementById("auth-login-err");
+            var cfgP = win.OMNIVERSE_GOOGLE_CLIENT_ID
+              ? Promise.resolve({ googleClientId: win.OMNIVERSE_GOOGLE_CLIENT_ID })
+              : (win.MobileApiClient && win.MobileApiClient.getAuthConfig ? win.MobileApiClient.getAuthConfig() : Promise.resolve({ googleClientId: "" }));
+            return cfgP.then(function (cfg) {
+              var clientId = (cfg && cfg.googleClientId) || "";
+              if (!clientId) {
+                if (slot) slot.innerHTML = '<button id="auth-google-placeholder-btn" type="button" class="btn-primary" style="width:100%;" disabled>Continue with Google</button>';
+                if (errEl) {
+                  errEl.textContent = "Google Sign-In is ready — add GOOGLE_CLIENT_ID in Apps Script PropertiesService to enable one-tap login.";
+                  errEl.classList.remove("hidden");
+                }
+                return;
+              }
+              if (win.MobileAuth && typeof win.MobileAuth.googleSignIn === "function") {
+                if (slot) slot.innerHTML = '<button id="auth-google-native-btn" type="button" class="btn-primary" style="width:100%;">Continue with Google</button>';
+                var natBtn = win.document.getElementById("auth-google-native-btn");
+                if (natBtn) {
+                  natBtn.addEventListener("click", function () {
+                    Promise.resolve(win.MobileAuth.googleSignIn(clientId))
+                      .then(function (idToken) { if (idToken) return self.handleGoogleCredential(idToken); })
+                      .catch(function (e) { if (errEl) { errEl.textContent = e && e.message ? e.message : "Google Sign-In canceled."; errEl.classList.remove("hidden"); } });
+                  });
+                }
+                return;
+              }
+              return self.loadGsiScript().then(function (ok) {
+                if (!ok || !(win.google && win.google.accounts && win.google.accounts.id)) {
+                  throw new Error("Could not load Google Identity Services. Check your internet connection.");
+                }
+                if (slot) slot.innerHTML = "";
+                win.google.accounts.id.initialize({
+                  client_id: clientId,
+                  callback: function (resp) { if (resp && resp.credential) void self.handleGoogleCredential(resp.credential); },
+                });
+                win.google.accounts.id.renderButton(slot, { theme: "filled_black", size: "large", shape: "pill", text: "continue_with", width: 280 });
+              });
+            }).catch(function (err) {
+              if (errEl) { errEl.textContent = err && err.message ? err.message : "Unable to initialize Google Sign-In."; errEl.classList.remove("hidden"); }
+            });
+          },
+          handleAuthError: function (err) {
+            if (!err) return false;
+            var code = String(err.code || "").toLowerCase();
+            var status = Number(err.statusCode || 0);
+            if (code === "blocked" || (status === 403 && /restricted|blocked/i.test(String(err.message || "")))) {
+              if (win.MobileApiClient && win.MobileApiClient.clearSession) win.MobileApiClient.clearSession();
+              if (this._hooks.state) this._hooks.state.currentUser = null;
+              this.showBlocked(err.message);
+              return true;
+            }
+            if (code === "session_expired") {
+              if (win.MobileApiClient && win.MobileApiClient.clearSession) win.MobileApiClient.clearSession();
+              if (this._hooks.state) this._hooks.state.currentUser = null;
+              void this.showLogin("Your session expired. Sign in with Google to continue.");
+              return true;
+            }
+            return false;
+          },
+        };
+
         win.OmniverseModules = {
           Config: AppConfig,
+          AuthGate: AuthGate,
           ClientCache: ClientCache,
           SkeletonUI: SkeletonUI,
           HomeHelpers: { buildHomeOttRows: buildHomeOttRows },
@@ -10670,6 +11081,10 @@
           stack.appendChild(el);
           timerId = setTimeout(dismiss, ttl);
         }
+
+        const AuthGate = window.OmniverseModules.AuthGate;
+        AuthGate.configure({ state, gasCall, openProxyModal: () => openProxyModal(), onAuthenticated: () => void loadBootstrap(true, state.domain) });
+        window.__omniverseOnAuthError = (err) => AuthGate.handleAuthError(err);
 
         function gasCall(fnName, args = [], label = "Syncing with Google Apps Script...") {
           return Reliability.invokeGasWithRetry(fnName, args, label, { setSyncing, pushToast });
@@ -10996,6 +11411,7 @@
               bucket.loaded = true;
             }
             ClientCache.writeBootstrap(normalized, MoviesModule.getCacheKey(dom));
+            if (boot.user) state.currentUser = boot.user;
             if (boot.proxyConfig) {
               state.proxyConfig = boot.proxyConfig;
               state.proxyConfigLoaded = true;
@@ -11011,6 +11427,7 @@
               }
             }
           } catch (err) {
+            if (AuthGate.handleAuthError(err)) return;
             const msg = err instanceof Error ? err.message : "Failed to load watchlist.";
             if (dom === state.domain) {
               if (hadBootstrap) {

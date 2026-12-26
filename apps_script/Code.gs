@@ -80,6 +80,12 @@ const APP_CONFIG = {
   MOVIE_WATCH_STATE_PROP_KEY: 'OMNIVERSE_MOVIE_WATCH_STATE_V1',
   TMDB_API_KEY_PROP: 'TMDB_API_KEY',
   MOBILE_API_KEY_PROP: 'MOBILE_API_KEY',
+  GOOGLE_CLIENT_ID_PROP: 'GOOGLE_CLIENT_ID',
+  ADMIN_EMAIL_PROP: 'ADMIN_EMAIL',
+  APP_USERS_SHEET_NAME: 'App Users',
+  SESSION_TTL_DAYS: 30,
+  WRITE_RATE_LIMIT_MAX: 30,
+  WRITE_RATE_LIMIT_WINDOW_SEC: 60,
   NETMIRROR_BASE_URL: 'https://netmirror.live',
   WATCH_PROXY_PROPS: {
     URL_KEY: 'WATCH_PROXY_URL',
@@ -1688,11 +1694,46 @@ var OMNIVERSE_CONFIG = {
   CUSTOM_LIST_TAGS: APP_CONFIG.CUSTOM_LIST_TAGS,
 };
 
+function getCurrentAuthContext_() {
+  return AUTH_CONTEXT_;
+}
+
+function getCurrentUserKey_() {
+  if (!AUTH_CONTEXT_ || AUTH_CONTEXT_.role === 'admin' || !AUTH_CONTEXT_.userKey) {
+    return 'admin';
+  }
+  return AUTH_CONTEXT_.userKey;
+}
+
+function isCurrentUserAdmin_() {
+  return !AUTH_CONTEXT_ || AUTH_CONTEXT_.role === 'admin';
+}
+
+function requireAdmin_(actionLabel) {
+  if (!isCurrentUserAdmin_()) {
+    throw makeError_(
+      'Forbidden: admin access required' + (actionLabel ? ' for ' + actionLabel : '') + '.',
+      'forbidden',
+      403
+    );
+  }
+}
+
+function scopedCacheKey_(baseKey) {
+  var uk = getCurrentUserKey_();
+  return uk === 'admin' ? baseKey : baseKey + ':' + uk;
+}
+
+function scopedPropKey_(baseKey) {
+  var uk = getCurrentUserKey_();
+  return uk === 'admin' ? baseKey : baseKey + ':' + uk;
+}
+
 var SheetCacheService = {
   getBootstrap: function () {
     try {
       if (typeof CacheService === 'undefined') return null;
-      var raw = CacheService.getScriptCache().get(APP_CONFIG.CACHE.BOOTSTRAP_KEY);
+      var raw = CacheService.getScriptCache().get(scopedCacheKey_(APP_CONFIG.CACHE.BOOTSTRAP_KEY));
       if (!raw) return null;
       var parsed = JSON.parse(raw);
       return parsed && typeof parsed === 'object' ? parsed : null;
@@ -1706,7 +1747,7 @@ var SheetCacheService = {
       var serialized = JSON.stringify(payload);
       if (serialized.length <= APP_CONFIG.CACHE.MAX_BYTES) {
         CacheService.getScriptCache().put(
-          APP_CONFIG.CACHE.BOOTSTRAP_KEY,
+          scopedCacheKey_(APP_CONFIG.CACHE.BOOTSTRAP_KEY),
           serialized,
           APP_CONFIG.CACHE.BOOTSTRAP_TTL_SECONDS
         );
@@ -1716,7 +1757,7 @@ var SheetCacheService = {
   invalidateBootstrap: function () {
     try {
       if (typeof CacheService === 'undefined') return;
-      CacheService.getScriptCache().remove(APP_CONFIG.CACHE.BOOTSTRAP_KEY);
+      CacheService.getScriptCache().remove(scopedCacheKey_(APP_CONFIG.CACHE.BOOTSTRAP_KEY));
     } catch (_err) {}
   },
 };
@@ -1854,6 +1895,851 @@ function clearMobileApiKey() {
   }
 }
 
+// ============================================================================
+// 7b. MULTI-USER GOOGLE SIGN-IN, `App Users` REGISTRY & PER-USER TAB ISOLATION
+// ============================================================================
+
+var AUTH_CONTEXT_ = null;
+
+var APP_USERS_HEADERS_ = [
+  'gmail',
+  'displayName',
+  'role',
+  'status',
+  'sheetName',
+  'sessionHash',
+  'sessionExpiresAt',
+  'createdAt',
+  'lastActiveAt',
+];
+
+var PUBLIC_AUTH_ACTIONS_ = {
+  getAuthConfig: true,
+  authGoogleSignIn: true,
+  googleSignIn: true,
+  authCompleteOnboarding: true,
+  completeOnboarding: true,
+};
+
+var ADMIN_ONLY_ACTIONS_ = {
+  listAppUsers: true,
+  setUserAccessStatus: true,
+  saveWatchProxyConfig: true,
+  saveMovieProviderConfig: true,
+  toggleDriveBackup: true,
+  omniverseToggleDailyDriveBackup: true,
+  runDriveBackupNow: true,
+  omniverseRunDriveBackupNow: true,
+  getDriveBackupStatus: true,
+  omniverseGetDriveBackupStatus: true,
+  consolidateSeries: true,
+  consolidateMultiSeasonSeries: true,
+  omniverseConsolidateMultiSeasonSeries: true,
+  fixSafeSheetIssues: true,
+  omniverseFixSafeSheetIssues: true,
+  importLibrary: true,
+  omniverseImportLibrary: true,
+  syncMetadataIds: true,
+  omniverseSyncMetadataIds: true,
+  getMetadataIds: true,
+  omniverseGetMetadataIds: true,
+};
+
+var RATE_LIMITED_WRITE_ACTIONS_ = {
+  add: true,
+  addAnime: true,
+  omniverseAddAnime: true,
+  update: true,
+  updateAnime: true,
+  omniverseUpdateAnime: true,
+  delete: true,
+  deleteAnime: true,
+  omniverseDeleteAnime: true,
+  enrich: true,
+  enrichAnimeMetadata: true,
+  omniverseEnrichAnime: true,
+  addMovie: true,
+  updateMovie: true,
+  deleteMovie: true,
+  setCustomTags: true,
+  omniverseSetCustomTags: true,
+  saveUserWatchState: true,
+  saveMovieUserWatchState: true,
+};
+
+function normalizeEmail_(email) {
+  return String(email === null || email === undefined ? '' : email).trim().toLowerCase();
+}
+
+function getConfiguredGoogleClientIds_() {
+  try {
+    if (typeof PropertiesService === 'undefined' || typeof PropertiesService.getScriptProperties !== 'function') {
+      return [];
+    }
+    var raw = String(
+      PropertiesService.getScriptProperties().getProperty(APP_CONFIG.GOOGLE_CLIENT_ID_PROP || 'GOOGLE_CLIENT_ID') || ''
+    ).trim();
+    if (!raw) return [];
+    return raw
+      .split(',')
+      .map(function (s) { return s.trim(); })
+      .filter(Boolean);
+  } catch (_err) {
+    return [];
+  }
+}
+
+function getAdminEmail_() {
+  try {
+    if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function') {
+      var propEmail = normalizeEmail_(
+        PropertiesService.getScriptProperties().getProperty(APP_CONFIG.ADMIN_EMAIL_PROP || 'ADMIN_EMAIL')
+      );
+      if (propEmail) return propEmail;
+    }
+  } catch (_err) {}
+  try {
+    if (typeof Session !== 'undefined' && typeof Session.getEffectiveUser === 'function') {
+      return normalizeEmail_(Session.getEffectiveUser().getEmail());
+    }
+  } catch (_e2) {}
+  return '';
+}
+
+function sha256Hex_(input) {
+  var text = String(input === null || input === undefined ? '' : input);
+  if (typeof Utilities !== 'undefined' && typeof Utilities.computeDigest === 'function') {
+    var digest = Utilities.computeDigest(
+      Utilities.DigestAlgorithm.SHA_256,
+      text,
+      Utilities.Charset.UTF_8
+    );
+    var hex = '';
+    for (var i = 0; i < digest.length; i++) {
+      var b = digest[i] < 0 ? digest[i] + 256 : digest[i];
+      var h = b.toString(16);
+      hex += h.length === 1 ? '0' + h : h;
+    }
+    return hex;
+  }
+  throw makeError_('SHA-256 hashing unavailable in runtime.', 'configuration_error', 500);
+}
+
+function generateOpaqueSessionToken_() {
+  var u1 = typeof Utilities !== 'undefined' && Utilities.getUuid ? Utilities.getUuid() : String(Date.now());
+  var u2 = typeof Utilities !== 'undefined' && Utilities.getUuid ? Utilities.getUuid() : String(Date.now() + 1);
+  var u3 = typeof Utilities !== 'undefined' && Utilities.getUuid ? Utilities.getUuid() : String(Date.now() + 2);
+  return 'oms_' + sha256Hex_(u1 + '|' + u2 + '|' + u3 + '|' + Date.now()).slice(0, 48) + '_' + u1.replace(/-/g, '').slice(0, 16);
+}
+
+function extractSessionToken_(e, payloadOrParams) {
+  if (e && e.headers && typeof e.headers === 'object') {
+    var headerKeys = Object.keys(e.headers);
+    for (var i = 0; i < headerKeys.length; i++) {
+      var hk = String(headerKeys[i]).toLowerCase();
+      if (hk === 'x-session-token') {
+        var hv = String(e.headers[headerKeys[i]] || '').trim();
+        if (hv) return hv;
+      }
+      if (hk === 'authorization') {
+        var av = String(e.headers[headerKeys[i]] || '').trim();
+        if (/^bearer\s+/i.test(av)) {
+          var bt = av.replace(/^bearer\s+/i, '').trim();
+          if (bt) return bt;
+        }
+      }
+    }
+  }
+  if (payloadOrParams && typeof payloadOrParams === 'object') {
+    var pv = payloadOrParams.sessionToken !== undefined ? payloadOrParams.sessionToken : payloadOrParams.session_token;
+    if (pv !== undefined && pv !== null && String(pv).trim()) {
+      return String(pv).trim();
+    }
+  }
+  if (e && e.parameter && typeof e.parameter === 'object') {
+    var qv = e.parameter.sessionToken !== undefined ? e.parameter.sessionToken : e.parameter.session_token;
+    if (qv !== undefined && qv !== null && String(qv).trim()) {
+      return String(qv).trim();
+    }
+  }
+  return '';
+}
+
+function sanitizeDisplayName_(raw) {
+  var clean = String(raw === null || raw === undefined ? '' : raw)
+    .replace(/[\u0000-\u001F\u007F<>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (clean.length < 2) {
+    throw makeError_('Please enter a display name (at least 2 characters).', 'validation_rule_error', 422);
+  }
+  if (clean.length > 32) {
+    clean = clean.slice(0, 32).trim();
+  }
+  return clean;
+}
+
+function safeSheetNameSegment_(raw, maxLen) {
+  var cleaned = String(raw === null || raw === undefined ? '' : raw)
+    .replace(/[^A-Za-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  if (!cleaned) cleaned = 'User';
+  return cleaned.slice(0, maxLen || 16).replace(/_+$/g, '') || 'User';
+}
+
+function buildUniqueUserSheetName_(ss, displayName, gmail) {
+  var namePart = safeSheetNameSegment_(displayName, 18);
+  var emailPrefix = safeSheetNameSegment_(String(gmail || '').split('@')[0], 12);
+  var base = 'Watchlist_' + namePart + '_' + emailPrefix;
+  if (!ss || !ss.getSheetByName(base)) return base;
+  var n = 2;
+  while (n < 100 && ss.getSheetByName(base + '_' + n)) {
+    n += 1;
+  }
+  return base + '_' + n;
+}
+
+function buildUserMoviesSheetName_(animeSheetName) {
+  if (!animeSheetName || animeSheetName === APP_CONFIG.SHEET_NAME) {
+    return APP_CONFIG.MOVIES_SHEET_NAME || 'Movies Watchlist';
+  }
+  return 'Movies_' + String(animeSheetName).replace(/^Watchlist_/, '');
+}
+
+function ensureAppUsersSheet_(ss, createIfMissing) {
+  if (!ss) return null;
+  var tabName = APP_CONFIG.APP_USERS_SHEET_NAME || 'App Users';
+  var sheet = ss.getSheetByName(tabName);
+  if (!sheet && createIfMissing !== false) {
+    sheet = ss.insertSheet(tabName);
+    sheet.getRange(1, 1, 1, APP_USERS_HEADERS_.length).setValues([APP_USERS_HEADERS_]);
+    if (typeof sheet.setFrozenRows === 'function') sheet.setFrozenRows(1);
+    try {
+      var hdr = sheet.getRange(1, 1, 1, APP_USERS_HEADERS_.length);
+      if (typeof hdr.setFontWeight === 'function') hdr.setFontWeight('bold');
+    } catch (_hdrErr) {}
+    try {
+      if (typeof sheet.hideSheet === 'function') sheet.hideSheet();
+    } catch (_hideErr) {}
+  }
+  return sheet || null;
+}
+
+function readAppUsersRows_(ss, createIfMissing) {
+  var sheet = ensureAppUsersSheet_(ss, createIfMissing !== false);
+  if (!sheet) return { sheet: null, rows: [] };
+  var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+  if (lastRow < 2) return { sheet: sheet, rows: [] };
+  var values = sheet.getRange(2, 1, lastRow - 1, APP_USERS_HEADERS_.length).getDisplayValues();
+  var rows = [];
+  for (var i = 0; i < values.length; i++) {
+    var r = values[i];
+    var gmail = normalizeEmail_(r[0]);
+    if (!gmail) continue;
+    rows.push({
+      rowNumber: 2 + i,
+      gmail: gmail,
+      displayName: String(r[1] || '').trim(),
+      role: String(r[2] || 'user').trim().toLowerCase() === 'admin' ? 'admin' : 'user',
+      status: String(r[3] || 'Active').trim().toLowerCase() === 'blocked' ? 'Blocked' : 'Active',
+      sheetName: String(r[4] || '').trim(),
+      sessionHash: String(r[5] || '').trim(),
+      sessionExpiresAt: String(r[6] || '').trim(),
+      createdAt: String(r[7] || '').trim(),
+      lastActiveAt: String(r[8] || '').trim(),
+    });
+  }
+  return { sheet: sheet, rows: rows };
+}
+
+function sanitizePublicUser_(row) {
+  if (!row) return null;
+  return {
+    gmail: row.gmail,
+    displayName: row.displayName || row.gmail.split('@')[0],
+    role: row.role === 'admin' ? 'admin' : 'user',
+    status: row.status === 'Blocked' ? 'Blocked' : 'Active',
+    sheetName: row.sheetName || '',
+    createdAt: row.createdAt || '',
+    lastActiveAt: row.lastActiveAt || '',
+  };
+}
+
+function findAppUserByGmail_(ss, gmail, createIfMissing) {
+  var target = normalizeEmail_(gmail);
+  if (!target) return { sheet: null, row: null };
+  var reg = readAppUsersRows_(ss, createIfMissing);
+  for (var i = 0; i < reg.rows.length; i++) {
+    if (reg.rows[i].gmail === target) {
+      return { sheet: reg.sheet, row: reg.rows[i] };
+    }
+  }
+  return { sheet: reg.sheet, row: null };
+}
+
+function findAppUserBySessionHash_(ss, sessionHash) {
+  if (!sessionHash) return { sheet: null, row: null };
+  var reg = readAppUsersRows_(ss, false);
+  for (var i = 0; i < reg.rows.length; i++) {
+    var candidate = reg.rows[i].sessionHash;
+    if (candidate && constantTimeEqualStr_(candidate, sessionHash)) {
+      return { sheet: reg.sheet, row: reg.rows[i] };
+    }
+  }
+  return { sheet: reg.sheet, row: null };
+}
+
+function writeAppUserRow_(sheet, rowNumber, rec) {
+  var values = [[
+    normalizeEmail_(rec.gmail),
+    String(rec.displayName || '').trim(),
+    rec.role === 'admin' ? 'admin' : 'user',
+    rec.status === 'Blocked' ? 'Blocked' : 'Active',
+    String(rec.sheetName || '').trim(),
+    String(rec.sessionHash || '').trim(),
+    String(rec.sessionExpiresAt || '').trim(),
+    String(rec.createdAt || '').trim(),
+    String(rec.lastActiveAt || '').trim(),
+  ]];
+  sheet.getRange(rowNumber, 1, 1, APP_USERS_HEADERS_.length).setValues(values);
+}
+
+function upsertAppUser_(ss, rec) {
+  var found = findAppUserByGmail_(ss, rec.gmail, true);
+  var sheet = found.sheet;
+  if (!sheet) {
+    throw makeError_("Unable to access 'App Users' registry tab.", 'configuration_error', 500);
+  }
+  var nowIso = new Date().toISOString();
+  var targetRow = found.row
+    ? found.row.rowNumber
+    : Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+  var merged = {
+    gmail: normalizeEmail_(rec.gmail),
+    displayName: rec.displayName !== undefined ? rec.displayName : (found.row ? found.row.displayName : ''),
+    role: rec.role !== undefined ? rec.role : (found.row ? found.row.role : 'user'),
+    status: rec.status !== undefined ? rec.status : (found.row ? found.row.status : 'Active'),
+    sheetName: rec.sheetName !== undefined ? rec.sheetName : (found.row ? found.row.sheetName : ''),
+    sessionHash: rec.sessionHash !== undefined ? rec.sessionHash : (found.row ? found.row.sessionHash : ''),
+    sessionExpiresAt: rec.sessionExpiresAt !== undefined ? rec.sessionExpiresAt : (found.row ? found.row.sessionExpiresAt : ''),
+    createdAt: (found.row && found.row.createdAt) || rec.createdAt || nowIso,
+    lastActiveAt: rec.lastActiveAt !== undefined ? rec.lastActiveAt : nowIso,
+  };
+  writeAppUserRow_(sheet, targetRow, merged);
+  merged.rowNumber = targetRow;
+  return merged;
+}
+
+/**
+ * Provisions a clean per-user watchlist tab inside the same workbook:
+ * clones ONLY KPI formulas (Row 5), headers (Row 8), and F/G formula templates (Rows 9-77).
+ * NEVER copies the admin's personal anime records or B9 cover image formulas.
+ */
+function provisionUserWatchlistTab_(ss, displayName, gmail) {
+  var sourceSheet = ss.getSheetByName(APP_CONFIG.SHEET_NAME);
+  if (!sourceSheet) {
+    throw makeError_("Template worksheet '" + APP_CONFIG.SHEET_NAME + "' not found.", 'configuration_error', 503);
+  }
+  var newSheetName = buildUniqueUserSheetName_(ss, displayName, gmail);
+  var targetSheet = ss.insertSheet(newSheetName);
+
+  // Copy header row (Row 8) and KPI formulas (Row 5) labels/structure without anime rows
+  try {
+    var headers = sourceSheet.getRange(APP_CONFIG.HEADER_ROW, 1, 1, 16).getValues();
+    targetSheet.getRange(APP_CONFIG.HEADER_ROW, 1, 1, 16).setValues(headers);
+    if (typeof targetSheet.setFrozenRows === 'function') {
+      targetSheet.setFrozenRows(APP_CONFIG.HEADER_ROW);
+    }
+  } catch (_hdrErr) {}
+
+  // Copy Row 5 KPI formulas and Row 4 labels safely
+  try {
+    var r4 = sourceSheet.getRange(4, 1, 1, 10).getDisplayValues();
+    targetSheet.getRange(4, 1, 1, 10).setValues(r4);
+    var r5Formulas = sourceSheet.getRange(5, 1, 1, 10).getFormulas();
+    if (r5Formulas && r5Formulas[0]) {
+      for (var kc = 0; kc < r5Formulas[0].length; kc++) {
+        if (r5Formulas[0][kc]) {
+          targetSheet.getRange(5, kc + 1).setFormula(r5Formulas[0][kc]);
+        }
+      }
+    }
+  } catch (_kpiErr) {}
+
+  // Clone Row 9 F (progress %) and G (sparkline) formula templates down to Rows 9-77
+  var templateF = '';
+  var templateG = '';
+  try {
+    var fg = sourceSheet.getRange(APP_CONFIG.MIN_RECORD_ROW, 6, 1, 2).getFormulas()[0] || [];
+    templateF = String(fg[0] || '').trim();
+    templateG = String(fg[1] || '').trim();
+  } catch (_fgReadErr) {}
+
+  var numRows = APP_CONFIG.MAX_RECORD_ROW - APP_CONFIG.MIN_RECORD_ROW + 1;
+  var fCol = [];
+  var gCol = [];
+  for (var i = 0; i < numRows; i++) {
+    var rn = APP_CONFIG.MIN_RECORD_ROW + i;
+    var fFormula = templateF
+      ? shiftRowFormula_(templateF, APP_CONFIG.MIN_RECORD_ROW, rn)
+      : '=IF(E' + rn + '>0, MIN(1, D' + rn + '/E' + rn + '), 0)';
+    var gFormula = templateG
+      ? shiftRowFormula_(templateG, APP_CONFIG.MIN_RECORD_ROW, rn)
+      : '=IF(E' + rn + '>0, SPARKLINE(D' + rn + ', {"charttype","bar";"max",E' + rn + ';"color1","#22d3ee"}), "")';
+    fCol.push([fFormula]);
+    gCol.push([gFormula]);
+  }
+  try {
+    var fRange = targetSheet.getRange(APP_CONFIG.MIN_RECORD_ROW, 6, numRows, 1);
+    if (typeof fRange.setFormulas === 'function') fRange.setFormulas(fCol);
+    else {
+      for (var fi = 0; fi < numRows; fi++) {
+        targetSheet.getRange(APP_CONFIG.MIN_RECORD_ROW + fi, 6).setFormula(fCol[fi][0]);
+      }
+    }
+    if (typeof fRange.setNumberFormat === 'function') fRange.setNumberFormat('0.0%');
+
+    var gRange = targetSheet.getRange(APP_CONFIG.MIN_RECORD_ROW, 7, numRows, 1);
+    if (typeof gRange.setFormulas === 'function') gRange.setFormulas(gCol);
+    else {
+      for (var gi = 0; gi < numRows; gi++) {
+        targetSheet.getRange(APP_CONFIG.MIN_RECORD_ROW + gi, 7).setFormula(gCol[gi][0]);
+      }
+    }
+  } catch (_fgWriteErr) {}
+
+  // Title banner in A1
+  try {
+    targetSheet.getRange(1, 1).setValue(displayName + "'s Anime Watchlist");
+  } catch (_titleErr) {}
+
+  return newSheetName;
+}
+
+/**
+ * Verifies a Google Sign-In ID token strictly server-side using Google's tokeninfo endpoint.
+ * Validates HTTP 200, email_verified === true, iss, exp, and aud against GOOGLE_CLIENT_ID.
+ * Never trusts any client-supplied email string.
+ */
+function verifyGoogleIdToken_(idToken) {
+  var token = String(idToken === null || idToken === undefined ? '' : idToken).trim();
+  if (!token || token.split('.').length !== 3) {
+    throw makeError_('Invalid Google Sign-In ID token format.', 'unauthorized', 401);
+  }
+  var allowedAudiences = getConfiguredGoogleClientIds_();
+  if (allowedAudiences.length === 0) {
+    throw makeError_(
+      'GOOGLE_CLIENT_ID is not configured in Apps Script PropertiesService.',
+      'configuration_error',
+      503
+    );
+  }
+
+  var resp;
+  try {
+    resp = UrlFetchApp.fetch(
+      'https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token),
+      { muteHttpExceptions: true }
+    );
+  } catch (err) {
+    throw makeError_(
+      'Unable to verify Google Sign-In token: ' + (err && err.message ? err.message : String(err)),
+      'upstream_error',
+      502
+    );
+  }
+
+  var status = typeof resp.getResponseCode === 'function' ? resp.getResponseCode() : 500;
+  if (status !== 200) {
+    throw makeError_('Google Sign-In token rejected by Google (HTTP ' + status + ').', 'unauthorized', 401);
+  }
+
+  var info;
+  try {
+    info = JSON.parse(String(resp.getContentText() || '{}'));
+  } catch (_parseErr) {
+    throw makeError_('Malformed tokeninfo response from Google.', 'upstream_error', 502);
+  }
+
+  var iss = String(info.iss || '').trim();
+  if (iss !== 'https://accounts.google.com' && iss !== 'accounts.google.com') {
+    throw makeError_('Invalid Google token issuer.', 'unauthorized', 401);
+  }
+
+  var aud = String(info.aud || '').trim();
+  var audMatch = false;
+  for (var i = 0; i < allowedAudiences.length; i++) {
+    if (constantTimeEqualStr_(aud, allowedAudiences[i])) {
+      audMatch = true;
+      break;
+    }
+  }
+  if (!audMatch) {
+    throw makeError_('Google token audience does not match GOOGLE_CLIENT_ID.', 'forbidden', 403);
+  }
+
+  var expSec = Number(info.exp || 0);
+  if (!expSec || !isFinite(expSec) || expSec * 1000 <= Date.now()) {
+    throw makeError_('Google Sign-In token has expired. Please sign in again.', 'unauthorized', 401);
+  }
+
+  var emailVerified = info.email_verified === true || String(info.email_verified || '').toLowerCase() === 'true';
+  if (!emailVerified) {
+    throw makeError_('Google account email is not verified.', 'forbidden', 403);
+  }
+
+  var gmail = normalizeEmail_(info.email);
+  if (!gmail || gmail.indexOf('@') === -1) {
+    throw makeError_('Google token did not include a verified email address.', 'unauthorized', 401);
+  }
+
+  return {
+    gmail: gmail,
+    googleName: String(info.name || info.given_name || '').trim(),
+    picture: String(info.picture || '').trim(),
+  };
+}
+
+function issueSessionForUser_(ss, userRec) {
+  var sessionToken = generateOpaqueSessionToken_();
+  var sessionHash = sha256Hex_(sessionToken);
+  var ttlDays = Number(APP_CONFIG.SESSION_TTL_DAYS || 30);
+  var expiresAt = new Date(Date.now() + ttlDays * 24 * 60 * 60 * 1000).toISOString();
+  var nowIso = new Date().toISOString();
+
+  var saved = upsertAppUser_(ss, Object.assign({}, userRec, {
+    sessionHash: sessionHash,
+    sessionExpiresAt: expiresAt,
+    lastActiveAt: nowIso,
+  }));
+
+  return {
+    sessionToken: sessionToken,
+    expiresAt: expiresAt,
+    user: sanitizePublicUser_(saved),
+  };
+}
+
+function handleGetAuthConfig_() {
+  var clientIds = getConfiguredGoogleClientIds_();
+  var hasMobileKey = false;
+  try {
+    if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function') {
+      hasMobileKey = Boolean(
+        String(PropertiesService.getScriptProperties().getProperty(APP_CONFIG.MOBILE_API_KEY_PROP || 'MOBILE_API_KEY') || '').trim()
+      );
+    }
+  } catch (_err) {}
+  return {
+    ok: true,
+    success: true,
+    googleClientId: clientIds[0] || '',
+    hasGoogleClientId: clientIds.length > 0,
+    authRequired: clientIds.length > 0 || hasMobileKey,
+  };
+}
+
+function handleAuthGoogleSignIn_(payload) {
+  var p = payload || {};
+  var verified = verifyGoogleIdToken_(p.idToken || p.credential || '');
+  var adminEmail = getAdminEmail_();
+  var isAdmin = Boolean(adminEmail && constantTimeEqualStr_(verified.gmail, adminEmail));
+
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) {
+      throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+    }
+    var found = findAppUserByGmail_(ss, verified.gmail, true);
+    var existing = found.row;
+
+    if (!isAdmin && existing && existing.status === 'Blocked') {
+      throw makeError_('Access restricted by admin.', 'blocked', 403);
+    }
+
+    if (isAdmin) {
+      var adminIssued = issueSessionForUser_(ss, {
+        gmail: verified.gmail,
+        displayName: (existing && existing.displayName) || verified.googleName || 'Admin',
+        role: 'admin',
+        status: 'Active',
+        sheetName: APP_CONFIG.SHEET_NAME,
+      });
+      return Object.assign({ ok: true, success: true, needsOnboarding: false }, adminIssued);
+    }
+
+    if (!existing || !existing.sheetName) {
+      return {
+        ok: true,
+        success: true,
+        needsOnboarding: true,
+        gmail: verified.gmail,
+        suggestedName: verified.googleName || verified.gmail.split('@')[0],
+        role: 'user',
+      };
+    }
+
+    var issued = issueSessionForUser_(ss, existing);
+    return Object.assign({ ok: true, success: true, needsOnboarding: false }, issued);
+  });
+}
+
+function handleAuthCompleteOnboarding_(payload) {
+  var p = payload || {};
+  var verified = verifyGoogleIdToken_(p.idToken || p.credential || '');
+  var displayName = sanitizeDisplayName_(p.displayName || p.name || '');
+  var adminEmail = getAdminEmail_();
+  var isAdmin = Boolean(adminEmail && constantTimeEqualStr_(verified.gmail, adminEmail));
+
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) {
+      throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+    }
+    var found = findAppUserByGmail_(ss, verified.gmail, true);
+    var existing = found.row;
+
+    if (!isAdmin && existing && existing.status === 'Blocked') {
+      throw makeError_('Access restricted by admin.', 'blocked', 403);
+    }
+
+    var targetSheetName = isAdmin
+      ? APP_CONFIG.SHEET_NAME
+      : (existing && existing.sheetName) || provisionUserWatchlistTab_(ss, displayName, verified.gmail);
+
+    var issued = issueSessionForUser_(ss, {
+      gmail: verified.gmail,
+      displayName: displayName,
+      role: isAdmin ? 'admin' : 'user',
+      status: 'Active',
+      sheetName: targetSheetName,
+    });
+    return Object.assign({ ok: true, success: true, needsOnboarding: false }, issued);
+  });
+}
+
+function handleAuthSignOut_(e, payload) {
+  var token = extractSessionToken_(e, payload);
+  if (!token) return { ok: true, success: true };
+  var hash = sha256Hex_(token);
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) return { ok: true, success: true };
+    var found = findAppUserBySessionHash_(ss, hash);
+    if (found.row && found.sheet) {
+      writeAppUserRow_(found.sheet, found.row.rowNumber, Object.assign({}, found.row, {
+        sessionHash: '',
+        sessionExpiresAt: '',
+        lastActiveAt: new Date().toISOString(),
+      }));
+    }
+    return { ok: true, success: true };
+  });
+}
+
+function touchUserLastActiveThrottled_(sheet, row) {
+  if (!sheet || !row) return;
+  try {
+    var cacheKey = 'omniverse:lastactive:' + sha256Hex_(row.gmail).slice(0, 16);
+    if (typeof CacheService !== 'undefined') {
+      var cache = CacheService.getScriptCache();
+      if (cache.get(cacheKey)) return;
+      cache.put(cacheKey, '1', 300);
+    }
+    var nowIso = new Date().toISOString();
+    sheet.getRange(row.rowNumber, 9).setValue(nowIso);
+  } catch (_err) {}
+}
+
+function enforceWriteRateLimit_(action) {
+  if (!RATE_LIMITED_WRITE_ACTIONS_[action]) return;
+  try {
+    if (typeof CacheService === 'undefined') return;
+    var cache = CacheService.getScriptCache();
+    var uk = getCurrentUserKey_();
+    var bucket = Math.floor(Date.now() / ((APP_CONFIG.WRITE_RATE_LIMIT_WINDOW_SEC || 60) * 1000));
+    var key = 'omniverse:rl:' + uk + ':' + bucket;
+    var maxWrites = isCurrentUserAdmin_()
+      ? (APP_CONFIG.WRITE_RATE_LIMIT_MAX || 30) * 2
+      : (APP_CONFIG.WRITE_RATE_LIMIT_MAX || 30);
+    var cur = parseInt(cache.get(key) || '0', 10) || 0;
+    if (cur >= maxWrites) {
+      throw makeError_(
+        'Too many updates in a short time. Please wait a moment and retry.',
+        'rate_limited',
+        429
+      );
+    }
+    cache.put(key, String(cur + 1), APP_CONFIG.WRITE_RATE_LIMIT_WINDOW_SEC || 60);
+  } catch (err) {
+    if (err && err.code === 'rate_limited') throw err;
+  }
+}
+
+function resolveRequestAuth_(e, payloadOrParams, action) {
+  if (PUBLIC_AUTH_ACTIONS_[action]) {
+    return null;
+  }
+
+  var sessionToken = extractSessionToken_(e, payloadOrParams);
+  if (sessionToken) {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) {
+      throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+    }
+    var sessionHash = sha256Hex_(sessionToken);
+    var found = findAppUserBySessionHash_(ss, sessionHash);
+    if (!found.row) {
+      throw makeError_('Session invalid or revoked. Please sign in again.', 'unauthorized', 403);
+    }
+    var userRow = found.row;
+    if (userRow.role !== 'admin' && userRow.status === 'Blocked') {
+      // Immediately clear sessionHash so any active or copied token dies permanently
+      try {
+        writeAppUserRow_(found.sheet, userRow.rowNumber, Object.assign({}, userRow, {
+          sessionHash: '',
+          sessionExpiresAt: '',
+          lastActiveAt: new Date().toISOString(),
+        }));
+      } catch (_clrErr) {}
+      throw makeError_('Access restricted by admin.', 'blocked', 403);
+    }
+    var expMs = Date.parse(userRow.sessionExpiresAt || '');
+    if (!expMs || !isFinite(expMs) || expMs <= Date.now()) {
+      throw makeError_('Session expired. Please sign in again.', 'session_expired', 403);
+    }
+    touchUserLastActiveThrottled_(found.sheet, userRow);
+
+    var isAdmin = userRow.role === 'admin';
+    var resolvedSheetName = isAdmin ? APP_CONFIG.SHEET_NAME : userRow.sheetName;
+    if (!resolvedSheetName) {
+      throw makeError_('User watchlist tab is not provisioned.', 'forbidden', 403);
+    }
+    return {
+      authenticated: true,
+      method: 'google_session',
+      gmail: userRow.gmail,
+      displayName: userRow.displayName || userRow.gmail.split('@')[0],
+      role: isAdmin ? 'admin' : 'user',
+      status: 'Active',
+      sheetName: resolvedSheetName,
+      moviesSheetName: buildUserMoviesSheetName_(resolvedSheetName),
+      userKey: isAdmin ? 'admin' : sha256Hex_(userRow.gmail).slice(0, 12),
+    };
+  }
+
+  // Backward-compatible MOBILE_API_KEY path (always resolves strictly to Admin)
+  var propKey = APP_CONFIG.MOBILE_API_KEY_PROP || 'MOBILE_API_KEY';
+  var configuredKey = '';
+  try {
+    if (typeof PropertiesService !== 'undefined' && typeof PropertiesService.getScriptProperties === 'function') {
+      configuredKey = String(PropertiesService.getScriptProperties().getProperty(propKey) || '').trim();
+    }
+  } catch (_err) {}
+
+  var providedKey = extractMobileApiKey_(e, payloadOrParams);
+  if (configuredKey) {
+    if (!providedKey) {
+      throw makeError_('Unauthorized: sign in with Google or provide MOBILE_API_KEY.', 'unauthorized', 401);
+    }
+    if (!constantTimeEqualStr_(providedKey, configuredKey)) {
+      throw makeError_('Forbidden: invalid API key.', 'forbidden', 403);
+    }
+    return {
+      authenticated: true,
+      method: 'mobile_api_key',
+      gmail: getAdminEmail_() || 'admin',
+      displayName: 'Admin',
+      role: 'admin',
+      status: 'Active',
+      sheetName: APP_CONFIG.SHEET_NAME,
+      moviesSheetName: APP_CONFIG.MOVIES_SHEET_NAME || 'Movies Watchlist',
+      userKey: 'admin',
+    };
+  }
+
+  // If GOOGLE_CLIENT_ID is set (multi-user mode) without MOBILE_API_KEY, require Google Sign-In
+  if (getConfiguredGoogleClientIds_().length > 0) {
+    throw makeError_('Unauthorized: please sign in with Google.', 'unauthorized', 401);
+  }
+
+  return {
+    authenticated: true,
+    method: 'open_dev',
+    gmail: getAdminEmail_() || 'admin',
+    displayName: 'Admin',
+    role: 'admin',
+    status: 'Active',
+    sheetName: APP_CONFIG.SHEET_NAME,
+    moviesSheetName: APP_CONFIG.MOVIES_SHEET_NAME || 'Movies Watchlist',
+    userKey: 'admin',
+  };
+}
+
+function listAppUsers() {
+  requireAdmin_('listAppUsers');
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) {
+    throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+  }
+  var reg = readAppUsersRows_(ss, true);
+  return {
+    ok: true,
+    success: true,
+    sheetName: APP_CONFIG.APP_USERS_SHEET_NAME || 'App Users',
+    users: reg.rows.map(sanitizePublicUser_),
+  };
+}
+
+function setUserAccessStatus(gmail, status) {
+  requireAdmin_('setUserAccessStatus');
+  var targetEmail = normalizeEmail_(gmail);
+  if (!targetEmail || targetEmail.indexOf('@') === -1) {
+    throw makeError_('Provide a valid user Gmail address.', 'validation_rule_error', 422);
+  }
+  var cleanStatus = String(status || '').trim().toLowerCase();
+  if (cleanStatus !== 'active' && cleanStatus !== 'blocked') {
+    throw makeError_("Status must be 'Active' or 'Blocked'.", 'validation_rule_error', 422);
+  }
+  var normalizedStatus = cleanStatus === 'blocked' ? 'Blocked' : 'Active';
+  var adminEmail = getAdminEmail_();
+  if (normalizedStatus === 'Blocked' && adminEmail && constantTimeEqualStr_(targetEmail, adminEmail)) {
+    throw makeError_('Admin account cannot be blocked.', 'validation_rule_error', 422);
+  }
+
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) {
+      throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
+    }
+    var found = findAppUserByGmail_(ss, targetEmail, true);
+    if (!found.row) {
+      throw makeError_("User '" + targetEmail + "' not found in App Users.", 'not_found', 404);
+    }
+    if (found.row.role === 'admin' && normalizedStatus === 'Blocked') {
+      throw makeError_('Admin account cannot be blocked.', 'validation_rule_error', 422);
+    }
+
+    // Block clears sessionHash immediately (kills active/copied tokens) WITHOUT deleting user's tab
+    var updatedRec = Object.assign({}, found.row, {
+      status: normalizedStatus,
+      sessionHash: normalizedStatus === 'Blocked' ? '' : found.row.sessionHash,
+      sessionExpiresAt: normalizedStatus === 'Blocked' ? '' : found.row.sessionExpiresAt,
+      lastActiveAt: new Date().toISOString(),
+    });
+    writeAppUserRow_(found.sheet, found.row.rowNumber, updatedRec);
+    return {
+      ok: true,
+      success: true,
+      user: sanitizePublicUser_(updatedRec),
+      message:
+        normalizedStatus === 'Blocked'
+          ? 'Blocked ' + targetEmail + ' and revoked active sessions (tab preserved).'
+          : 'Unblocked ' + targetEmail + '. Previous watchlist tab access restored.',
+    };
+  });
+}
+
 /**
  * Serves the existing HTML tracker when visited directly in a browser, OR
  * returns structured JSON when `?mode=json` or `?action=...` is provided.
@@ -1862,12 +2748,20 @@ function doGet(e) {
   var params = (e && e.parameter) ? e.parameter : {};
   var wantsJson = String(params.mode || '').toLowerCase() === 'json' || Boolean(params.action);
   if (wantsJson) {
+    var prevCtx = AUTH_CONTEXT_;
     try {
-      verifyMobileApiKey_(e, params);
       var action = String(params.action || 'diagnostics').trim();
+      AUTH_CONTEXT_ = resolveRequestAuth_(e, params, action);
+      if (ADMIN_ONLY_ACTIONS_[action]) requireAdmin_(action);
+      enforceWriteRateLimit_(action);
+      if (action === 'authSignOut') {
+        return jsonOutput_(handleAuthSignOut_(e, params));
+      }
       return jsonOutput_(dispatchAction_(action, params));
     } catch (err) {
       return jsonErrorOutput_(err);
+    } finally {
+      AUTH_CONTEXT_ = prevCtx;
     }
   }
   return renderHtmlTracker_(e);
@@ -1877,16 +2771,24 @@ function doGet(e) {
  * JSON/Form POST bridge consumed by Python FastAPI backend and Capacitor mobile app.
  */
 function doPost(e) {
+  var prevCtx = AUTH_CONTEXT_;
   try {
     var payload = parsePostPayload_(e);
-    verifyMobileApiKey_(e, payload);
     var action = String(payload.action || '').trim();
     if (!action) {
       throw makeError_("Missing required 'action' field in POST payload.", 'validation_rule_error', 422);
     }
+    AUTH_CONTEXT_ = resolveRequestAuth_(e, payload, action);
+    if (ADMIN_ONLY_ACTIONS_[action]) requireAdmin_(action);
+    enforceWriteRateLimit_(action);
+    if (action === 'authSignOut') {
+      return jsonOutput_(handleAuthSignOut_(e, payload));
+    }
     return jsonOutput_(dispatchAction_(action, payload));
   } catch (err) {
     return jsonErrorOutput_(err);
+  } finally {
+    AUTH_CONTEXT_ = prevCtx;
   }
 }
 
@@ -1948,6 +2850,36 @@ function dispatchAction_(action, payload) {
     return (args && args[0] && typeof args[0] === 'object') ? args[0] : (payload || {});
   };
   switch (action) {
+    case 'getAuthConfig':
+      return handleGetAuthConfig_();
+    case 'authGoogleSignIn':
+    case 'googleSignIn':
+      return handleAuthGoogleSignIn_(argObj());
+    case 'authCompleteOnboarding':
+    case 'completeOnboarding':
+      return handleAuthCompleteOnboarding_(argObj());
+    case 'authMe':
+    case 'getSessionInfo':
+      return {
+        ok: true,
+        success: true,
+        user: AUTH_CONTEXT_
+          ? {
+              gmail: AUTH_CONTEXT_.gmail,
+              displayName: AUTH_CONTEXT_.displayName,
+              role: AUTH_CONTEXT_.role,
+              status: AUTH_CONTEXT_.status,
+              sheetName: AUTH_CONTEXT_.sheetName,
+            }
+          : { gmail: getAdminEmail_() || 'admin', displayName: 'Admin', role: 'admin', status: 'Active', sheetName: APP_CONFIG.SHEET_NAME },
+      };
+    case 'listAppUsers':
+      return listAppUsers();
+    case 'setUserAccessStatus':
+      return setUserAccessStatus(
+        args ? args[0] : (payload && payload.gmail),
+        args ? args[1] : (payload && payload.status)
+      );
     case 'ping':
     case 'mobilePing':
       return {
@@ -1955,6 +2887,8 @@ function dispatchAction_(action, payload) {
         success: true,
         app: 'Lucifer Omniverse',
         authenticated: true,
+        role: AUTH_CONTEXT_ ? AUTH_CONTEXT_.role : 'admin',
+        sheetName: AUTH_CONTEXT_ ? AUTH_CONTEXT_.sheetName : APP_CONFIG.SHEET_NAME,
         timestamp: new Date().toISOString(),
       };
     case 'bootstrap':
@@ -2162,10 +3096,14 @@ function getAnimeSheet_() {
   if (!ss) {
     throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
   }
-  var sheet = ss.getSheetByName(OMNIVERSE_CONFIG.ANIME_SHEET_TAB);
+  // Strictly resolve target tab from server-side AUTH_CONTEXT_ (never client payload)
+  var targetTab = (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'user' && AUTH_CONTEXT_.sheetName)
+    ? AUTH_CONTEXT_.sheetName
+    : OMNIVERSE_CONFIG.ANIME_SHEET_TAB;
+  var sheet = ss.getSheetByName(targetTab);
   if (!sheet) {
     throw makeError_(
-      "Worksheet '" + OMNIVERSE_CONFIG.ANIME_SHEET_TAB + "' not found.",
+      "Worksheet '" + targetTab + "' not found.",
       'configuration_error',
       503
     );
@@ -2178,10 +3116,20 @@ function handleBootstrap_(options) {
   if (!bypassCache) {
     var cachedBoot = SheetCacheService.getBootstrap();
     if (cachedBoot && Array.isArray(cachedBoot.records)) {
-      var cachedUws = reconcileUserWatchStateWithRecords_(getUserWatchState(), cachedBoot.records, USER_WATCH_STATE_KEY);
+      var cachedUws = reconcileUserWatchStateWithRecords_(getUserWatchState(), cachedBoot.records, scopedPropKey_(USER_WATCH_STATE_KEY));
+      var cachedUser = AUTH_CONTEXT_
+        ? {
+            gmail: AUTH_CONTEXT_.gmail,
+            displayName: AUTH_CONTEXT_.displayName,
+            role: AUTH_CONTEXT_.role,
+            status: AUTH_CONTEXT_.status,
+            sheetName: AUTH_CONTEXT_.sheetName,
+          }
+        : cachedBoot.user;
       return Object.assign({}, cachedBoot, {
         cached: true,
         userWatchState: cachedUws,
+        user: cachedUser,
       });
     }
   }
@@ -2215,20 +3163,34 @@ function handleBootstrap_(options) {
   }
 
   var customListsByKey = {};
-  try {
-    customListsByKey = readCustomListsMap_(ctx.ss).byKey;
-  } catch (_customErr) {
-    customListsByKey = {};
+  if (isCurrentUserAdmin_()) {
+    try {
+      customListsByKey = readCustomListsMap_(ctx.ss).byKey;
+    } catch (_customErr) {
+      customListsByKey = {};
+    }
   }
 
   var metadataIdsByKey = {};
-  try {
-    metadataIdsByKey = readMetadataIdsMap_(ctx.ss).byKey;
-  } catch (_metaIdErr) {
-    metadataIdsByKey = {};
+  if (isCurrentUserAdmin_()) {
+    try {
+      metadataIdsByKey = readMetadataIdsMap_(ctx.ss).byKey;
+    } catch (_metaIdErr) {
+      metadataIdsByKey = {};
+    }
   }
 
-  var reconciledUws = reconcileUserWatchStateWithRecords_(getUserWatchState(), records, USER_WATCH_STATE_KEY);
+  var activeUser = AUTH_CONTEXT_
+    ? {
+        gmail: AUTH_CONTEXT_.gmail,
+        displayName: AUTH_CONTEXT_.displayName,
+        role: AUTH_CONTEXT_.role,
+        status: AUTH_CONTEXT_.status,
+        sheetName: AUTH_CONTEXT_.sheetName,
+      }
+    : { gmail: getAdminEmail_() || 'admin', displayName: 'Admin', role: 'admin', status: 'Active', sheetName: OMNIVERSE_CONFIG.ANIME_SHEET_TAB };
+
+  var reconciledUws = reconcileUserWatchStateWithRecords_(getUserWatchState(), records, scopedPropKey_(USER_WATCH_STATE_KEY));
   var result = {
     ok: true,
     domain: 'anime',
@@ -2238,6 +3200,7 @@ function handleBootstrap_(options) {
     custom_lists: customListsByKey,
     metadata_ids: metadataIdsByKey,
     userWatchState: reconciledUws,
+    user: activeUser,
     row_warnings: skippedBadRows,
     b9_rules_count: b9Rules.length,
     fetched_at: new Date().toISOString(),
@@ -3095,11 +4058,13 @@ function jsonOutput_(obj) {
 }
 
 function jsonErrorOutput_(err) {
+  var errCode = (err && err.code) || 'apps_script_error';
   return jsonOutput_({
     ok: false,
     success: false,
     error: err && err.message ? err.message : String(err),
-    error_code: (err && err.code) || 'apps_script_error',
+    code: errCode,
+    error_code: errCode,
     status_code: (err && err.statusCode) || 400,
     context: (err && err.context) || {},
   });
@@ -3117,6 +4082,18 @@ var WATCH_PROXY_PROPS = APP_CONFIG.WATCH_PROXY_PROPS;
  * Never logs or exposes the token in error messages.
  */
 function getWatchProxyConfig() {
+  // Never auto-grant admin's Cloudflare PROXY_TOKEN to non-admin Google users
+  if (!isCurrentUserAdmin_()) {
+    return {
+      success: true,
+      ok: true,
+      configured: false,
+      proxyUrl: '',
+      proxyToken: '',
+      hasToken: false,
+      restricted: true,
+    };
+  }
   try {
     var props = PropertiesService.getScriptProperties();
     var proxyUrl = String(props.getProperty(WATCH_PROXY_PROPS.URL_KEY) || '').trim();
@@ -3147,6 +4124,7 @@ function getWatchProxyConfig() {
  * Never logs or echoes the secret token in error messages.
  */
 function saveWatchProxyConfig(proxyUrl, proxyToken) {
+  requireAdmin_('saveWatchProxyConfig');
   try {
     var props = PropertiesService.getScriptProperties();
     var cleanUrl = String(proxyUrl || '').trim().replace(/[?#].*$/, '');
@@ -3495,22 +4473,22 @@ function reconcileUserWatchStateWithRecords_(uws, records, propKey) {
  * Reads per-user last-watched anime & player preferences from PropertiesService.getUserProperties().
  */
 function getUserWatchState() {
-  return readUserWatchState_(USER_WATCH_STATE_KEY, { isMovie: false });
+  return readUserWatchState_(scopedPropKey_(USER_WATCH_STATE_KEY), { isMovie: false });
 }
 
 /**
  * Merges and persists per-user last-watched anime & player preferences into PropertiesService.getUserProperties().
  */
 function saveUserWatchState(state) {
-  return writeUserWatchState_(USER_WATCH_STATE_KEY, state, { isMovie: false });
+  return writeUserWatchState_(scopedPropKey_(USER_WATCH_STATE_KEY), state, { isMovie: false });
 }
 
 function getMovieUserWatchState() {
-  return readUserWatchState_(MOVIE_WATCH_STATE_KEY, { isMovie: true });
+  return readUserWatchState_(scopedPropKey_(MOVIE_WATCH_STATE_KEY), { isMovie: true });
 }
 
 function saveMovieUserWatchState(state) {
-  return writeUserWatchState_(MOVIE_WATCH_STATE_KEY, state, { isMovie: true });
+  return writeUserWatchState_(scopedPropKey_(MOVIE_WATCH_STATE_KEY), state, { isMovie: true });
 }
 
 /**
@@ -3674,6 +4652,15 @@ function readCustomListsMap_(ss) {
 }
 
 function handleGetCustomLists_() {
+  if (!isCurrentUserAdmin_()) {
+    return {
+      ok: true,
+      sheet_name: 'Custom Lists',
+      tags_catalog: APP_CONFIG.CUSTOM_LIST_TAGS || [],
+      items: [],
+      byKey: {},
+    };
+  }
   var ctx = getAnimeSheet_();
   var data = readCustomListsMap_(ctx.ss);
   return {
@@ -3686,6 +4673,7 @@ function handleGetCustomLists_() {
 }
 
 function handleSetCustomTags_(payload) {
+  requireAdmin_('setCustomTags');
   var p = payload || {};
   var name = String(p.name || '').trim();
   if (!name) {
@@ -6819,7 +7807,7 @@ var MOVIES_SHEET_HEADERS_ = [
 function invalidateMoviesBootstrapCache_() {
   try {
     if (typeof CacheService !== 'undefined') {
-      CacheService.getScriptCache().remove(APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY);
+      CacheService.getScriptCache().remove(scopedCacheKey_(APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY));
     }
   } catch (_err) {}
 }
@@ -6832,7 +7820,7 @@ function getMoviesSheetCtx_(createIfMissing) {
   var sheet = ensureMoviesSheet_(ss, createIfMissing !== false);
   if (!sheet) {
     throw makeError_(
-      "Worksheet '" + APP_CONFIG.MOVIES_SHEET_NAME + "' not found.",
+      "Worksheet '" + ((AUTH_CONTEXT_ && AUTH_CONTEXT_.moviesSheetName) || APP_CONFIG.MOVIES_SHEET_NAME) + "' not found.",
       'configuration_error',
       503
     );
@@ -6842,7 +7830,9 @@ function getMoviesSheetCtx_(createIfMissing) {
 
 function ensureMoviesSheet_(ss, createIfMissing) {
   if (!ss) return null;
-  var name = APP_CONFIG.MOVIES_SHEET_NAME || 'Movies Watchlist';
+  var name = (AUTH_CONTEXT_ && AUTH_CONTEXT_.role === 'user' && AUTH_CONTEXT_.moviesSheetName)
+    ? AUTH_CONTEXT_.moviesSheetName
+    : (APP_CONFIG.MOVIES_SHEET_NAME || 'Movies Watchlist');
   var sheet = ss.getSheetByName(name);
   if (!sheet && createIfMissing !== false) {
     sheet = ss.insertSheet(name);
@@ -7031,7 +8021,7 @@ function getMoviesBootstrapData(options) {
     var bypassCache = Boolean(options && options.bypassCache);
     if (!bypassCache && typeof CacheService !== 'undefined') {
       try {
-        var rawCached = CacheService.getScriptCache().get(APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY);
+        var rawCached = CacheService.getScriptCache().get(scopedCacheKey_(APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY));
         if (rawCached) {
           var cachedBoot = JSON.parse(rawCached);
           if (cachedBoot && Array.isArray(cachedBoot.records)) {
@@ -7090,7 +8080,7 @@ function getMoviesBootstrapData(options) {
         var serialized = JSON.stringify(result);
         if (serialized.length <= APP_CONFIG.CACHE.MAX_BYTES) {
           CacheService.getScriptCache().put(
-            APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY,
+            scopedCacheKey_(APP_CONFIG.CACHE.MOVIES_BOOTSTRAP_KEY),
             serialized,
             APP_CONFIG.CACHE.BOOTSTRAP_TTL_SECONDS
           );
@@ -7395,6 +8385,17 @@ function readTmdbApiKey_() {
 }
 
 function getMovieProviderConfig() {
+  // Never expose admin TMDB_API_KEY to non-admin Google users; NetMirror works with zero key
+  if (!isCurrentUserAdmin_()) {
+    return {
+      ok: true,
+      success: true,
+      configured: false,
+      hasKey: false,
+      provider: 'netmirror',
+      restricted: true,
+    };
+  }
   try {
     var key = readTmdbApiKey_();
     return {
@@ -7417,6 +8418,7 @@ function getMovieProviderConfig() {
 }
 
 function saveMovieProviderConfig(tmdbApiKey) {
+  requireAdmin_('saveMovieProviderConfig');
   try {
     var props = PropertiesService.getScriptProperties();
     var propKey = APP_CONFIG.TMDB_API_KEY_PROP || 'TMDB_API_KEY';

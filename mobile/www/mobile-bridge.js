@@ -8,12 +8,18 @@
 (function (global) {
   'use strict';
 
+  // Public /exec endpoint only (NO admin/proxy/TMDB secrets ever stored in Git)
+  var DEFAULT_PUBLIC_EXEC_URL =
+    'https://script.google.com/macros/s/AKfycbz92hp85m9l2jA64MnFRMs2gtzLbU0mUQVaUedlg8nl1gtE7ay6IGN4cxfswFAd1Jb1Kg/exec';
+
   var STORAGE_KEYS = {
     EXEC_URL: 'lucifer_mobile_exec_url',
     API_KEY: 'lucifer_mobile_api_key',
     PROXY_URL: 'lucifer_mobile_proxy_url',
     PROXY_TOKEN: 'lucifer_mobile_proxy_token',
     TMDB_API_KEY: 'lucifer_mobile_tmdb_api_key',
+    SESSION_TOKEN: 'lucifer_mobile_session_token',
+    USER_PROFILE: 'lucifer_mobile_user_profile',
   };
 
   var ALL_SETTING_KEYS = [
@@ -22,6 +28,8 @@
     STORAGE_KEYS.PROXY_URL,
     STORAGE_KEYS.PROXY_TOKEN,
     STORAGE_KEYS.TMDB_API_KEY,
+    STORAGE_KEYS.SESSION_TOKEN,
+    STORAGE_KEYS.USER_PROFILE,
   ];
 
   var _pluginOverrides = null;
@@ -259,9 +267,57 @@
     return writeSetting(STORAGE_KEYS.TMDB_API_KEY, '');
   }
 
+  function getSessionToken() {
+    return readSetting(STORAGE_KEYS.SESSION_TOKEN);
+  }
+
+  function getUserProfile() {
+    var raw = readSetting(STORAGE_KEYS.USER_PROFILE);
+    if (!raw) return null;
+    try {
+      var parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_err) {
+      return null;
+    }
+  }
+
+  function getSession() {
+    var token = getSessionToken();
+    var user = getUserProfile();
+    return {
+      sessionToken: token,
+      user: user,
+      hasSession: Boolean(token),
+      isAdmin: Boolean(user && user.role === 'admin'),
+    };
+  }
+
+  function saveSession(token, user) {
+    var cleanToken = String(token || '').trim();
+    writeSetting(STORAGE_KEYS.SESSION_TOKEN, cleanToken);
+    writeSetting(STORAGE_KEYS.USER_PROFILE, user && typeof user === 'object' ? JSON.stringify(user) : '');
+    return getSession();
+  }
+
+  function clearSession() {
+    writeSetting(STORAGE_KEYS.SESSION_TOKEN, '');
+    writeSetting(STORAGE_KEYS.USER_PROFILE, '');
+    return getSession();
+  }
+
+  function getEffectiveAuthExecUrl(overrideUrl) {
+    var clean = String(overrideUrl || '').trim();
+    if (isValidExecUrl(clean)) return clean;
+    var cfg = getConfig();
+    if (cfg.configured) return cfg.execUrl;
+    return DEFAULT_PUBLIC_EXEC_URL;
+  }
+
   function getAllSettings() {
     var cfg = getConfig();
     var proxy = getProxyConfig();
+    var session = getSession();
     return {
       execUrl: cfg.execUrl,
       apiKey: cfg.apiKey,
@@ -270,6 +326,8 @@
       proxyToken: proxy.proxyToken,
       proxyConfigured: proxy.configured,
       tmdbApiKey: getTmdbKey(),
+      hasSession: session.hasSession,
+      user: session.user,
     };
   }
 
@@ -283,7 +341,7 @@
     return Boolean(getPlugin('CapacitorHttp') && global && global.androidBridge);
   }
 
-  function buildRequestPayload(fnName, args, apiKey) {
+  function buildRequestPayload(fnName, args, apiKey, sessionToken) {
     var argList = Array.isArray(args) ? args : [];
     var payload = {
       action: String(fnName || '').trim(),
@@ -296,6 +354,9 @@
           payload[k] = obj[k];
         }
       });
+    }
+    if (sessionToken) {
+      payload.sessionToken = sessionToken;
     }
     if (apiKey) {
       payload.apiKey = apiKey;
@@ -339,10 +400,26 @@
     var effectiveStatus = Number(data.status_code || statusCode || 200);
     if (data.ok === false || data.success === false) {
       var errMsg = String(data.error || 'Apps Script request failed.');
-      if (effectiveStatus === 401 || effectiveStatus === 403) {
-        throw new Error('Auth failed (' + effectiveStatus + '): ' + errMsg + ' Check MOBILE_API_KEY in ⚙ Settings.');
+      var errCode = String(data.code || data.error_code || '');
+      if (effectiveStatus === 401 || effectiveStatus === 403 || errCode === 'blocked') {
+        var authErr = new Error('Auth failed (' + effectiveStatus + '): ' + errMsg + ' Check MOBILE_API_KEY in ⚙ Settings.');
+        authErr.statusCode = effectiveStatus;
+        authErr.code = errCode || (effectiveStatus === 403 ? 'forbidden' : 'unauthorized');
+        if (errCode === 'blocked' || errCode === 'session_expired') {
+          authErr.message = errMsg;
+          clearSession();
+        }
+        if (global && typeof global.__omniverseOnAuthError === 'function') {
+          try {
+            global.__omniverseOnAuthError(authErr);
+          } catch (_cbErr) {}
+        }
+        throw authErr;
       }
-      throw new Error(errMsg);
+      var appErr = new Error(errMsg);
+      appErr.statusCode = effectiveStatus;
+      appErr.code = errCode;
+      throw appErr;
     }
     if (statusCode >= 400) {
       throw new Error('Apps Script HTTP ' + statusCode + ': ' + (data.error || 'Request failed.'));
@@ -699,6 +776,7 @@
 
   var MobileApiClient = {
     STORAGE_KEYS: STORAGE_KEYS,
+    DEFAULT_PUBLIC_EXEC_URL: DEFAULT_PUBLIC_EXEC_URL,
     isValidExecUrl: isValidExecUrl,
     ready: function () {
       return hydratePreferences(false);
@@ -707,6 +785,14 @@
     getConfig: getConfig,
     saveConfig: saveConfig,
     clearConfig: clearConfig,
+    getSession: getSession,
+    getSessionToken: getSessionToken,
+    getUserProfile: getUserProfile,
+    saveSession: saveSession,
+    clearSession: clearSession,
+    hasSession: function () {
+      return Boolean(getSessionToken());
+    },
     getProxyConfig: getProxyConfig,
     saveProxyConfig: saveProxyConfig,
     clearProxyConfig: clearProxyConfig,
@@ -725,14 +811,25 @@
     invoke: function (fnName, args, opts) {
       var o = opts || {};
       var cfg = getConfig();
-      var execUrl = String(o.execUrl !== undefined ? o.execUrl : cfg.execUrl || '').trim();
+      var isPublicAuthCall =
+        fnName === 'getAuthConfig' ||
+        fnName === 'authGoogleSignIn' ||
+        fnName === 'authCompleteOnboarding';
+      var execUrl = String(
+        o.execUrl !== undefined
+          ? o.execUrl
+          : isPublicAuthCall
+          ? getEffectiveAuthExecUrl()
+          : cfg.execUrl || ''
+      ).trim();
+      var sessionToken = String(o.sessionToken !== undefined ? o.sessionToken : getSessionToken() || '').trim();
       var apiKey = String(o.apiKey !== undefined ? o.apiKey : cfg.apiKey || '').trim();
       if (!isValidExecUrl(execUrl)) {
         return Promise.reject(
           new Error('Apps Script /exec URL not configured. Open ⚙ Settings to connect your backend.')
         );
       }
-      var bodyObj = buildRequestPayload(fnName, args, apiKey);
+      var bodyObj = buildRequestPayload(fnName, args, apiKey, sessionToken);
       var timeoutMs = Number(o.timeoutMs || 28000);
       var httpPlugin = getPlugin('CapacitorHttp');
       var useNativeHttp = Boolean(httpPlugin && typeof httpPlugin.request === 'function' && (isNativeAndroid() || o.preferCapacitorHttp));
@@ -741,6 +838,9 @@
         Accept: 'application/json',
         'Content-Type': useNativeHttp ? 'application/json' : 'text/plain;charset=utf-8',
       };
+      if (sessionToken) {
+        headers['X-Session-Token'] = sessionToken;
+      }
       if (apiKey) {
         headers['X-Api-Key'] = apiKey;
       }
@@ -754,6 +854,9 @@
           Accept: 'application/json',
           'Content-Type': 'text/plain;charset=utf-8',
         };
+        if (sessionToken) {
+          fetchHeaders['X-Session-Token'] = sessionToken;
+        }
         if (apiKey) {
           fetchHeaders['X-Api-Key'] = apiKey;
         }
@@ -786,6 +889,53 @@
       }
 
       return runFetchFallback();
+    },
+    getAuthConfig: function (opts) {
+      return this.invoke('getAuthConfig', [], Object.assign({}, opts || {}, { execUrl: getEffectiveAuthExecUrl(opts && opts.execUrl), apiKey: '', sessionToken: '' }));
+    },
+    signInWithGoogle: function (idToken, opts) {
+      return this.invoke(
+        'authGoogleSignIn',
+        [{ idToken: String(idToken || '').trim() }],
+        Object.assign({}, opts || {}, { execUrl: getEffectiveAuthExecUrl(opts && opts.execUrl), apiKey: '', sessionToken: '' })
+      ).then(function (res) {
+        if (res && res.ok && !res.needsOnboarding && res.sessionToken) {
+          writeSetting(STORAGE_KEYS.EXEC_URL, getEffectiveAuthExecUrl(opts && opts.execUrl));
+          saveSession(res.sessionToken, res.user || null);
+        }
+        return res;
+      });
+    },
+    completeOnboarding: function (idToken, displayName, opts) {
+      return this.invoke(
+        'authCompleteOnboarding',
+        [{ idToken: String(idToken || '').trim(), displayName: String(displayName || '').trim() }],
+        Object.assign({}, opts || {}, { execUrl: getEffectiveAuthExecUrl(opts && opts.execUrl), apiKey: '', sessionToken: '' })
+      ).then(function (res) {
+        if (res && res.ok && res.sessionToken) {
+          writeSetting(STORAGE_KEYS.EXEC_URL, getEffectiveAuthExecUrl(opts && opts.execUrl));
+          saveSession(res.sessionToken, res.user || null);
+        }
+        return res;
+      });
+    },
+    signOut: function (opts) {
+      var token = getSessionToken();
+      clearSession();
+      if (!token) return Promise.resolve({ ok: true });
+      return this.invoke(
+        'authSignOut',
+        [],
+        Object.assign({}, opts || {}, { execUrl: getEffectiveAuthExecUrl(opts && opts.execUrl), sessionToken: token, apiKey: '' })
+      ).catch(function () {
+        return { ok: true };
+      });
+    },
+    listAppUsers: function (opts) {
+      return this.invoke('listAppUsers', [], opts);
+    },
+    setUserAccessStatus: function (gmail, status, opts) {
+      return this.invoke('setUserAccessStatus', [gmail, status], opts);
     },
     testConnection: function (execUrlOverride, apiKeyOverride, opts) {
       var cfg = getConfig();

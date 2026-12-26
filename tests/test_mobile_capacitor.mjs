@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
@@ -212,6 +213,7 @@ function createAppsScriptBridgeSandbox({ scriptProps = {}, userProps = {}, sheet
       }),
     },
     SpreadsheetApp: {
+      flush: () => {},
       getActiveSpreadsheet: () => ({
         getId: () => 'sheet-mobile-test',
         getSheetByName: (name) => (name === 'Anime Watchlist' ? sheetMock : null),
@@ -914,4 +916,326 @@ test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, b
   assert.ok(phoneScript.includes('am force-stop'));
   assert.ok(phoneScript.includes('clasp'));
   assert.ok(phoneScript.includes('Deploy Live Web UI (GitHub Pages)'));
+});
+
+test('Multi-user Google Sign-In, App Users registry, per-user tab isolation, PROXY_TOKEN guard & Block/Unblock', () => {
+  const sheets = new Map();
+  const makeSheetObj = (name, initialRows = null) => {
+    const rows = initialRows || Array.from({ length: 78 }, () => Array(16).fill(''));
+    let hidden = false;
+    const ensureRow = (rIdx) => {
+      while (rows.length <= rIdx) rows.push(Array(16).fill(''));
+    };
+    const makeRng = (row, col, numRows = 1, numCols = 1) => {
+      if (typeof row === 'string') {
+        const m = row.match(/^([A-Z]+)(\d+)$/i);
+        const c = m ? m[1].toUpperCase().charCodeAt(0) - 64 : 1;
+        const r = m ? Number(m[2]) : 1;
+        return {
+          getFormula: () => String((rows[r - 1] && rows[r - 1][c - 1]) || ''),
+          getDisplayValue: () => String((rows[r - 1] && rows[r - 1][c - 1]) || ''),
+          getValue: () => (rows[r - 1] && rows[r - 1][c - 1]) ?? '',
+          setValue: (v) => { ensureRow(r - 1); rows[r - 1][c - 1] = v; },
+        };
+      }
+      return {
+        getFormula: () => String((rows[row - 1] && rows[row - 1][col - 1]) || ''),
+        getFormulas: () =>
+          Array.from({ length: numRows }, (_, r) =>
+            Array.from({ length: numCols }, (_, c) => String((rows[row - 1 + r] && rows[row - 1 + r][col - 1 + c]) || ''))
+          ),
+        getValues: () =>
+          Array.from({ length: numRows }, (_, r) =>
+            Array.from({ length: numCols }, (_, c) => (rows[row - 1 + r] && rows[row - 1 + r][col - 1 + c]) ?? '')
+          ),
+        getDisplayValues: () =>
+          Array.from({ length: numRows }, (_, r) =>
+            Array.from({ length: numCols }, (_, c) => String((rows[row - 1 + r] && rows[row - 1 + r][col - 1 + c]) ?? ''))
+          ),
+        setValue: (v) => { ensureRow(row - 1); rows[row - 1][col - 1] = v; },
+        setFormula: (f) => { ensureRow(row - 1); rows[row - 1][col - 1] = f; },
+        setFormulas: (mat) => {
+          mat.forEach((rv, ro) => {
+            ensureRow(row - 1 + ro);
+            rv.forEach((v, co) => { rows[row - 1 + ro][col - 1 + co] = v; });
+          });
+        },
+        setValues: (mat) => {
+          mat.forEach((rv, ro) => {
+            ensureRow(row - 1 + ro);
+            rv.forEach((v, co) => { rows[row - 1 + ro][col - 1 + co] = v; });
+          });
+        },
+        setNumberFormat: () => {},
+        setFontWeight: () => {},
+        clearContent: () => {
+          for (let r = 0; r < numRows; r++) {
+            for (let c = 0; c < numCols; c++) {
+              if (rows[row - 1 + r]) rows[row - 1 + r][col - 1 + c] = '';
+            }
+          }
+        },
+      };
+    };
+    return {
+      _rows: rows,
+      _isHidden: () => hidden,
+      getName: () => name,
+      hideSheet: () => { hidden = true; },
+      setFrozenRows: () => {},
+      getLastRow: () => {
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (rows[i].some((v) => String(v || '').trim() !== '')) return i + 1;
+        }
+        return 1;
+      },
+      getRange: makeRng,
+    };
+  };
+
+  const adminRows = Array.from({ length: 78 }, () => Array(16).fill(''));
+  adminRows[3] = ['Total Seasons', 'Completed', '', 'Episodes', '', 'Hours', '', 'Active', '', 'Avg Rating'];
+  adminRows[4] = ['=COUNTA(A9:A77)', '0', '', '=SUM(D9:D77)', '', '2.0', '', '1', '', '8.9'];
+  adminRows[7] = ['Name', 'Cover', 'Status', 'Ep Now', 'Ep Total', 'Progress', 'Spark', 'Genre', 'Platform', 'Rating', 'Notes', 'Franchise', 'Poster', 'Synopsis', 'Year', 'Source'];
+  adminRows[8] = ['Black Clover', '=MAP(A9:A77)', 'Ongoing', '89', '170', '=IF(E9>0,D9/E9,0)', '=SPARKLINE(D9)', 'Action', 'Crunchyroll', '8.9', 'Elf', 'Black Clover', '', '', '2017', ''];
+  sheets.set('Anime Watchlist', makeSheetObj('Anime Watchlist', adminRows));
+
+  const propsStore = {
+    GOOGLE_CLIENT_ID: 'web-client-123.apps.googleusercontent.com,android-client-456.apps.googleusercontent.com',
+    ADMIN_EMAIL: 'owner@gmail.com',
+    MOBILE_API_KEY: 'admin-mobile-key-999',
+    WATCH_PROXY_URL: 'https://lucifer-hls-proxy.test.workers.dev',
+    WATCH_PROXY_TOKEN: 'secret-proxy-tok-xyz',
+    TMDB_API_KEY: 'secret-tmdb-key-abc',
+  };
+  const userPropsStore = {};
+  const cacheStore = new Map();
+  const makeProps = (store) => ({
+    getProperty: (k) => (Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null),
+    setProperty: (k, v) => { store[k] = String(v); },
+    setProperties: (obj) => { Object.entries(obj).forEach(([k, v]) => { store[k] = String(v); }); },
+    deleteProperty: (k) => { delete store[k]; },
+  });
+
+  const futureExp = String(Math.floor(Date.now() / 1000) + 3600);
+  const pastExp = String(Math.floor(Date.now() / 1000) - 3600);
+  const tokenPayloads = {
+    'hdr.admin.sig': { iss: 'https://accounts.google.com', aud: 'web-client-123.apps.googleusercontent.com', exp: futureExp, email_verified: 'true', email: 'owner@gmail.com', name: 'Lucifer' },
+    'hdr.alex.sig': { iss: 'https://accounts.google.com', aud: 'android-client-456.apps.googleusercontent.com', exp: futureExp, email_verified: true, email: 'alex.friend@gmail.com', name: 'Alex' },
+    'hdr.badaud.sig': { iss: 'https://accounts.google.com', aud: 'wrong-client.apps.googleusercontent.com', exp: futureExp, email_verified: true, email: 'bad@gmail.com', name: 'Bad' },
+    'hdr.expired.sig': { iss: 'https://accounts.google.com', aud: 'web-client-123.apps.googleusercontent.com', exp: pastExp, email_verified: true, email: 'exp@gmail.com', name: 'Exp' },
+    'hdr.unver.sig': { iss: 'https://accounts.google.com', aud: 'web-client-123.apps.googleusercontent.com', exp: futureExp, email_verified: false, email: 'unv@gmail.com', name: 'Unv' },
+  };
+
+  const sandbox = {
+    console,
+    Date,
+    JSON,
+    Math,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    parseInt,
+    parseFloat,
+    isNaN,
+    isFinite,
+    encodeURIComponent,
+    decodeURIComponent,
+    Logger: { log: () => {} },
+    Utilities: {
+      DigestAlgorithm: { SHA_256: 'SHA_256' },
+      Charset: { UTF_8: 'UTF_8' },
+      computeDigest: (_alg, text) => [...crypto.createHash('sha256').update(String(text)).digest()],
+      getUuid: () => crypto.randomUUID(),
+    },
+    Session: {
+      getEffectiveUser: () => ({ getEmail: () => 'owner@gmail.com' }),
+    },
+    UrlFetchApp: {
+      fetch: (url) => {
+        const u = new URL(url);
+        const tok = u.searchParams.get('id_token');
+        const info = tokenPayloads[tok];
+        if (!info) return { getResponseCode: () => 400, getContentText: () => '{"error":"invalid_token"}' };
+        return { getResponseCode: () => 200, getContentText: () => JSON.stringify(info) };
+      },
+    },
+    SpreadsheetApp: {
+      flush: () => {},
+      getActiveSpreadsheet: () => ({
+        getSheetByName: (n) => sheets.get(n) || null,
+        insertSheet: (n) => {
+          const s = makeSheetObj(n);
+          sheets.set(n, s);
+          return s;
+        },
+      }),
+    },
+    PropertiesService: {
+      getScriptProperties: () => makeProps(propsStore),
+      getUserProperties: () => makeProps(userPropsStore),
+    },
+    CacheService: {
+      getScriptCache: () => ({
+        get: (k) => (cacheStore.has(k) ? cacheStore.get(k) : null),
+        put: (k, v) => cacheStore.set(k, String(v)),
+        remove: (k) => cacheStore.delete(k),
+      }),
+    },
+    LockService: {
+      getScriptLock: () => ({ tryLock: () => true, releaseLock: () => {} }),
+    },
+    ContentService: {
+      MimeType: { JSON: 'application/json' },
+      createTextOutput: (txt) => {
+        const out = { _txt: txt, setMimeType() { return out; }, getContent() { return out._txt; } };
+        return out;
+      },
+    },
+    HtmlService: {
+      XFrameOptionsMode: { ALLOWALL: 'ALLOWALL' },
+      createHtmlOutput: () => ({ setTitle() { return this; }, setXFrameOptionsMode() { return this; } }),
+      createHtmlOutputFromFile: () => ({ setTitle() { return this; }, setXFrameOptionsMode() { return this; }, addMetaTag() { return this; } }),
+    },
+  };
+  vm.runInNewContext(fs.readFileSync(CODE_GS_PATH, 'utf8'), sandbox, { filename: 'apps_script/Code.gs' });
+  const callPost = (body, headers = {}) =>
+    JSON.parse(sandbox.doPost({ headers, postData: { contents: JSON.stringify(body) } }).getContent());
+
+  // 1. Unauthenticated rejected
+  const unauth = callPost({ action: 'bootstrap' });
+  assert.equal(unauth.ok, false);
+  assert.equal(unauth.status_code, 401);
+
+  // 2. Bad aud / expired / unverified email rejected
+  assert.equal(callPost({ action: 'authGoogleSignIn', idToken: 'hdr.badaud.sig' }).ok, false);
+  assert.equal(callPost({ action: 'authGoogleSignIn', idToken: 'hdr.expired.sig' }).ok, false);
+  assert.equal(callPost({ action: 'authGoogleSignIn', idToken: 'hdr.unver.sig' }).ok, false);
+
+  // 3. New friend Gmail -> needsOnboarding: true
+  const firstSignIn = callPost({ action: 'authGoogleSignIn', idToken: 'hdr.alex.sig' });
+  assert.equal(firstSignIn.ok, true);
+  assert.equal(firstSignIn.needsOnboarding, true);
+  assert.equal(firstSignIn.gmail, 'alex.friend@gmail.com');
+
+  // 4. Complete onboarding -> provisions isolated tab + hidden App Users + SHA-256 sessionHash only
+  const onboarded = callPost({ action: 'authCompleteOnboarding', idToken: 'hdr.alex.sig', displayName: 'Alex' });
+  assert.equal(onboarded.ok, true);
+  assert.equal(onboarded.user.role, 'user');
+  assert.equal(onboarded.user.sheetName, 'Watchlist_Alex_alex_friend');
+  const appUsersSheet = sheets.get('App Users');
+  assert.ok(appUsersSheet, 'App Users tab must exist');
+  assert.equal(appUsersSheet._isHidden(), true, 'App Users tab must be hidden');
+  const storedHash = appUsersSheet._rows[1][5];
+  assert.equal(storedHash, crypto.createHash('sha256').update(onboarded.sessionToken).digest('hex'));
+  assert.notEqual(storedHash, onboarded.sessionToken);
+
+  // Friend's tab must NOT contain admin's Black Clover row, and MUST have Row 9-77 F/G formulas
+  const alexSheet = sheets.get('Watchlist_Alex_alex_friend');
+  assert.ok(alexSheet);
+  assert.equal(alexSheet._rows[8][0], '');
+  assert.match(alexSheet._rows[8][5], /D9/);
+  assert.match(alexSheet._rows[76][5], /D77/);
+
+  // 5. Friend bootstrap is empty + cannot override sheetName + does NOT receive admin PROXY_TOKEN/TMDB_API_KEY
+  const alexBoot = callPost({ action: 'bootstrap', sheetName: 'Anime Watchlist' }, { 'X-Session-Token': onboarded.sessionToken });
+  assert.equal(alexBoot.ok, true);
+  assert.equal(alexBoot.records.length, 0);
+  const alexProxy = callPost({ action: 'getWatchProxyConfig' }, { 'X-Session-Token': onboarded.sessionToken });
+  assert.equal(alexProxy.configured, false);
+  assert.equal(alexProxy.proxyToken, '');
+  assert.equal(alexProxy.restricted, true);
+  const alexTmdb = callPost({ action: 'getMovieProviderConfig' }, { 'X-Session-Token': onboarded.sessionToken });
+  assert.equal(alexTmdb.hasKey, false);
+  assert.equal(alexTmdb.restricted, true);
+  // Friend cannot call admin endpoints
+  assert.equal(callPost({ action: 'listAppUsers' }, { 'X-Session-Token': onboarded.sessionToken }).status_code, 403);
+
+  // 6. Friend writes "Solo Leveling" ONLY to Watchlist_Alex_alex_friend (admin Anime Watchlist stays Black Clover)
+  const addFriend = callPost(
+    { action: 'addAnime', sheetName: 'Anime Watchlist', name: 'Solo Leveling', status: 'Ongoing', episode_watching_now: 7, episodes_in_season: 12 },
+    { 'X-Session-Token': onboarded.sessionToken }
+  );
+  assert.equal(addFriend.ok, true);
+  const friendRowIdx = addFriend.record.row_number - 1;
+  assert.equal(alexSheet._rows[friendRowIdx][0], 'Solo Leveling');
+  assert.equal(sheets.get('Anime Watchlist')._rows[8][0], 'Black Clover');
+  assert.equal(sheets.get('Anime Watchlist')._rows[friendRowIdx][0], '');
+
+  // 7. Admin MOBILE_API_KEY still works & sees Black Clover + listAppUsers (without sessionHash)
+  const adminUsers = callPost({ action: 'listAppUsers' }, { 'X-Api-Key': 'admin-mobile-key-999' });
+  assert.equal(adminUsers.ok, true);
+  assert.equal(adminUsers.users.length, 1);
+  assert.equal(adminUsers.users[0].gmail, 'alex.friend@gmail.com');
+  assert.equal(adminUsers.users[0].sessionHash, undefined);
+  const adminBoot = callPost({ action: 'bootstrap' }, { 'X-Api-Key': 'admin-mobile-key-999' });
+  assert.equal(adminBoot.records[0].name, 'Black Clover');
+
+  // 8. Admin BLOCKS friend -> sessionHash cleared, active token dies instantly with 403 blocked, tab preserved!
+  const blockRes = callPost(
+    { action: 'setUserAccessStatus', gmail: 'alex.friend@gmail.com', status: 'Blocked' },
+    { 'X-Api-Key': 'admin-mobile-key-999' }
+  );
+  assert.equal(blockRes.ok, true);
+  assert.equal(appUsersSheet._rows[1][3], 'Blocked');
+  assert.equal(appUsersSheet._rows[1][5], '');
+  const blockedCall = callPost({ action: 'bootstrap' }, { 'X-Session-Token': onboarded.sessionToken });
+  assert.equal(blockedCall.ok, false);
+  assert.equal(blockedCall.status_code, 403);
+  const blockedSignIn = callPost({ action: 'authGoogleSignIn', idToken: 'hdr.alex.sig' });
+  assert.equal(blockedSignIn.ok, false);
+  assert.equal(blockedSignIn.code, 'blocked');
+  assert.equal(alexSheet._rows[friendRowIdx][0], 'Solo Leveling');
+
+  // 9. Admin UNBLOCKS friend -> friend signs in again and regains exact previous tab & progress!
+  const unblockRes = callPost(
+    { action: 'setUserAccessStatus', gmail: 'alex.friend@gmail.com', status: 'Active' },
+    { 'X-Api-Key': 'admin-mobile-key-999' }
+  );
+  assert.equal(unblockRes.ok, true);
+  const reSignIn = callPost({ action: 'authGoogleSignIn', idToken: 'hdr.alex.sig' });
+  assert.equal(reSignIn.ok, true);
+  assert.equal(reSignIn.needsOnboarding, false);
+  const reBoot = callPost({ action: 'bootstrap', bypassCache: true }, { 'X-Session-Token': reSignIn.sessionToken });
+  assert.equal(reBoot.ok, true);
+  assert.equal(reBoot.records[0].name, 'Solo Leveling');
+
+  // 10. Manual edit of Status -> Blocked directly in App Users sheet kills active token immediately!
+  appUsersSheet._rows[1][3] = 'Blocked';
+  const manualBlocked = callPost({ action: 'bootstrap' }, { 'X-Session-Token': reSignIn.sessionToken });
+  assert.equal(manualBlocked.ok, false);
+  assert.equal(manualBlocked.code, 'blocked');
+  assert.equal(manualBlocked.status_code, 403);
+  assert.equal(appUsersSheet._rows[1][5], '');
+
+  // 11. MobileApiClient clears session automatically on blocked 403
+  let authErrCaught = null;
+  const { win } = loadMobileBridgeContext({
+    storage: {
+      lucifer_mobile_exec_url: 'https://script.google.com/macros/s/AKfycbTest123/exec',
+      lucifer_mobile_session_token: 'oms_live_token',
+      lucifer_mobile_user_profile: JSON.stringify({ gmail: 'alex.friend@gmail.com', role: 'user' }),
+    },
+    fetchImpl: async (url) => ({
+      status: 403,
+      url,
+      text: async () => JSON.stringify({ ok: false, status_code: 403, code: 'blocked', error: 'Access restricted by admin.' }),
+    }),
+  });
+  win.__omniverseOnAuthError = (err) => { authErrCaught = err; };
+  assert.equal(win.MobileApiClient.hasSession(), true);
+  assert.throws(() => {
+    win.__OmniverseMobileTestHooks.parseResponseData(
+      JSON.stringify({ ok: false, status_code: 403, code: 'blocked', error: 'Access restricted by admin.' }),
+      403,
+      'https://script.google.com/macros/s/AKfycbTest123/exec',
+      'https://script.google.com/macros/s/AKfycbTest123/exec'
+    );
+  }, /Access restricted by admin/);
+  assert.equal(win.MobileApiClient.hasSession(), false);
+  assert.equal(authErrCaught?.code, 'blocked');
 });

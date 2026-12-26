@@ -542,11 +542,16 @@ export function buildMobileHtml(rawHtml) {
       '                state.proxyConfigLoaded = true;\n' +
       '              }\n' +
       '            } catch {}\n' +
-      '            if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !cachedBoot) {\n' +
+      '            if (window.MobileApiClient && !window.MobileApiClient.isConfigured() && !window.MobileApiClient.hasSession() && !cachedBoot) {\n' +
       '              state.loading = false;\n' +
-      '              state.loadError = "Connect your Google Apps Script /exec URL and optional MOBILE_API_KEY in ⚙ Settings to load your watchlist.";\n' +
       '              render();\n' +
-      '              void openProxyModal();\n' +
+      '              if (typeof AuthGate !== "undefined" && typeof AuthGate.showLogin === "function") {\n' +
+      '                void AuthGate.showLogin();\n' +
+      '              } else {\n' +
+      '                state.loadError = "Connect your Google Apps Script /exec URL and optional MOBILE_API_KEY in ⚙ Settings to load your watchlist.";\n' +
+      '                render();\n' +
+      '                void openProxyModal();\n' +
+      '              }\n' +
       '            } else if (cachedBoot) {\n' +
       '              state.bootstrap = normalizeBootstrapPayload({ ...cachedBoot, domain: state.domain });\n' +
       '              if (typeof ClientCache.reconcileUserWatchStateWithRecords === "function") {\n' +
