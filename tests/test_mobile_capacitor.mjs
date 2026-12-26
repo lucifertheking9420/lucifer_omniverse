@@ -1985,6 +1985,7 @@ test('iOS Mode A removes custom overlays, delegates fullscreen to webkitEnterFul
   const listeners = {};
   let enteredNative = false;
   const fakeVideo = {
+    readyState: 1,
     webkitEnterFullscreen: () => { enteredNative = true; },
     addEventListener: (ev, fn) => { listeners[ev] = fn; },
   };
@@ -2001,4 +2002,27 @@ test('iOS Mode A removes custom overlays, delegates fullscreen to webkitEnterFul
 
   // Android never invokes webkitEnterFullscreen through iOS helper
   assert.equal(android.enterIosNativeFullscreen(fakeVideo, st), false);
+
+  // iOS readyState < 1 queues loadedmetadata -> webkitEnterFullscreen and STILL returns true (never CSS rotated FS)
+  const pendingListeners = {};
+  let delayedFs = false;
+  let toastMsg = '';
+  const loadingVideo = {
+    readyState: 0,
+    webkitSupportsFullscreen: true,
+    play: async () => {},
+    webkitEnterFullscreen: () => { delayedFs = true; },
+    addEventListener: (ev, fn) => { pendingListeners[ev] = fn; },
+  };
+  assert.equal(ios.enterIosNativeFullscreen(loadingVideo, st, (_t, m) => { toastMsg = m; }), true);
+  assert.ok(toastMsg.includes('Tap Play once') || toastMsg.includes('Loading stream'));
+  pendingListeners.loadedmetadata();
+  assert.equal(delayedFs, true);
+
+  // Published mobile/www/index.html + pwa/sw.js cache bump checks
+  const mobileHtml = fs.readFileSync(path.join(ROOT, 'mobile', 'www', 'index.html'), 'utf8');
+  const swJs = fs.readFileSync(path.join(ROOT, 'pwa', 'sw.js'), 'utf8');
+  assert.ok(mobileHtml.includes('body.ios-native-player-active'));
+  assert.ok(mobileHtml.includes('mobile-bridge.js?v=ios-native-v2'));
+  assert.ok(swJs.includes('lucifer-omniverse-pwa-v2'));
 });

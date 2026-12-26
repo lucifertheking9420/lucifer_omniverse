@@ -1,4 +1,4 @@
-const CACHE_NAME = 'lucifer-omniverse-pwa-v1';
+const CACHE_NAME = 'lucifer-omniverse-pwa-v2';
 const SHELL_ASSETS = [
   './',
   './index.html',
@@ -27,6 +27,22 @@ self.addEventListener('fetch', (event) => {
   const url = new URL(req.url);
   // Only cache same-origin PWA wrapper shell assets; never intercept script.google.com
   if (url.origin !== self.location.origin) return;
+
+  const isHtmlNav = req.mode === 'navigate' || url.pathname.endsWith('/') || url.pathname.endsWith('.html');
+  if (isHtmlNav) {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const copy = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(req).then((c) => c || caches.match('./index.html')))
+    );
+    return;
+  }
 
   event.respondWith(
     caches.match(req).then((cached) => {

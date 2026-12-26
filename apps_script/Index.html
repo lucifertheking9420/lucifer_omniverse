@@ -2513,25 +2513,48 @@
         background: #000;
       }
 
-      /* Strictly iOS Web/PWA Mode A native HLS only — Android never receives .is-ios-native-hls */
+      /* Strictly iOS Web/PWA Mode A native HLS only — Android never receives .is-ios-native-hls or .ios-native-player-active */
+      body.ios-native-player-active #player-gesture-layer,
+      body.ios-native-player-active .player-top-overlay,
+      body.ios-native-player-active .player-fs-title,
+      body.ios-native-player-active #ctrl-top-exit-fs-btn,
+      body.ios-native-player-active #ctrl-lock-btn,
+      body.ios-native-player-active #ctrl-audio-btn,
+      body.ios-native-player-active #player-unlock-pill,
+      body.ios-native-player-active #player-center-cluster,
+      body.ios-native-player-active #player-plugin-stage-slot,
+      body.ios-native-player-active #player-settings-popover,
+      body.ios-native-player-active #player-controls-bar,
+      body.ios-native-player-active .seek-track-wrap,
+      body.ios-native-player-active .stage-ripple,
       .player-stage.is-ios-native-hls #player-gesture-layer,
       .player-stage.is-ios-native-hls .player-top-overlay,
+      .player-stage.is-ios-native-hls .player-fs-title,
+      .player-stage.is-ios-native-hls #ctrl-top-exit-fs-btn,
       .player-stage.is-ios-native-hls #player-unlock-pill,
       .player-stage.is-ios-native-hls #player-center-cluster,
       .player-stage.is-ios-native-hls #player-plugin-stage-slot,
       .player-stage.is-ios-native-hls #player-settings-popover,
       .player-stage.is-ios-native-hls #player-controls-bar,
-      .player-stage.is-ios-native-hls .stage-ripple {
+      .player-stage.is-ios-native-hls .seek-track-wrap,
+      .player-stage.is-ios-native-hls .stage-ripple,
+      .player-stage.ios-native-player-active #player-gesture-layer,
+      .player-stage.ios-native-player-active .player-top-overlay,
+      .player-stage.ios-native-player-active #player-controls-bar,
+      .player-stage.ios-native-player-active #player-center-cluster {
         display: none !important;
+        visibility: hidden !important;
         pointer-events: none !important;
       }
 
-      .player-stage.is-ios-native-hls #watch-video {
-        position: relative;
-        z-index: 5;
-        width: 100%;
-        height: 100%;
-        pointer-events: auto;
+      body.ios-native-player-active #watch-video,
+      .player-stage.is-ios-native-hls #watch-video,
+      .player-stage.ios-native-player-active #watch-video {
+        position: relative !important;
+        z-index: 5 !important;
+        width: 100% !important;
+        height: 100% !important;
+        pointer-events: auto !important;
       }
 
       .player-stage:fullscreen,
@@ -11554,18 +11577,41 @@
             });
             return true;
           },
-          enterIosNativeFullscreen: function (video, stateObj) {
-            if (!this.isIOSWeb() || !video || typeof video.webkitEnterFullscreen !== "function") return false;
+          syncIosNativeBodyClass: function (active) {
+            try {
+              var b = win && win.document && win.document.body;
+              if (b && b.classList) b.classList.toggle("ios-native-player-active", Boolean(this.isIOSWeb() && active));
+            } catch (_e) {}
+          },
+          enterIosNativeFullscreen: function (video, stateObj, pushToastFn) {
+            if (!this.isIOSWeb() || !video) return false;
             this.bindIosNativeFullscreenEvents(video, stateObj);
             if (stateObj && stateObj.player) {
               try { stateObj.player._iosSavedScrollY = (win && Number(win.scrollY || 0)) || 0; } catch (_sy) {}
             }
+            var canEnter = Boolean(video.webkitSupportsFullscreen || typeof video.webkitEnterFullscreen === "function");
+            if (!canEnter) return true;
+            if (Number(video.readyState || 0) < 1) {
+              try {
+                var pPlay = video.play();
+                if (pPlay && typeof pPlay.catch === "function") pPlay.catch(function () {});
+              } catch (_pe) {}
+              video.addEventListener("loadedmetadata", function () {
+                try {
+                  video.webkitEnterFullscreen();
+                } catch (_e2) {
+                  if (typeof pushToastFn === "function") pushToastFn("error", "Tap Play once, then Fullscreen.");
+                }
+              }, { once: true });
+              if (typeof pushToastFn === "function") pushToastFn("success", "Loading stream — tap Play once if fullscreen doesn't open.");
+              return true;
+            }
             try {
               video.webkitEnterFullscreen();
-              return true;
             } catch (_e) {
-              return false;
+              if (typeof pushToastFn === "function") pushToastFn("error", "Tap Play once, then Fullscreen.");
             }
+            return true;
           },
           buildTracksHtml: function (p, activeSrv, useModeA, isProxyFn, buildProxiedFn) {
             if (!useModeA || !activeSrv) return "";
@@ -11578,9 +11624,10 @@
               .join("");
           },
           buildStageClass: function (p, isIosNative) {
+            this.syncIosNativeBodyClass(isIosNative);
             return (
               "player-stage" +
-              (isIosNative ? " is-ios-native-hls" : "") +
+              (isIosNative ? " is-ios-native-hls ios-native-player-active" : "") +
               (p.aspectFit === "cover" ? " video-fit-cover" : "") +
               (p.screenLocked ? " is-screen-locked" : "") +
               (p.isFullscreen ? " is-fullscreen" : "") +
@@ -17032,7 +17079,7 @@
             return PlayerHelpers.enterNativeVideoFullscreen(video, this);
           },
           enter() {
-            if (PlayerHelpers.enterIosNativeFullscreen(document.getElementById("watch-video"), state)) return;
+            if (PlayerHelpers.enterIosNativeFullscreen(document.getElementById("watch-video"), state, pushToast)) return;
             PlayerHelpers.enterStageFullscreenWithLock(document.getElementById("player-stage"), this, state, PlayerControls);
           },
           exit() {
@@ -17061,7 +17108,7 @@
             this.syncUi();
           },
           toggle() {
-            if (PlayerHelpers.isIOSWeb() && PlayerHelpers.enterIosNativeFullscreen(document.getElementById("watch-video"), state)) return;
+            if (PlayerHelpers.enterIosNativeFullscreen(document.getElementById("watch-video"), state, pushToast)) return;
             if (this.isActive()) {
               this.exit();
             } else {
@@ -18051,6 +18098,7 @@
           },
           async open({ slug = "", title = "", episode = 1, audioType = null, metaItem = null, mediaType = "anime", tmdbId = "", season = 1, autoResume = false }) {
             this.cleanupMedia();
+            PlayerHelpers.syncIosNativeBodyClass(false);
             MiniResumeBar.clearDismiss();
             void PlayerWakeLock.acquire(navigator);
             try {
@@ -18075,6 +18123,7 @@
               state.heroIdx = 0;
             }
             this.cleanupMedia();
+            PlayerHelpers.syncIosNativeBodyClass(false);
             void PlayerWakeLock.release();
             state.player.open = false;
             state.player.data = null;

@@ -57,7 +57,7 @@ export function buildMobileHtml(rawHtml) {
   html = replaceOnce(
     html,
     '    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>',
-    '    <script src="./mobile-bridge.js"></script>\n    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>',
+    '    <script src="./mobile-bridge.js?v=ios-native-v2"></script>\n    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>',
     'mobile-bridge script tag'
   );
 
@@ -103,6 +103,20 @@ export function buildMobileHtml(rawHtml) {
       '      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) .player-fs-title,\n' +
       '      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) #ctrl-top-exit-fs-btn {\n' +
       '        display: none !important;\n' +
+      '      }\n\n' +
+      '      /* Final specificity lock: on iOS Web/PWA Mode A native HLS, hide ALL custom overlays */\n' +
+      '      body.ios-native-player-active .player-top-overlay,\n' +
+      '      body.ios-native-player-active .player-fs-title,\n' +
+      '      body.ios-native-player-active #ctrl-top-exit-fs-btn,\n' +
+      '      body.ios-native-player-active #ctrl-audio-btn,\n' +
+      '      body.ios-native-player-active #player-controls-bar,\n' +
+      '      body.ios-native-player-active #player-center-cluster,\n' +
+      '      body.ios-native-player-active #player-gesture-layer,\n' +
+      '      body.ios-native-player-active .seek-track-wrap,\n' +
+      '      body.ios-native-player-active #player-settings-popover {\n' +
+      '        display: none !important;\n' +
+      '        visibility: hidden !important;\n' +
+      '        pointer-events: none !important;\n' +
       '      }\n\n' +
       '      .seek-track-wrap { height: 24px !important; }\n' +
       '      .seek-slider { height: 24px !important; }\n' +
