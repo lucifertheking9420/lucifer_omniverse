@@ -1205,6 +1205,20 @@
           if (typeof h.closeAdminConsole === 'function') h.closeAdminConsole();
           return 'admin-console';
         }
+        if (typeof h.isAdminSuiteOpen === 'function' && h.isAdminSuiteOpen()) {
+          var sRes = typeof h.closeAdminSuite === 'function' ? h.closeAdminSuite() : 'admin-suite';
+          return sRes || 'admin-suite';
+        }
+        if (global && global.OmniverseSprintModules && global.OmniverseSprintModules.AdminSuite && typeof global.OmniverseSprintModules.AdminSuite.isOpen === 'function' && global.OmniverseSprintModules.AdminSuite.isOpen()) {
+          return global.OmniverseSprintModules.AdminSuite.handleBack() || 'admin-suite';
+        }
+        if (typeof h.isHubOpen === 'function' && h.isHubOpen()) {
+          var hRes = typeof h.closeHub === 'function' ? h.closeHub() : 'hub';
+          return hRes || 'hub';
+        }
+        if (global && global.OmniverseSprintModules && global.OmniverseSprintModules.SelfServiceHub && typeof global.OmniverseSprintModules.SelfServiceHub.isOpen === 'function' && global.OmniverseSprintModules.SelfServiceHub.isOpen()) {
+          return global.OmniverseSprintModules.SelfServiceHub.handleBack() || 'hub';
+        }
         if (typeof h.isOnboardingOpen === 'function' && h.isOnboardingOpen()) {
           if (typeof h.closeOnboarding === 'function') h.closeOnboarding();
           return 'onboarding';

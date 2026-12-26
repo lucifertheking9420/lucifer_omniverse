@@ -5083,22 +5083,69 @@
           },
         };
 
+        var _omniHistoryLock = false;
+        function pushOverlayHistory(kind) {
+          try {
+            if (win.history && typeof win.history.pushState === "function") {
+              win.history.pushState({ omniOverlay: kind }, "");
+              return true;
+            }
+          } catch (_e) {}
+          return false;
+        }
+        function popOverlayHistory(kind) {
+          try {
+            if (win.history && win.history.state && win.history.state.omniOverlay === kind && typeof win.history.back === "function") {
+              _omniHistoryLock = true;
+              win.history.back();
+              setTimeout(function () { _omniHistoryLock = false; }, 120);
+            }
+          } catch (_e) { _omniHistoryLock = false; }
+        }
+
         // Self-Service Hub (Sprint 3) + Wrapped/Achievements/Surprise Me (Sprint 6)
         var SelfServiceHub = {
           _tab: "profile",
           _open: false,
+          _historyPushed: false,
           _statusMsg: "",
           _leaderboard: null,
+          isOpen: function () { return Boolean(this._open); },
+          getTab: function () { return this._tab; },
           open: function (tab) {
+            var wasOpen = this._open;
             if (tab) this._tab = tab;
             this._open = true;
             this._statusMsg = "";
+            if (!wasOpen && !this._historyPushed) {
+              this._historyPushed = pushOverlayHistory("hub");
+            }
             this.render();
           },
-          close: function () {
+          handleBack: function (fromPopState) {
+            if (!this._open) return "";
+            if (this._tab && this._tab !== "profile") {
+              this._tab = "profile";
+              this._statusMsg = "";
+              if (fromPopState && this._historyPushed) {
+                this._historyPushed = pushOverlayHistory("hub");
+              }
+              this.render();
+              return "hub-tab";
+            }
+            this.close(Boolean(fromPopState));
+            return "hub";
+          },
+          close: function (fromPopState) {
+            if (!this._open) return;
             this._open = false;
+            var hadHist = this._historyPushed;
+            this._historyPushed = false;
             var el = doc.getElementById("omni-hub-overlay");
             if (el) el.classList.add("hidden");
+            if (hadHist && !fromPopState) {
+              popOverlayHistory("hub");
+            }
           },
           computeStats: function () {
             var recs = readCachedRecords();
@@ -5238,7 +5285,7 @@
               self.render();
             };
             var admBtn = doc.getElementById("omni-open-admin-suite");
-            if (admBtn) admBtn.onclick = function () { self.close(); AdminSuite.open("dashboard"); };
+            if (admBtn) admBtn.onclick = function () { self.close(true); AdminSuite.open("dashboard"); };
             var delBtn = doc.getElementById("omni-req-del");
             if (delBtn) delBtn.onclick = function () {
               if (!win.confirm("Submit a data deletion request? Nothing is deleted immediately (undo window active).")) return;
@@ -5291,6 +5338,7 @@
         var AdminSuite = {
           _open: false,
           _tab: "dashboard",
+          _historyPushed: false,
           _dash: null,
           _inbox: [],
           _settings: null,
@@ -5298,18 +5346,44 @@
           _errors: [],
           _secTest: null,
           _msg: "",
+          isOpen: function () { return Boolean(this._open); },
+          getTab: function () { return this._tab; },
           open: function (tab) {
             if (!isAdminUser()) return;
+            var wasOpen = this._open;
             if (tab) this._tab = tab;
             this._open = true;
             this._msg = "";
+            if (!wasOpen && !this._historyPushed) {
+              this._historyPushed = pushOverlayHistory("admin-suite");
+            }
             this.render();
             this.load();
           },
-          close: function () {
+          handleBack: function (fromPopState) {
+            if (!this._open) return "";
+            if (this._tab && this._tab !== "dashboard") {
+              this._tab = "dashboard";
+              this._msg = "";
+              if (fromPopState && this._historyPushed) {
+                this._historyPushed = pushOverlayHistory("admin-suite");
+              }
+              this.load();
+              return "admin-suite-tab";
+            }
+            this.close(Boolean(fromPopState));
+            return "admin-suite";
+          },
+          close: function (fromPopState) {
+            if (!this._open) return;
             this._open = false;
+            var hadHist = this._historyPushed;
+            this._historyPushed = false;
             var el = doc.getElementById("omni-admin-suite-overlay");
             if (el) el.classList.add("hidden");
+            if (hadHist && !fromPopState) {
+              popOverlayHistory("admin-suite");
+            }
           },
           load: function () {
             var self = this;
@@ -5494,16 +5568,39 @@
           doc.body.appendChild(btn);
         }
 
+        function bindSprintPopState() {
+          if (typeof win.addEventListener !== "function" || win.__omniSprintPopBound) return;
+          win.__omniSprintPopBound = true;
+          win.addEventListener("popstate", function () {
+            if (_omniHistoryLock) { _omniHistoryLock = false; return; }
+            if (AdminSuite.isOpen()) {
+              AdminSuite.handleBack(true);
+              return;
+            }
+            if (SelfServiceHub.isOpen()) {
+              SelfServiceHub.handleBack(true);
+            }
+          });
+        }
+
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
           AdminSuite: AdminSuite,
           PlayerExtras: PlayerExtras,
           VoiceSearch: VoiceSearch,
+          isHubOpen: function () { return SelfServiceHub.isOpen(); },
+          isAdminSuiteOpen: function () { return AdminSuite.isOpen(); },
+          handleOverlayBack: function () {
+            if (AdminSuite.isOpen()) return AdminSuite.handleBack(false);
+            if (SelfServiceHub.isOpen()) return SelfServiceHub.handleBack(false);
+            return "";
+          },
           init: function () {
             mountHubFab();
             AnnouncementBanner.sync();
             PlayerExtras.attachPostMessageProbe();
+            bindSprintPopState();
           },
         };
         if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { win.OmniverseSprintModules.init(); });

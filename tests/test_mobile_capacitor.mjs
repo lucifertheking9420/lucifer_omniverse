@@ -1557,3 +1557,42 @@ test('Admin-first Google Sign-In auto-repairs drifted App Users row, skips onboa
   assert.equal(ownerSignIn.authDiag.targetSheetName, 'Anime Watchlist');
   assert.equal(ownerSignIn.authDiag.isAdmin, true);
 });
+
+test('Android hardware back closes AdminSuite and Omniverse Hub sub-tab/overlay before minimizing app', () => {
+  let minimized = 0;
+  let hubOpen = true;
+  let hubTab = 'feedback';
+  let suiteOpen = true;
+  const { win } = loadMobileBridgeContext({
+    plugins: {
+      Capacitor: { isNativePlatform: () => true, Plugins: { App: { minimizeApp: () => { minimized += 1; } } } },
+      App: { minimizeApp: () => { minimized += 1; } },
+    },
+  });
+  win.OmniverseSprintModules = {
+    AdminSuite: {
+      isOpen: () => suiteOpen,
+      handleBack: () => { suiteOpen = false; return 'admin-suite'; },
+    },
+    SelfServiceHub: {
+      isOpen: () => hubOpen,
+      handleBack: () => {
+        if (hubTab !== 'profile') { hubTab = 'profile'; return 'hub-tab'; }
+        hubOpen = false;
+        return 'hub';
+      },
+    },
+  };
+  win.MobileNativeUX.bindBackButton({});
+  assert.equal(win.MobileNativeUX.handleHardwareBack(), 'admin-suite');
+  assert.equal(minimized, 0);
+  assert.equal(win.MobileNativeUX.handleHardwareBack(), 'hub-tab');
+  assert.equal(hubTab, 'profile');
+  assert.equal(hubOpen, true);
+  assert.equal(minimized, 0);
+  assert.equal(win.MobileNativeUX.handleHardwareBack(), 'hub');
+  assert.equal(hubOpen, false);
+  assert.equal(minimized, 0);
+  assert.equal(win.MobileNativeUX.handleHardwareBack(), 'minimize');
+  assert.equal(minimized, 1);
+});
