@@ -205,10 +205,11 @@
   function getConfig() {
     var execUrl = readSetting(STORAGE_KEYS.EXEC_URL);
     var apiKey = readSetting(STORAGE_KEYS.API_KEY);
+    var effectiveUrl = execUrl || (!isNativeAndroid() ? DEFAULT_PUBLIC_EXEC_URL : '');
     return {
-      execUrl: execUrl,
+      execUrl: effectiveUrl,
       apiKey: apiKey,
-      configured: isValidExecUrl(execUrl),
+      configured: isValidExecUrl(effectiveUrl),
     };
   }
 
@@ -509,22 +510,50 @@
     return null;
   }
 
+  function formatNetworkError(err, action) {
+    var raw = err && err.message ? String(err.message) : String(err || 'Network error');
+    if (/load failed|failed to fetch|networkerror|network request failed/i.test(raw)) {
+      var ctx = action ? ' (' + action + ')' : '';
+      return new Error(
+        'Network/CORS error reaching Apps Script' +
+          ctx +
+          ': ' +
+          raw +
+          '. Check internet access, ad blockers / Private Relay, and that the Web App is deployed as "Execute as: Me" / "Who has access: Anyone".'
+      );
+    }
+    return err instanceof Error ? err : new Error(raw);
+  }
+
   function requestViaFetch(fetchFn, url, headers, bodyObj) {
-    var fetchHeaders = Object.assign({}, headers);
+    // Strictly CORS-simple headers only so iOS Safari never triggers an OPTIONS preflight
+    // against Google Apps Script /exec (sessionToken & apiKey travel inside the JSON body).
+    var fetchHeaders = {
+      'Content-Type': 'text/plain;charset=utf-8',
+    };
     return fetchFn(url, {
       method: 'POST',
       headers: fetchHeaders,
       body: JSON.stringify(bodyObj),
       redirect: 'follow',
-    }).then(function (resp) {
-      return resp.text().then(function (txt) {
-        return {
-          status: resp.status,
-          url: resp.url || url,
-          data: txt,
-        };
+    })
+      .then(function (resp) {
+        return resp.text().then(function (txt) {
+          return {
+            status: resp.status,
+            url: resp.url || url,
+            data: txt,
+          };
+        });
+      })
+      .catch(function (err) {
+        try {
+          if (global && global.console && typeof global.console.error === 'function') {
+            global.console.error('[MobileApiClient] fetch failed', bodyObj && bodyObj.action, url, err);
+          }
+        } catch (_logErr) {}
+        throw formatNetworkError(err, bodyObj && bodyObj.action);
       });
-    });
   }
 
   /* ============================================================================
@@ -844,7 +873,7 @@
       var execUrl = String(
         o.execUrl !== undefined
           ? o.execUrl
-          : isPublicAuthCall
+          : isPublicAuthCall || !isNativeAndroid()
           ? getEffectiveAuthExecUrl()
           : cfg.execUrl || ''
       ).trim();
@@ -876,16 +905,11 @@
         if (!fetchFn) {
           return Promise.reject(new Error('No HTTP client (CapacitorHttp or fetch) available.'));
         }
+        // Zero custom headers (no X-Session-Token / X-Api-Key / Accept) to prevent CORS OPTIONS preflight on iOS Safari.
+        // Apps Script reads sessionToken and apiKey directly from the JSON payload body.
         var fetchHeaders = {
-          Accept: 'application/json',
           'Content-Type': 'text/plain;charset=utf-8',
         };
-        if (sessionToken) {
-          fetchHeaders['X-Session-Token'] = sessionToken;
-        }
-        if (apiKey) {
-          fetchHeaders['X-Api-Key'] = apiKey;
-        }
         return requestViaFetch(fetchFn, execUrl, fetchHeaders, bodyObj).then(function (res) {
           return parseResponseData(res.data, res.status, res.url || execUrl, execUrl);
         });

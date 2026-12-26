@@ -12940,6 +12940,18 @@
             }
             return fixed;
           },
+          formatError: function (err, fallback) {
+            try { if (win.console && win.console.error) win.console.error("[Omniverse]", err); } catch (_ce) {}
+            var raw = err && err.message ? String(err.message) : String(err || fallback || "Request failed.");
+            if (/load failed|failed to fetch|networkerror|network request failed/i.test(raw)) {
+              return (
+                "Network/CORS error reaching Spreadsheet Brain (" +
+                raw +
+                "). Check internet access, ad blockers / Private Relay, and retry."
+              );
+            }
+            return raw || fallback || "Request failed.";
+          },
           handleGoogleCredential: function (idToken) {
             var self = this;
             var errEl = win.document.getElementById("auth-login-err");
@@ -12965,7 +12977,8 @@
               })
               .catch(function (err) {
                 if (err && err.code === "blocked") { self.showBlocked(err.message); return; }
-                if (errEl) { errEl.textContent = err && err.message ? err.message : "Google Sign-In failed."; errEl.classList.remove("hidden"); }
+                try { if (win.console && win.console.error) win.console.error("[AuthGate] signInWithGoogle failed:", err); } catch (_ce) {}
+                if (errEl) { errEl.textContent = self.formatError(err, "Google Sign-In failed."); errEl.classList.remove("hidden"); }
               });
           },
           showLogin: function (notice) {
@@ -13047,7 +13060,8 @@
                 win.google.accounts.id.renderButton(slot, { theme: "filled_black", size: "large", shape: "pill", text: "continue_with", width: 280 });
               });
             }).catch(function (err) {
-              if (errEl) { errEl.textContent = err && err.message ? err.message : "Unable to initialize Google Sign-In."; errEl.classList.remove("hidden"); }
+              try { if (win.console && win.console.error) win.console.error("[AuthGate] Google Sign-In init failed:", err); } catch (_ce) {}
+              if (errEl) { errEl.textContent = self.formatError(err, "Unable to initialize Google Sign-In."); errEl.classList.remove("hidden"); }
             });
           },
           handleAuthError: function (err) {
@@ -13729,7 +13743,7 @@
             }
           } catch (err) {
             if (AuthGate.handleAuthError(err)) return;
-            const msg = err instanceof Error ? err.message : "Failed to load watchlist.";
+            const msg = AuthGate.formatError(err, "Failed to load watchlist.");
             if (dom === state.domain) {
               if (hadBootstrap) {
                 Reliability.setSyncError(msg);

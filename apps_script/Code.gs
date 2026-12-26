@@ -4473,10 +4473,19 @@ function parsePostPayload_(e) {
   var body = {};
   try {
     if (e && e.postData && e.postData.contents) {
-      var raw = String(e.postData.contents || '').trim();
+      var contentType = String(e.postData.type || '').toLowerCase();
+      var raw = String(e.postData.contents || '').replace(/^\uFEFF/, '').trim();
       if (raw) {
-        if (raw.charAt(0) === '{') {
-          body = JSON.parse(raw);
+        var looksJsonObject = raw.charAt(0) === '{';
+        var isJsonType = contentType.indexOf('application/json') !== -1;
+        var isPlainType = contentType.indexOf('text/plain') !== -1;
+        if (looksJsonObject || isJsonType || (isPlainType && looksJsonObject)) {
+          var parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            body = parsed;
+          } else {
+            throw makeError_('POST JSON payload must be an object.', 'validation_rule_error', 422);
+          }
         } else if (e.parameter && e.parameter.payload) {
           body = JSON.parse(String(e.parameter.payload));
         }
@@ -4490,6 +4499,7 @@ function parsePostPayload_(e) {
       }
     }
   } catch (parseErr) {
+    if (parseErr && parseErr.code) throw parseErr;
     throw makeError_('Invalid JSON payload in POST body: ' + parseErr.message, 'validation_rule_error', 422);
   }
   return body || {};

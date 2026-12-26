@@ -458,7 +458,11 @@ test('MobileApiClient routes payloads via CapacitorHttp (with 302 redirect) and 
   const resolved = await webWin.MobileApiClient.invoke('watchResolveEpisode', ['black-clover', 1, 'sub', 'Black Clover', {}]);
   assert.equal(resolved.ok, true);
   assert.equal(fetchCalls.length, 1);
-  assert.equal(fetchCalls[0].init.headers['X-Api-Key'], 'web-secret-2');
+  assert.equal(fetchCalls[0].init.method, 'POST');
+  assert.equal(fetchCalls[0].init.redirect, 'follow');
+  assert.equal(fetchCalls[0].init.headers['Content-Type'], 'text/plain;charset=utf-8');
+  assert.equal(fetchCalls[0].init.headers['X-Api-Key'], undefined, 'browser fetch must not send X-Api-Key (CORS preflight)');
+  assert.equal(fetchCalls[0].init.headers['X-Session-Token'], undefined, 'browser fetch must not send X-Session-Token (CORS preflight)');
   const sentBody = JSON.parse(fetchCalls[0].init.body);
   assert.equal(sentBody.action, 'watchResolveEpisode');
   assert.deepEqual(sentBody.args, ['black-clover', 1, 'sub', 'Black Clover', {}]);
@@ -1652,4 +1656,87 @@ test('403 session invalid/revoked clears ONLY sessionToken/profile, preserves /e
   assert.equal(lsStore.get('lucifer_mobile_proxy_token'), 'keep-proxy-tok-403');
   assert.equal(lsStore.get('lucifer_mobile_tmdb_api_key'), 'keep-tmdb-403');
   assert.equal(caughtErr?.statusCode, 403);
+});
+
+test('iOS Safari CORS-safe POST omits custom headers, defaults public /exec & OAuth on fresh session, formats Load failed, and Code.gs parses text/plain + application/json', async () => {
+  const fetchCalls = [];
+  const { win } = loadMobileBridgeContext({
+    storage: {},
+    fetchImpl: async (url, init) => {
+      fetchCalls.push({ url, init });
+      return {
+        status: 200,
+        url: 'https://script.googleusercontent.com/macros/echo?lib=safari',
+        text: async () => JSON.stringify({ ok: true, success: true, records: [] }),
+      };
+    },
+  });
+
+  // Fresh browser/iOS session has public /exec URL & Web OAuth Client ID initialized by default
+  assert.equal(win.MobileApiClient.isConfigured(), true);
+  assert.equal(win.MobileApiClient.getConfig().execUrl, win.MobileApiClient.DEFAULT_PUBLIC_EXEC_URL);
+  assert.equal(win.OMNIVERSE_PUBLIC_EXEC_URL, win.MobileApiClient.DEFAULT_PUBLIC_EXEC_URL);
+  assert.equal(win.OMNIVERSE_GOOGLE_CLIENT_ID, win.MobileApiClient.DEFAULT_PUBLIC_GOOGLE_WEB_CLIENT_ID);
+
+  // Save session token (simulates friend immediately after Google Sign-In)
+  win.MobileApiClient.saveSession('oms_friend_tok_safari', {
+    role: 'user',
+    status: 'Active',
+    gmail: 'friend@gmail.com',
+    sheetName: 'Watchlist_friend',
+  });
+
+  const bootRes = await win.MobileApiClient.invoke('bootstrap', []);
+  assert.equal(bootRes.ok, true);
+  assert.equal(fetchCalls.length, 1);
+  assert.equal(fetchCalls[0].url, win.MobileApiClient.DEFAULT_PUBLIC_EXEC_URL);
+  assert.equal(fetchCalls[0].init.method, 'POST');
+  assert.equal(fetchCalls[0].init.redirect, 'follow');
+  const headerKeys = Object.keys(fetchCalls[0].init.headers).map((k) => k.toLowerCase());
+  assert.deepEqual(headerKeys, ['content-type'], 'Safari POST must send only Content-Type header (zero OPTIONS preflight)');
+  assert.equal(fetchCalls[0].init.headers['Content-Type'], 'text/plain;charset=utf-8');
+  const body = JSON.parse(fetchCalls[0].init.body);
+  assert.equal(body.action, 'bootstrap');
+  assert.equal(body.sessionToken, 'oms_friend_tok_safari');
+
+  // Simulated iOS Safari bare "Load failed" error becomes clear actionable Network/CORS message
+  const { win: errWin } = loadMobileBridgeContext({
+    storage: {},
+    fetchImpl: async () => {
+      throw new TypeError('Load failed');
+    },
+  });
+  await assert.rejects(
+    () => errWin.MobileApiClient.invoke('bootstrap', []),
+    /Network\/CORS error reaching Apps Script \(bootstrap\): Load failed/
+  );
+
+  // Backend doPost(e) parses text/plain;charset=utf-8 (with BOM) and application/json cleanly
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
+  const fnMatch = codeGs.match(/function parsePostPayload_\(e\) \{[\s\S]*?\n\}/);
+  assert.ok(fnMatch, 'parsePostPayload_ must exist in apps_script/Code.gs');
+  const parseSandbox = {
+    makeError_: (message, code, statusCode) => Object.assign(new Error(message), { code, statusCode }),
+  };
+  vm.runInNewContext(fnMatch[0], parseSandbox);
+
+  const plainParsed = parseSandbox.parsePostPayload_({
+    postData: {
+      type: 'text/plain;charset=utf-8',
+      contents: '\uFEFF' + JSON.stringify({ action: 'bootstrap', sessionToken: 'oms_123' }),
+    },
+    parameter: {},
+  });
+  assert.equal(plainParsed.action, 'bootstrap');
+  assert.equal(plainParsed.sessionToken, 'oms_123');
+
+  const jsonParsed = parseSandbox.parsePostPayload_({
+    postData: {
+      type: 'application/json',
+      contents: JSON.stringify({ action: 'getAuthConfig', args: [] }),
+    },
+    parameter: {},
+  });
+  assert.equal(jsonParsed.action, 'getAuthConfig');
+  assert.deepEqual(Array.from(jsonParsed.args), []);
 });
