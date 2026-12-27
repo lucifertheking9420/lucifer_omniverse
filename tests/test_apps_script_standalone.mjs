@@ -4392,7 +4392,10 @@ test('STEP 4 Feature 7: BackupExport exports/parses JSON & CSV, omniverseImportL
 
 test('STEP 4 Feature 8: UserSettings persists theme accent, default landing tab, autoplay next, clears caches safely, and honors USER_SETTINGS flag', async () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
-  assert.ok(html.includes('id="pill-settings"'));
+  assert.equal(html.includes('id="pill-settings"'), false);
+  assert.ok(html.includes('id: "settings", icon: "⚙", label: "Settings"'));
+  assert.ok(html.includes('__omniverseOpenSettings'));
+  assert.ok(html.includes('--accent-rgb'));
 
   const storageMap = new Map();
   storageMap.set('omniverse_bootstrap_cache_v1', JSON.stringify({ savedAt: Date.now(), data: { records: [] } }));
