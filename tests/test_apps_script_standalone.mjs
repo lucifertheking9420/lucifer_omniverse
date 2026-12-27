@@ -7434,6 +7434,66 @@ test('v1.2.8 OTA web version tracking, silent auto-update cases A/B/C, getAdminD
   assert.equal(OmniOutbox.read().length, 0);
 });
 
+test('v1.2.9 Discover Watch Now opens player directly without redirecting to Search', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(html.includes('window.__omniverseOpenDiscoverWatch'));
+  assert.ok(html.includes('discoverPreview: true'));
+  assert.ok(html.includes('discoverPreview: false'));
+  assert.ok(html.includes('p.discoverPreview ? "+ Add to Watchlist"'));
+  assert.ok(html.includes("Couldn't auto-match stream — pick a result below"));
+
+  // Verify tapping #omni-top10-watch-btn invokes __omniverseOpenDiscoverWatch instead of clicking #header-search-btn
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules">([\s\S]*?)<\/script>/);
+  let searchClicked = false;
+  let watchedItem = null;
+  const els = new Map();
+  const makeEl = (id) => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id,
+        innerHTML: '',
+        textContent: '',
+        disabled: false,
+        onclick: null,
+        classList: { add() {}, remove() {}, toggle() {} },
+        setAttribute() {},
+        querySelectorAll: () => [],
+      });
+    }
+    return els.get(id);
+  };
+  const mockWin = {
+    __omniverseOpenDiscoverWatch: (it) => { watchedItem = it; },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: {
+      getElementById: (id) => {
+        if (id === 'header-search-btn') return { click: () => { searchClicked = true; } };
+        return makeEl(id);
+      },
+      querySelectorAll: () => [],
+      body: { appendChild() {}, classList: { add() {}, remove() {}, toggle() {}, contains: () => false } },
+      createElement: () => makeEl('tmp-' + Math.random()),
+    },
+    addEventListener() {},
+    setTimeout,
+    clearTimeout,
+  };
+  mockWin.window = mockWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: mockWin, document: mockWin.document, localStorage: mockWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const top10 = mockWin.OmniverseSprintModules.DiscoverTop10;
+  top10.openDetail({ title: 'Solo Leveling', titleRomaji: 'Ore dake Level Up na Ken', episodes: 12, year: 2024, score: 8.5, genres: ['Action'] });
+  const watchBtn = makeEl('omni-top10-watch-btn');
+  assert.equal(typeof watchBtn.onclick, 'function');
+  watchBtn.onclick();
+  assert.equal(searchClicked, false);
+  assert.equal(watchedItem.title, 'Solo Leveling');
+  assert.equal(watchedItem.titleRomaji, 'Ore dake Level Up na Ken');
+});
+
 
 
 
