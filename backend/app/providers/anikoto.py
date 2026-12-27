@@ -389,10 +389,10 @@ class AnikotoStreamProvider(BaseStreamProvider):
             return resp.text
         except httpx.HTTPStatusError as exc:
             raise CatalogProviderError(
-                f"Anikoto returned HTTP {exc.response.status_code}."
+                f"Stream server temporarily unavailable (HTTP {exc.response.status_code})."
             ) from exc
         except httpx.RequestError as exc:
-            raise CatalogProviderError(f"Failed to reach Anikoto: {exc}") from exc
+            raise CatalogProviderError(f"Failed to reach stream server: {exc}") from exc
 
     async def _get_json(
         self,
@@ -414,15 +414,15 @@ class AnikotoStreamProvider(BaseStreamProvider):
             data = resp.json()
         except httpx.HTTPStatusError as exc:
             raise CatalogProviderError(
-                f"Anikoto AJAX returned HTTP {exc.response.status_code}."
+                f"Stream server temporarily unavailable (HTTP {exc.response.status_code})."
             ) from exc
         except httpx.RequestError as exc:
-            raise CatalogProviderError(f"Failed to reach Anikoto AJAX: {exc}") from exc
+            raise CatalogProviderError(f"Failed to reach stream server: {exc}") from exc
         except Exception as exc:
-            raise CatalogProviderError("Anikoto returned invalid JSON.") from exc
+            raise CatalogProviderError("Stream server returned invalid JSON.") from exc
 
         if not isinstance(data, dict):
-            raise CatalogProviderError("Anikoto returned unexpected JSON shape.")
+            raise CatalogProviderError("Stream server returned unexpected JSON shape.")
         return data
 
     async def search(self, query: str, limit: int = 10) -> List[WatchSearchItem]:
@@ -476,7 +476,7 @@ class AnikotoStreamProvider(BaseStreamProvider):
             id_match = re.search(r'data-id=["\'](\d+)["\']', page_html, re.IGNORECASE)
         if not id_match:
             raise CatalogProviderError(
-                f"Could not resolve anime ID on Anikoto for slug '{cleaned_slug}'."
+                f"Could not resolve stream ID for slug '{cleaned_slug}'."
             )
         anime_id = id_match.group(1).strip()
 
@@ -517,7 +517,7 @@ class AnikotoStreamProvider(BaseStreamProvider):
 
         episodes = sorted(ep_parser.episodes, key=lambda e: e.episode_number)
         if not episodes:
-            raise CatalogProviderError(f"No episodes returned by Anikoto for '{title}'.")
+            raise CatalogProviderError(f"No episodes currently available for '{title}'.")
 
         return WatchEpisodesResponse(
             slug=cleaned_slug,

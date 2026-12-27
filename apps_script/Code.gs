@@ -9025,11 +9025,11 @@ function watchSearchAnime(query, limit) {
   var watchErr = null;
   var watchItems = [];
   if (!anikotoResp || anikotoResp._error) {
-    watchErr = 'Failed to reach Anikoto: ' + (anikotoResp && anikotoResp._error ? anikotoResp._error : 'network error');
+    watchErr = 'Failed to reach stream server: ' + (anikotoResp && anikotoResp._error ? anikotoResp._error : 'network error');
   } else {
     var aCode = anikotoResp.getResponseCode();
     if (aCode < 200 || aCode >= 300) {
-      watchErr = 'Anikoto returned HTTP ' + aCode + '.';
+      watchErr = 'Stream server temporarily unavailable (HTTP ' + aCode + ').';
     } else {
       var parsedItems = parseAnikotoFilterHtml_(anikotoResp.getContentText(), ANIKOTO_CONFIG.BASE_URL);
       var slicedItems = maxItems > 0 ? parsedItems.slice(0, maxItems) : parsedItems;
@@ -9252,7 +9252,7 @@ function resolveAnikotoSlugForTitle_(title, opts) {
   }
 
   if (!validCandidates.length) {
-    throw new Error("No matching TV series found on Anikoto for '" + cleaned + "'.");
+    throw new Error("No matching TV series found on stream server for '" + cleaned + "'.");
   }
 
   validCandidates.sort(function (a, b) {
@@ -9281,14 +9281,14 @@ function fetchAnikotoSingleSlugBundle_(resolvedSlug) {
     headers: watchHeaders_(false, null),
   });
   if (pageResp.getResponseCode() < 200 || pageResp.getResponseCode() >= 300) {
-    throw new Error('Anikoto returned HTTP ' + pageResp.getResponseCode() + ' for watch page.');
+    throw new Error('Stream server temporarily unavailable (HTTP ' + pageResp.getResponseCode() + ').');
   }
   var pageHtml = pageResp.getContentText();
 
   var idMatch = pageHtml.match(/id=["']watch-main["'][^>]*data-id=["']([^"']+)["']/i) ||
                 pageHtml.match(/data-id=["'](\d+)["']/i);
   if (!idMatch) {
-    throw new Error("Could not resolve anime ID on Anikoto for slug '" + resolvedSlug + "'.");
+    throw new Error("Could not resolve stream ID for slug '" + resolvedSlug + "'.");
   }
   var animeId = String(idMatch[1]).trim();
 
@@ -9307,12 +9307,12 @@ function fetchAnikotoSingleSlugBundle_(resolvedSlug) {
     headers: watchHeaders_(true, watchUrl),
   });
   if (epResp.getResponseCode() < 200 || epResp.getResponseCode() >= 300) {
-    throw new Error('Anikoto AJAX episode list returned HTTP ' + epResp.getResponseCode() + '.');
+    throw new Error('Stream server episode list temporarily unavailable (HTTP ' + epResp.getResponseCode() + ').');
   }
   var epJson = JSON.parse(epResp.getContentText());
   var episodes = parseAnikotoEpisodesHtml_(epJson && epJson.result ? String(epJson.result) : '');
   if (!episodes.length) {
-    throw new Error("No episodes returned by Anikoto for '" + parsedTitle + "'.");
+    throw new Error("No episodes currently available for '" + parsedTitle + "'.");
   }
 
   var bundle = {
@@ -9571,7 +9571,7 @@ function watchResolveEpisode(slug, episode, audio, title, opts) {
       }
     );
     if (srvResp.getResponseCode() < 200 || srvResp.getResponseCode() >= 300) {
-      throw new Error('Anikoto server list returned HTTP ' + srvResp.getResponseCode() + '.');
+      throw new Error('Stream server list temporarily unavailable (HTTP ' + srvResp.getResponseCode() + ').');
     }
     var srvJson = JSON.parse(srvResp.getContentText());
     var parsedServers = parseAnikotoServersHtml_(srvJson && srvJson.result ? String(srvJson.result) : '');

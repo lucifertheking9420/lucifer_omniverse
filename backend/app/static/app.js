@@ -488,7 +488,7 @@
         const res = await apiRequest(
           `/watch/search?q=${encodeURIComponent(q)}&limit=10`,
           {},
-          "Searching Anikoto + Kitsu catalogue..."
+          "Searching anime catalogue..."
         );
         if (seq !== catalogSeq) return;
         state.catalogResults = res.results || [];
@@ -747,7 +747,7 @@
           <div class="section-header">
             <h3 class="section-title indigo">Discover &amp; Watch Anywhere (0)</h3>
           </div>
-          <div class="empty-box">Type at least 2 characters to search Anikoto streams &amp; Kitsu metadata.</div>
+          <div class="empty-box">Type at least 2 characters to search anime streams &amp; metadata.</div>
         </section>
       `;
     }
@@ -756,11 +756,11 @@
       <section>
         <div class="section-header">
           <h3 class="section-title indigo">Discover &amp; Watch Anywhere (${filtered.length})</h3>
-          <span class="hero-sub">Anikoto + Kitsu Catalogue</span>
+          <span class="hero-sub">Anime Catalogue</span>
         </div>
         ${
           state.catalogLoading
-            ? `<div class="empty-box">Searching Anikoto &amp; Kitsu for "${esc(q)}"...</div>`
+            ? `<div class="empty-box">Searching for "${esc(q)}"...</div>`
             : state.catalogError
             ? `<div class="alert-error">${esc(state.catalogError)}</div>`
             : filtered.length === 0
@@ -1360,7 +1360,7 @@
           const res = await apiRequest(
             `/watch/search?q=${encodeURIComponent(q)}&limit=10`,
             {},
-            "Searching Anikoto + Kitsu catalogue..."
+            "Searching anime catalogue..."
           );
           state.discoverResults = res.results || [];
         } catch (err) {
@@ -3045,7 +3045,7 @@
         const resolved = await apiRequest(
           `/watch/resolve?${qs.toString()}`,
           {},
-          `Resolving Episode ${state.player.episode} servers via Anikoto...`
+          `Loading Episode ${state.player.episode}...`
         );
         if (!state.player.open || seq !== this._loadSeq) return;
         state.player.data = resolved;
@@ -3096,7 +3096,7 @@
         this.switchServer(nextIdx, reason);
         return;
       }
-      state.player.fallbackPrompt = `${reason} Try another server above or tap Open Source.`;
+      state.player.fallbackPrompt = `${reason} Try another server above.`;
       this.render();
     },
     renderSyncSlotHtml() {
@@ -3192,7 +3192,7 @@
           episode_watching_now: epNow,
           episodes_in_season: totalEps,
           genre: (meta.genres || []).slice(0, 3).join(", "),
-          platform: "Anikoto",
+          platform: "",
           rating: meta.rating ?? null,
           notes: "",
           franchise: "",
@@ -3266,7 +3266,7 @@
       const activeSrv = PlayerState.getActiveServer();
       const rec = PlayerState.findSheetRecord();
       const isHlsOrMp4 = activeSrv && (activeSrv.playback_mode === "hls" || activeSrv.playback_mode === "mp4");
-      const openExternalUrl = activeSrv?.embed_url || activeSrv?.stream_url || data?.source_page_url || "";
+      const openExternalUrl = "";
       const episodes = data?.episodes || [];
       const curEp = p.episode;
       const totalEp = data?.total_episodes || episodes.length || curEp;
@@ -3302,11 +3302,6 @@
             >
               ${p.popupBlockEnabled ? "Popup Block: ON" : "Popup Block: OFF"}
             </button>
-            ${
-              openExternalUrl
-                ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Source ↗</a>`
-                : ""
-            }
             <button id="watch-close-x" type="button" class="icon-btn" aria-label="Close">✕</button>
           </div>
         </div>
@@ -3314,12 +3309,7 @@
         ${
           p.fallbackPrompt
             ? `<div class="fallback-banner">
-                <span>${esc(p.fallbackPrompt)}</span>
-                ${
-                  openExternalUrl
-                    ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Source ↗</a>`
-                    : ""
-                }
+                <span>${esc(String(p.fallbackPrompt).replace(/anikot[ao]/gi, "stream server"))}</span>
               </div>`
             : ""
         }
@@ -3332,7 +3322,7 @@
               ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
               : p.error
               ? `<div class="player-loading-overlay">
-                  <div class="alert-error" style="margin:0;">${esc(p.error)}</div>
+                  <div class="alert-error" style="margin:0;">${esc(String(p.error).replace(/anikot[ao]/gi, "stream server"))}</div>
                   <div class="btn-group">
                     <button id="watch-retry-btn" type="button" class="btn-primary">Retry</button>
                     <button id="watch-err-back-btn" type="button" class="btn-ghost">Back</button>

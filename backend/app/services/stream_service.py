@@ -163,7 +163,7 @@ class StreamProviderService:
         watchable = [h for h in hits if h.slug]
         if not watchable:
             raise CatalogProviderError(
-                f"No playable stream found on Anikoto for '{title}'."
+                f"No playable stream found for '{title}'."
             )
         ranked = sorted(watchable, key=lambda h: _title_score(title, h.title), reverse=True)
         assert ranked[0].slug is not None

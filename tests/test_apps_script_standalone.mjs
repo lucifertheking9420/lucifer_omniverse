@@ -1624,7 +1624,9 @@ test('OTT HomeFeed, ContinueWatchingView, direct Anikoto SearchOverlay, and de-c
   };
   const completedCardHtml = ex.renderUniversalCatalogCard(completedItem);
   assert.ok(completedCardHtml.includes('Completed'));
-  assert.ok(completedCardHtml.includes('/jjk'));
+  assert.equal(completedCardHtml.includes('/jjk'), false);
+  assert.equal(completedCardHtml.includes('Open on Anikoto'), false);
+  assert.equal(completedCardHtml.includes('https://anikoto.cz/watch/jjk'), false);
   assert.ok(completedCardHtml.includes('SUB 24 • DUB 24'));
   assert.ok(completedCardHtml.includes('data-watch-ext-id="anikoto:jjk"'));
   assert.ok(completedCardHtml.includes('data-detail-open-ext="anikoto:jjk"'));
@@ -4653,16 +4655,26 @@ test('STEP 5: Defensive Sheet validation, Apps Script quota/timeout retries, Pla
   Reliability.clearLogs();
   assert.equal(Reliability.getLogs().length, 0);
 
-  // Player error fallback includes Retry + Open in Browser
+  // Player error fallback includes Retry and never exposes upstream provider URL or Source button
   state.player.open = true;
   state.player.title = 'Dandadan';
   state.player.slug = 'dandadan-123';
-  state.player.error = 'All stream servers timed out.';
+  state.player.error = 'All stream servers timed out on Anikoto.';
   PlayerEngine.render();
   assert.ok(playerContainer.innerHTML.includes('id="watch-retry-btn"'));
+  assert.equal(playerContainer.innerHTML.includes('id="watch-open-browser-btn"'), false);
+  assert.equal(playerContainer.innerHTML.includes('Source ↗'), false);
+  assert.equal(/anikot[ao]/i.test(playerContainer.innerHTML), false);
+  assert.ok(playerContainer.innerHTML.includes('All stream servers timed out on stream server.'));
+
+  // Non-upstream fallback URLs remain openable in browser
+  state.player.data = { servers: [{ server_label: 'Server 1', provider_server_name: 'Primary', embed_url: 'https://megaplay.buzz/embed/123' }] };
+  state.player.serverIdx = 0;
+  PlayerEngine.render();
   assert.ok(playerContainer.innerHTML.includes('id="watch-open-browser-btn"'));
-  assert.ok(playerContainer.innerHTML.includes('https://anikoto.cz/watch/dandadan-123'));
-  assert.ok(playerContainer.innerHTML.includes('Open in Browser'));
+  assert.ok(playerContainer.innerHTML.includes('https://megaplay.buzz/embed/123'));
+  assert.equal(playerContainer.innerHTML.includes('Source ↗'), false);
+  assert.equal(/anikot[ao]/i.test(playerContainer.innerHTML), false);
 });
 
 test('PHASE 2 (Tier 1): Sheet Health Scanner + Fix Safe Issues, isolated Metadata IDs sheet, and Optimistic UI Rollback', async () => {

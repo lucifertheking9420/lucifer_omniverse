@@ -8409,6 +8409,16 @@
             .replace(/'/g, "&#39;");
         }
 
+        function sanitizeProviderText(val) {
+          if (val === null || val === undefined) return "";
+          return String(val).replace(/anikot[ao]/gi, "stream server");
+        }
+
+        function safeExternalUrl(url) {
+          var s = String(url || "").trim();
+          return s && !/anikot[ao]/i.test(s) ? s : "";
+        }
+
         function normalizeTitle(t) {
           return String(t || "").trim().toLowerCase().replace(/\s+/g, " ");
         }
@@ -8536,13 +8546,14 @@
             } catch (_err) {}
           },
           logEvent: function (level, source, errOrMsg, detail) {
-            var msg = errOrMsg instanceof Error ? errOrMsg.message : String(errOrMsg || "Unknown error");
+            var rawMsg = errOrMsg instanceof Error ? errOrMsg.message : String(errOrMsg || "Unknown error");
+            var msg = sanitizeProviderText(rawMsg);
             var entry = {
               ts: new Date().toISOString(),
               level: level || "error",
-              source: String(source || "app"),
+              source: sanitizeProviderText(String(source || "app")),
               message: msg.slice(0, 300),
-              detail: detail ? String(detail).slice(0, 200) : "",
+              detail: detail ? sanitizeProviderText(String(detail)).slice(0, 200) : "",
             };
             var list = [entry].concat(this.getLogs()).slice(0, AppConfig.CACHE.DEBUG_LOG_MAX || 40);
             this._writeLogs(list);
@@ -9660,14 +9671,15 @@
             this._lastUndo = null;
           },
           renderToastNode: function (el, text, opts, dismissFn) {
+            var safeText = sanitizeProviderText(text);
             if (!opts || typeof opts.onUndo !== "function") {
-              el.textContent = text;
+              el.textContent = safeText;
               return AppConfig.TIMINGS.TOAST_DURATION_MS || 4200;
             }
             el.className += " has-action";
             el.innerHTML =
               '<span class="toast-msg">' +
-              esc(text) +
+              esc(safeText) +
               '</span><button type="button" class="toast-undo-btn">' +
               esc(opts.undoLabel || "Undo") +
               "</button>";
@@ -9931,10 +9943,10 @@
                   "</select>"
                 : "";
             var bodyHtml = loading
-              ? '<div class="empty-box" style="display:flex;align-items:center;justify-content:center;gap:8px;padding:18px;"><span class="sync-spinner"></span><span>Fetching episodes via Anikoto...</span></div>'
+              ? '<div class="empty-box" style="display:flex;align-items:center;justify-content:center;gap:8px;padding:18px;"><span class="sync-spinner"></span><span>Loading episodes...</span></div>'
               : error
               ? '<div class="alert-error" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:0;"><span>' +
-                esc(error) +
+                esc(sanitizeProviderText(error)) +
                 '</span><button id="detail-ep-retry-btn" type="button" class="btn-secondary">Retry</button></div>'
               : episodes.length === 0
               ? '<div class="empty-box">No episodes available yet for this title.</div>'
@@ -9949,7 +9961,7 @@
               '" data-detail-audio="sub">SUB</button><button type="button" class="ep-audio-btn ' +
               (audioType === "dub" ? "active" : "") +
               '" data-detail-audio="dub" ' +
-              (episodes.length && !dubSupported ? 'disabled title="DUB unavailable on Anikoto for this title"' : "") +
+              (episodes.length && !dubSupported ? 'disabled title="DUB unavailable for this title"' : "") +
               ">DUB</button></div>" +
               rangeHtml +
               '</div><div class="ep-v-toolbar-right"><input id="detail-ep-jump-input" class="episode-find-input" type="search" inputmode="numeric" value="' +
@@ -11136,7 +11148,7 @@
             if (!ongoing.length) return "";
             var newCount = this.countNewReleases(ongoing, releaseState);
             var statusTxt = checking
-              ? "Checking Anikoto & Kitsu for new episodes..."
+              ? "Checking for new episodes..."
               : newCount > 0
               ? '<strong style="color:#fda4af;">' + newCount + " airing " + (newCount === 1 ? "show has" : "shows have") + " new episodes available</strong>"
               : "All " + ongoing.length + " ongoing shows checked";
@@ -11900,8 +11912,8 @@
             var count = Array.isArray(records) ? records.length : 0;
             var subtitle =
               count === 0
-                ? "Add your first show or search Anikoto to start streaming &amp; tracking."
-                : "Tip: Tap any card for details &amp; trailer, use 🔍 for instant Anikoto search, or enable Daily Drive Backups in Health.";
+                ? "Add your first show or search the catalogue to start streaming &amp; tracking."
+                : "Tip: Tap any card for details &amp; trailer, use 🔍 for instant anime search, or enable Daily Drive Backups in Health.";
             return (
               '<section id="onboarding-hint-banner" class="onboarding-banner" role="region" aria-label="Getting Started">' +
               '<div style="flex:1 1 240px;min-width:0;">' +
@@ -12116,7 +12128,7 @@
                 '<div class="spotlight-info" style="position:relative;z-index:1;">' +
                 '<span class="spotlight-eyebrow">LUCIFER OMNIVERSE</span>' +
                 '<h2 class="spotlight-title">' + (isMoviesDom ? "Your Movies Universe Awaits" : "Your Anime Universe Awaits") + "</h2>" +
-                '<p class="hero-sub">' + (isMoviesDom ? "Search TMDB &amp; NetMirror to stream movies &amp; web series or track your watchlist." : "Search Anikoto &amp; Kitsu to stream ad-free or track your watchlist.") + "</p>" +
+                '<p class="hero-sub">' + (isMoviesDom ? "Search TMDB &amp; NetMirror to stream movies &amp; web series or track your watchlist." : "Search anime to stream ad-free or track your watchlist.") + "</p>" +
                 '<div class="spotlight-actions"><button id="home-empty-search-btn" type="button" class="btn-watch">' + (isMoviesDom ? "🔍 Search Movies &amp; TV" : "🔍 Search New Anime") + "</button>" +
                 '<button id="home-empty-add-btn" type="button" class="btn-ghost">' + (isMoviesDom ? "+ Add Movie / TV" : "+ Add Anime") + "</button></div></div></section>"
               );
@@ -13801,7 +13813,7 @@
           },
           renderSearchEmptyHtml: function (domain, q) {
             if (q !== undefined && q !== null && String(q).trim().length > 0 && String(q).trim().length < 2) {
-              return '<div class="empty-box">Type at least 2 characters to search ' + (domain === "movies" ? "Movies &amp; TV (or paste TMDB ID / NetMirror URL)." : "Anikoto.") + "</div>";
+              return '<div class="empty-box">Type at least 2 characters to search ' + (domain === "movies" ? "Movies &amp; TV (or paste TMDB ID / NetMirror URL)." : "anime.") + "</div>";
             }
             if (domain === "movies") {
               return (
@@ -13818,8 +13830,8 @@
             }
             return (
               '<div class="empty-box">' +
-              '<div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:6px;">Search Anikoto</div>' +
-              "<div>Live Anikoto search showing all matching anime in Anikoto&apos;s result order.</div>" +
+              '<div style="font-size:14px;font-weight:700;color:var(--text);margin-bottom:6px;">Search Anime</div>' +
+              "<div>Search across the live catalogue for any anime title.</div>" +
               '<div class="search-quick-chips">' +
               '<button type="button" class="pill-btn" data-search-suggest="Dandadan">Dandadan</button>' +
               '<button type="button" class="pill-btn" data-search-suggest="Solo Leveling">Solo Leveling</button>' +
@@ -13832,7 +13844,7 @@
             var isMov = this.isMovies(stateObj);
             return (
               '<div class="panel-card">' +
-              "<h3>" + (isMov ? "NetMirror + TMDB Movies &amp; TV Search" : "Anikoto + Kitsu Anime Search") + "</h3>" +
+              "<h3>" + (isMov ? "NetMirror + TMDB Movies &amp; TV Search" : "Anime Search") + "</h3>" +
               '<form id="discover-form" class="kitsu-row">' +
               '<input id="discover-query-input" type="search" value="' + esc(stateObj.discoverQuery) + '" placeholder="' +
               (isMov ? "Search movies, web series, TMDB ID, or netmirror.live link..." : "Search anime to stream or track (e.g. Frieren, Dandadan)...") + '" />' +
@@ -14133,7 +14145,7 @@
               '<span class="status-badge ' + statusBadgeClass(rec.status) + '">' + esc(rec.status) + "</span></div>" +
               ReleaseTracker.renderBadgeHtml(rec, stateObj.releases, false) +
               '<div class="meta-row">' +
-              (rec.platform ? '<span class="tag">' + esc(rec.platform) + "</span>" : "") +
+              (rec.platform && !/anikot[ao]/i.test(rec.platform) ? '<span class="tag">' + esc(rec.platform) + "</span>" : "") +
               (rec.genre ? "<span>" + esc(rec.genre) + "</span>" : "") +
               (rec.catalogue_release_year ? "<span>• " + rec.catalogue_release_year + "</span>" : "") +
               "</div>" + customTagBadges +
@@ -14182,11 +14194,8 @@
               : audioParts.length
               ? '<span class="tag">' + esc(audioParts.join(" • ")) + "</span>"
               : "";
-            var watchHref = item.watch_url || item.source_url || (item.slug ? "https://anikoto.cz/watch/" + item.slug : "");
             var slugTag = isMovItem
               ? (item.tmdb_id ? '<span class="tag">TMDB #' + esc(item.tmdb_id) + "</span>" : "")
-              : item.slug
-              ? '<a class="tag" href="' + esc(watchHref) + '" target="_blank" rel="noopener noreferrer" title="Open on Anikoto" style="text-decoration:none;color:#93c5fd;">/' + esc(item.slug) + "</a>"
               : "";
             var metaCount = isMovItem
               ? (item.media_type === "tv" ? (item.season_count || 1) + "S" : "Film")
@@ -14217,10 +14226,10 @@
             if (!q) return "";
             if (q.length < 2) {
               return '<section><div class="section-header"><h3 class="section-title indigo">Discover &amp; Watch Anywhere (0)</h3></div>' +
-                '<div class="empty-box">' + (MoviesModule.isMovies(stateObj) ? "Type at least 2 characters to search Movies &amp; TV (or paste TMDB ID / NetMirror URL)." : "Type at least 2 characters to search Anikoto streams &amp; Kitsu metadata.") + "</div></section>";
+                '<div class="empty-box">' + (MoviesModule.isMovies(stateObj) ? "Type at least 2 characters to search Movies &amp; TV (or paste TMDB ID / NetMirror URL)." : "Type at least 2 characters to search anime &amp; metadata.") + "</div></section>";
             }
             var filtered = stateObj.catalogResults || [];
-            var catTitle = MoviesModule.isMovies(stateObj) ? "TMDB + NetMirror Results" : "Anikoto Results";
+            var catTitle = MoviesModule.isMovies(stateObj) ? "TMDB + NetMirror Results" : "Anime Results";
             var self = this;
             return (
               '<section><div class="section-header"><h3 class="section-title indigo">' + catTitle + " (" + filtered.length + ")</h3>" +
@@ -14228,7 +14237,7 @@
               (stateObj.catalogLoading
                 ? '<div class="empty-box">Searching for "' + esc(q) + '"...</div>'
                 : stateObj.catalogError
-                ? '<div class="alert-error">' + esc(stateObj.catalogError) + "</div>"
+                ? '<div class="alert-error">' + esc(sanitizeProviderText(stateObj.catalogError)) + "</div>"
                 : filtered.length === 0
                 ? '<div class="empty-box">No titles found for "' + esc(q) + '".</div>'
                 : '<div class="cards-grid">' + filtered.map(function (it) { return self.renderUniversalCatalogCard(it, stateObj); }).join("") + "</div>") +
@@ -15283,6 +15292,8 @@
           SearchMatcherCore: SearchMatcherCore,
           Utils: {
             esc: esc,
+            sanitizeProviderText: sanitizeProviderText,
+            safeExternalUrl: safeExternalUrl,
             normalizeTitle: normalizeTitle,
             extractAnikotoSlugFromUrl: extractAnikotoSlugFromUrl,
             buildAnikotoWatchUrl: buildAnikotoWatchUrl,
@@ -15317,6 +15328,7 @@
               }
             }
             const safeMsg = String(message || "Unexpected runtime error")
+              .replace(/anikot[ao]/gi, "stream server")
               .replace(/&/g, "&amp;")
               .replace(/</g, "&lt;")
               .replace(/>/g, "&gt;");
@@ -15360,6 +15372,8 @@
         const PlayerHelpers = window.OmniverseModules.PlayerHelpers;
         const {
           esc,
+          sanitizeProviderText,
+          safeExternalUrl,
           normalizeTitle,
           extractAnikotoSlugFromUrl,
           buildAnikotoWatchUrl,
@@ -15530,8 +15544,9 @@
           if (badge) badge.classList.toggle("hidden", !on);
           if (!banner) return;
           if (on) {
-            if (label && txt) txt.textContent = label;
-            if (label) banner.setAttribute("title", label);
+            const safeLabel = label ? sanitizeProviderText(label) : "";
+            if (safeLabel && txt) txt.textContent = safeLabel;
+            if (safeLabel) banner.setAttribute("title", safeLabel);
             banner.classList.remove("hidden");
           } else {
             banner.classList.add("hidden");
@@ -15548,7 +15563,7 @@
             if (timerId !== null) clearTimeout(timerId);
             el.remove();
           };
-          const ttl = AutoWatch.renderToastNode(el, text, opts, dismiss);
+          const ttl = AutoWatch.renderToastNode(el, sanitizeProviderText(text), opts, dismiss);
           stack.appendChild(el);
           timerId = setTimeout(dismiss, ttl);
         }
@@ -15910,7 +15925,7 @@
           const searchDom = state.domain;
           catalogDebounceTimer = setTimeout(async () => {
             try {
-              const res = await gasCall(MoviesModule.getSearchRpc(searchDom), [q, 12], `Searching ${searchDom === "movies" ? "Movies & TV" : "Anikoto"}...`);
+              const res = await gasCall(MoviesModule.getSearchRpc(searchDom), [q, 12], `Searching ${searchDom === "movies" ? "Movies & TV" : "anime"}...`);
               if (seq !== catalogSeq) return;
               state.catalogResults = searchDom === "movies" ? MoviesModule.normalizeCatalogItems(res.results) : (res.results || []);
             } catch (err) {
@@ -16092,7 +16107,15 @@
             setVal("form-ep-now", String(record.episode_watching_now ?? 0));
             setVal("form-ep-total", String(record.episodes_in_season ?? 0));
             setVal("form-genre", record.genre || "");
-            setVal("form-platform", record.platform || "");
+            const platEl = document.getElementById("form-platform");
+            const rawPlat = String(record.platform || "");
+            if (platEl && /anikot[ao]/i.test(rawPlat)) {
+              platEl.value = "";
+              platEl.dataset.origHiddenPlatform = rawPlat;
+            } else {
+              if (platEl && platEl.dataset) delete platEl.dataset.origHiddenPlatform;
+              setVal("form-platform", rawPlat);
+            }
             setVal("form-rating", record.rating !== null && record.rating !== undefined ? String(record.rating) : "");
             setVal("form-franchise", record.franchise || "");
             setVal("form-notes", record.notes || "");
@@ -16112,6 +16135,8 @@
             setVal("form-ep-now", "0");
             setVal("form-ep-total", prefill ? String(prefill.episode_count ?? 0) : "12");
             setVal("form-genre", prefill ? (prefill.genres || []).slice(0, 3).join(", ") : "");
+            const prefillPlatEl = document.getElementById("form-platform");
+            if (prefillPlatEl && prefillPlatEl.dataset) delete prefillPlatEl.dataset.origHiddenPlatform;
             setVal("form-platform", "");
             setVal("form-rating", "");
             setVal("form-franchise", "");
@@ -16379,7 +16404,7 @@
             const searchDom = state.domain;
             overlaySearchDebounceTimer = setTimeout(async () => {
               try {
-                const res = await gasCall(MoviesModule.getSearchRpc(searchDom), [q, 12], `Searching ${searchDom === "movies" ? "Movies & TV" : "Anikoto"}...`);
+                const res = await gasCall(MoviesModule.getSearchRpc(searchDom), [q, 12], `Searching ${searchDom === "movies" ? "Movies & TV" : "anime"}...`);
                 if (seq !== overlaySearchSeq) return;
                 state.search.results = searchDom === "movies" ? MoviesModule.normalizeCatalogItems(res.results) : (res.results || []);
               } catch (err) {
@@ -16457,7 +16482,7 @@
                           minRating: state.search.minRating,
                           resetBtnId: "overlay-reset-filters-btn",
                           altBtnId: q ? "overlay-try-anikoto-btn" : "",
-                          altBtnLabel: q ? "Search Anikoto Instead →" : "",
+                          altBtnLabel: q ? "Search Catalogue Instead →" : "",
                         })
                       : `<div class="empty-box">${q ? `No Plan to Watch shows matching "${esc(q)}".` : "Your Plan to Watch queue is empty."}</div>`
                     : `<div class="cards-grid">${planMatches.map(renderAnimeCard).join("")}</div>`
@@ -16472,7 +16497,7 @@
             const catalogBody = state.search.loading
               ? `<div class="empty-box">Searching for "${esc(q)}"...</div>`
               : state.search.error
-              ? `<div class="alert-error">${esc(state.search.error)}</div>`
+              ? `<div class="alert-error">${esc(sanitizeProviderText(state.search.error))}</div>`
               : visibleCatalog.length === 0
               ? smart
                 ? SmartSearch.renderNoResultsHtml({
@@ -16491,7 +16516,7 @@
             return `
               <section>
                 <div class="section-header">
-                  <h3 class="section-title indigo">${isMovDom ? "TMDB + NetMirror Results" : "Anikoto Results"} (${visibleCatalog.length})</h3>
+                  <h3 class="section-title indigo">${isMovDom ? "TMDB + NetMirror Results" : "Anime Results"} (${visibleCatalog.length})</h3>
                   <span class="hero-sub">Tap any card for details &amp; playback</span>
                 </div>
                 ${catalogBody}
@@ -16523,7 +16548,7 @@
                         autocorrect="off"
                         spellcheck="false"
                         value="${esc(q)}"
-                        placeholder="${MoviesModule.isMovies(state) ? "Search Movies &amp; TV, TMDB ID, or NetMirror URL..." : "Search Anikoto anime to watch or add..."}"
+                        placeholder="${MoviesModule.isMovies(state) ? "Search Movies &amp; TV, TMDB ID, or NetMirror URL..." : "Search anime to watch or add..."}"
                       />
                       <button id="overlay-search-clear" type="button" class="search-overlay-clear ${q ? "" : "hidden"}" aria-label="Clear search">×</button>
                     </div>
@@ -16661,7 +16686,7 @@
                     : undefined,
                   resetBtnId: "watchlist-reset-filters-btn",
                   altBtnId: q.trim() ? "watchlist-empty-search-anikoto" : "",
-                  altBtnLabel: q.trim() ? `Search Anikoto for "${q.trim()}" →` : "",
+                  altBtnLabel: q.trim() ? `Search Catalogue for "${q.trim()}" →` : "",
                 })
               : `<div class="empty-box">No matching anime entries found in your watchlist.</div>`;
           } else if (state.groupByFranchise) {
@@ -17065,7 +17090,7 @@
               if (res.slug) detailEpisodeCache.set(`slug:${res.slug}`, res);
             } catch (err) {
               if (!state.detail.open || seq !== this._epFetchSeq) return;
-              d.episodesError = err instanceof Error ? err.message : "Could not load episode list from Anikoto.";
+              d.episodesError = sanitizeProviderText(err instanceof Error ? err.message : "Could not load episode list.");
             } finally {
               if (state.detail.open && seq === this._epFetchSeq) {
                 d.episodesLoading = false;
@@ -17202,7 +17227,7 @@
                 ...buildQuickAddPayload({ ...meta, episode_count: epTotal }, targetStatus),
                 episode_watching_now: 1,
                 episodes_in_season: epTotal,
-                platform: d.mediaType === "movie" || d.mediaType === "tv" ? "NetMirror" : "Anikoto",
+                platform: d.mediaType === "movie" || d.mediaType === "tv" ? "NetMirror" : "",
               };
               const res = await gasCall(MoviesModule.getAddRpc(state.domain), [payload], `Adding '${payload.name}' (Ep 1)...`);
               const created = res.record || res;
@@ -17282,7 +17307,7 @@
             const poster = rec?.resolved_poster_url || rec?.catalogue_poster_url || cat?.poster_url || epData?.poster_url || "";
             const rating = rec?.rating ?? cat?.rating ?? null;
             const year = rec?.catalogue_release_year ?? cat?.release_year ?? null;
-            const platform = rec?.platform || "";
+            const platform = rec?.platform && !/anikot[ao]/i.test(rec.platform) ? rec.platform : "";
             const genres = rec?.genre
               ? rec.genre.split(",").map((g) => g.trim()).filter(Boolean)
               : (cat?.genres || []);
@@ -17926,7 +17951,7 @@
               render();
               try {
                 const discDom = state.domain;
-                const res = await gasCall(MoviesModule.getSearchRpc(discDom), [q, 12], `Searching ${discDom === "movies" ? "Movies & TV" : "Anikoto"}...`);
+                const res = await gasCall(MoviesModule.getSearchRpc(discDom), [q, 12], `Searching ${discDom === "movies" ? "Movies & TV" : "anime"}...`);
                 state.discoverResults = discDom === "movies" ? MoviesModule.normalizeCatalogItems(res.results) : (res.results || []);
               } catch (err) {
                 state.discoverError = err instanceof Error ? err.message : "Catalog search failed.";
@@ -18105,7 +18130,11 @@
               episode_watching_now: Number.parseInt(document.getElementById("form-ep-now").value || "0", 10),
               episodes_in_season: Number.parseInt(document.getElementById("form-ep-total").value || "0", 10),
               genre: document.getElementById("form-genre").value.trim(),
-              platform: document.getElementById("form-platform").value.trim(),
+              platform: (() => {
+                const platEl = document.getElementById("form-platform");
+                const v = (platEl?.value || "").trim();
+                return v || platEl?.dataset?.origHiddenPlatform || "";
+              })(),
               rating: ratingRaw ? Number.parseFloat(ratingRaw) : null,
               notes: document.getElementById("form-notes").value.trim(),
               franchise: document.getElementById("form-franchise").value.trim(),
@@ -20065,7 +20094,7 @@
                 : await gasCall(
                     "watchResolveEpisode",
                     [state.player.slug, state.player.episode, state.player.audioType, state.player.title, resolveOpts],
-                    `Resolving Episode ${state.player.episode} servers via Anikoto...`
+                    `Loading Episode ${state.player.episode}...`
                   );
               if (!state.player.open || seq !== this._loadSeq) return;
               state.player.data = resolved;
@@ -20342,7 +20371,7 @@
                   episode_watching_now: clampedEp,
                   episodes_in_season: nextTotal,
                   genre: (meta.genres || []).slice(0, 3).join(", "),
-                  platform: isMovPersist ? "NetMirror" : "Anikoto",
+                  platform: isMovPersist ? "NetMirror" : "",
                   rating: meta.rating ?? null,
                   notes: "",
                   franchise: "",
@@ -20452,16 +20481,16 @@
             return `
               <div id="watch-switch-match-panel" style="width:min(460px,100%);margin-top:10px;padding:10px;border-radius:12px;border:1px solid rgba(51,65,85,0.9);background:rgba(15,23,42,0.94);text-align:left;max-height:240px;overflow-y:auto;">
                 <div style="display:flex;gap:6px;margin-bottom:8px;">
-                  <input id="watch-match-query-input" class="search-input" type="search" value="${esc(p.matchPickerQuery || p.title)}" placeholder="Search Anikoto series..." style="flex:1;padding:6px 10px;font-size:12px;" />
+                  <input id="watch-match-query-input" class="search-input" type="search" value="${esc(p.matchPickerQuery || p.title)}" placeholder="Search anime series..." style="flex:1;padding:6px 10px;font-size:12px;" />
                   <button id="watch-match-search-btn" type="button" class="btn-chip btn-chip-cyan">Search</button>
                 </div>
                 ${
                   p.matchPickerLoading
-                    ? `<div class="hero-sub">Searching Anikoto...</div>`
+                    ? `<div class="hero-sub">Searching anime...</div>`
                     : p.matchPickerError
-                    ? `<div class="alert-error" style="margin:0;">${esc(p.matchPickerError)}</div>`
+                    ? `<div class="alert-error" style="margin:0;">${esc(sanitizeProviderText(p.matchPickerError))}</div>`
                     : !p.matchCandidates.length
-                    ? `<div class="hero-sub">No matching Anikoto entries found. Try shortening the search title.</div>`
+                    ? `<div class="hero-sub">No matching entries found. Try shortening the search title.</div>`
                     : `<div style="display:flex;flex-direction:column;gap:6px;">
                         ${p.matchCandidates
                           .slice(0, 12)
@@ -20490,11 +20519,11 @@
             p.matchPickerError = null;
             this.render();
             try {
-              const res = await gasCall("watchSearchAnime", [rawQ, 0], `Searching Anikoto for '${rawQ}'...`);
+              const res = await gasCall("watchSearchAnime", [rawQ, 0], `Searching for '${rawQ}'...`);
               p.matchCandidates = (res.results || []).filter((item) => Boolean(item.slug));
             } catch (err) {
               p.matchCandidates = [];
-              p.matchPickerError = err instanceof Error ? err.message : "Anikoto search failed.";
+              p.matchPickerError = sanitizeProviderText(err instanceof Error ? err.message : "Search failed.");
             } finally {
               p.matchPickerLoading = false;
               if (state.player.open) this.render();
@@ -20531,10 +20560,10 @@
                 if (cand?.episode_count && cand.episode_count > rec.episodes_in_season) {
                   patchBody.episodes_in_season = cand.episode_count;
                 }
-                const res = await gasCall("omniverseUpdateAnime", [patchBody], `Saving Anikoto link for ${rec.name}...`);
+                const res = await gasCall("omniverseUpdateAnime", [patchBody], `Saving stream match for ${rec.name}...`);
                 const updated = res.record || res;
                 if (updated && updated.row_number) applyRecordLocally(updated);
-                pushToast("success", `Saved Anikoto match (${cleanSlug}) to Row ${rec.row_number}`);
+                pushToast("success", `Saved stream match to Row ${rec.row_number}`);
               } catch (err) {
                 pushToast("error", err instanceof Error ? err.message : "Failed to save match URL.");
               }
@@ -20553,14 +20582,13 @@
             const useModeA = PlayerState.shouldUseModeA(activeSrv);
             const isMovOpen = p.mediaType === "movie" || p.mediaType === "tv" || Boolean(p.tmdbId);
             const openExternalUrl =
-              activeSrv?.embed_url ||
-              activeSrv?.stream_url ||
-              data?.source_page_url ||
-              rec?.catalogue_source_url ||
-              p.metaItem?.watch_url ||
-              p.metaItem?.source_url ||
-              (isMovOpen ? MoviesModule.buildNetMirrorUrl(p.tmdbId || rec?.tmdb_id, p.mediaType, p.season, p.episode) : buildAnikotoWatchUrl(p.slug)) ||
-              (p.title && !isMovOpen ? `https://anikoto.cz/filter?keyword=${encodeURIComponent(p.title)}` : "");
+              safeExternalUrl(activeSrv?.embed_url) ||
+              safeExternalUrl(activeSrv?.stream_url) ||
+              safeExternalUrl(data?.source_page_url) ||
+              safeExternalUrl(rec?.catalogue_source_url) ||
+              safeExternalUrl(p.metaItem?.watch_url) ||
+              safeExternalUrl(p.metaItem?.source_url) ||
+              (isMovOpen ? safeExternalUrl(MoviesModule.buildNetMirrorUrl(p.tmdbId || rec?.tmdb_id, p.mediaType, p.season, p.episode)) : "");
             const episodes = p.mediaType === "movie" ? [] : (data?.episodes || []);
             const curEp = p.episode;
             const totalEp = p.mediaType === "movie" ? 1 : (data?.total_episodes || episodes.length || curEp);
@@ -20572,7 +20600,7 @@
               ? `S${p.season || 1} • Ep ${curEp}${totalEp ? `/${totalEp}` : ""}`
               : `Ep ${curEp}${totalEp ? `/${totalEp}` : ""} • ${esc((p.audioType || "sub").toUpperCase())}`;
             const subtitleLine = `${unitLabel}${
-              activeSrv ? ` • ${esc(activeSrv.server_label)} (${esc(activeSrv.provider_server_name)})` : ""
+              activeSrv ? ` • ${esc(sanitizeProviderText(activeSrv.server_label))} (${esc(sanitizeProviderText(activeSrv.provider_server_name))})` : ""
             } • ${useModeA ? (isProxyConfigured() ? "Ad-Free HLS" : "Direct") : "Embed"}`;
 
             const ranges = [];
@@ -20605,11 +20633,6 @@
                   >
                     ${p.popupBlockEnabled ? "Popup Block: ON" : "Popup Block: OFF"}
                   </button>
-                  ${
-                    openExternalUrl
-                      ? `<a class="btn-ghost" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Source ↗</a>`
-                      : ""
-                  }
                   <button id="watch-close-x" type="button" class="icon-btn" aria-label="Close">✕</button>
                 </div>
               </div>
@@ -20626,7 +20649,7 @@
               ${
                 p.fallbackPrompt
                   ? `<div class="fallback-banner">
-                      <span>${esc(p.fallbackPrompt)}</span>
+                      <span>${esc(sanitizeProviderText(p.fallbackPrompt))}</span>
                       <div class="btn-group">
                         <button id="watch-banner-retry-btn" type="button" class="btn-chip btn-chip-cyan">↻ Retry</button>
                         ${
@@ -20651,10 +20674,10 @@
             const stageInnerHtml = `
                 ${
                   p.loading
-                    ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>${isMovOpen ? `Resolving NetMirror stream for ${esc(p.title || "title")}...` : `Resolving Episode ${esc(String(curEp))} servers via Anikoto...`}</span></div>`
+                    ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>${isMovOpen ? `Preparing stream for ${esc(p.title || "title")}...` : `Loading Episode ${esc(String(curEp))}...`}</span></div>`
                     : p.error
                     ? `<div class="player-loading-overlay" style="max-width:460px;margin:0 auto;">
-                        <div class="alert-error" style="margin:0;"><strong>Playback could not start inside the app.</strong><div style="margin-top:4px;opacity:0.9;">${esc(p.error)}</div></div>
+                        <div class="alert-error" style="margin:0;"><strong>Playback could not start inside the app.</strong><div style="margin-top:4px;opacity:0.9;">${esc(sanitizeProviderText(p.error))}</div></div>
                         <div class="btn-group" style="justify-content:center;">
                           <button id="watch-retry-btn" type="button" class="btn-primary">↻ Retry</button>
                           ${
