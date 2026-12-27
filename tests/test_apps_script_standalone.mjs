@@ -7772,6 +7772,118 @@ test('v1.3.1 SearchMatcherCore global export + Discover fallback, Release Contro
   assert.ok(!relHtml.includes('color:var(--accent-soft)'));
 });
 
+test('v1.3.2 Admin Feedback optimistic Delete tombstones, instant Mark Resolved, rollback & pressed contrast', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  assert.ok(html.includes('.adm-fb-action-btn'));
+  assert.ok(html.includes('.status-pill-blocked:active'));
+  assert.ok(html.includes('.status-pill-active:active'));
+  assert.equal((html.match(/color:\s*var\(--accent-soft\)/g) || []).length, 0);
+
+  const coreMatch = html.match(/<script id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(coreMatch);
+  const ls = new Map();
+  let resolveDel, rejectDel;
+  const toasts = [];
+  const delButtons = new Map();
+  const resButtons = new Map();
+  const overlayEl = {
+    innerHTML: '',
+    classList: { add() {}, remove() {} },
+    querySelectorAll(sel) {
+      if (sel === '[data-adm-fb-delete]') return [...delButtons.values()];
+      if (sel === '[data-adm-fb-resolve]') return [...resButtons.values()];
+      return [];
+    },
+  };
+  const mockWin = {
+    confirm: () => true,
+    localStorage: {
+      getItem: (k) => ls.has(k) ? ls.get(k) : null,
+      setItem: (k, v) => ls.set(k, String(v)),
+      removeItem: (k) => ls.delete(k),
+    },
+    document: {
+      getElementById: (id) => id === 'admin-console-overlay' ? overlayEl : null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+      createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {} }),
+    },
+    addEventListener() {},
+  };
+  mockWin.window = mockWin;
+  vm.runInNewContext(coreMatch[1], {
+    window: mockWin, document: mockWin.document, localStorage: mockWin.localStorage,
+    console, Date, Math, JSON, URL, URLSearchParams, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const adm = mockWin.OmniverseModules.AdminConsole;
+  let mode = 'hang_del';
+  adm.configure({
+    state: { currentUser: { role: 'admin', gmail: 'admin@test.com' } },
+    pushToast: (t, m) => toasts.push({ t, m }),
+    gasCall: (fn) => {
+      if (fn === 'deleteFeedback') {
+        if (mode === 'hang_del') return new Promise((res, rej) => { resolveDel = res; rejectDel = rej; });
+        return Promise.reject(new Error('Permission denied'));
+      }
+      if (fn === 'updateFeedbackStatus') return new Promise(() => {});
+      return Promise.resolve({ ok: true });
+    },
+  });
+  adm._open = true;
+  adm._tab = 'feedback';
+  adm._applyAdminBundle({
+    feedback: {
+      items: [
+        { id: 'fb1', status: 'new', title: 'Bug 1', message: 'One' },
+        { id: 'fb2', status: 'new', title: 'Bug 2', message: 'Two' },
+      ],
+    },
+  });
+  assert.equal(adm._unreadFeedback, 2);
+  delButtons.set('fb1', { getAttribute: () => 'fb1', onclick: null });
+  resButtons.set('fb2', { getAttribute: () => 'fb2', onclick: null });
+  adm.render();
+
+  // Instant optimistic Delete before server returns
+  delButtons.get('fb1').onclick();
+  assert.equal(adm._feedback.length, 1);
+  assert.equal(adm._feedback[0].id, 'fb2');
+  assert.equal(adm._unreadFeedback, 1);
+  assert.ok(JSON.parse(ls.get('omniverse_pending_del_fb_v1')).fb1, 'Tombstone must persist');
+
+  // Stale bundle must NOT resurrect pending-deleted item
+  adm._applyAdminBundle({
+    feedback: { items: [{ id: 'fb1', status: 'new' }, { id: 'fb2', status: 'new' }] },
+  });
+  assert.equal(adm._feedback.length, 1);
+  assert.equal(adm._feedback[0].id, 'fb2');
+
+  // Instant optimistic Mark Resolved before server returns
+  resButtons.get('fb2').onclick();
+  assert.equal(adm._feedback[0].status, 'resolved');
+  assert.equal(adm._unreadFeedback, 0);
+
+  // Confirm delete clears tombstone
+  resolveDel({ ok: true });
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(ls.get('omniverse_pending_del_fb_v1'), undefined);
+
+  // Rejection restores deleted card + clears tombstone + error toast
+  mode = 'reject';
+  delButtons.clear();
+  delButtons.set('fb2', { getAttribute: () => 'fb2', onclick: null });
+  adm.render();
+  delButtons.get('fb2').onclick();
+  assert.equal(adm._feedback.length, 0);
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(adm._feedback.length, 1);
+  assert.equal(adm._feedback[0].id, 'fb2');
+  assert.equal(ls.get('omniverse_pending_del_fb_v1'), undefined);
+  assert.ok(toasts.some((x) => x.t === 'error'));
+});
+
 
 
 
