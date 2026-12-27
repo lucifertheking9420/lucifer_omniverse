@@ -37,8 +37,9 @@
         --accent-rgb: 34, 211, 238;
         --accent-strong: #06b6d4;
         --accent-pair: #ecfeff;
+        --accent-text-on-tint: #ecfeff;
         --accent-on-solid: #0b0f19;
-        --accent-soft: rgba(var(--accent-rgb), 0.14);
+        --accent-soft: rgba(var(--accent-rgb), 0.18);
         --accent-border: rgba(var(--accent-rgb), 0.55);
         --accent-glow: 0 0 18px rgba(var(--accent-rgb), 0.28);
         --accent-surface-tint: rgba(var(--accent-rgb), 0.05);
@@ -65,6 +66,7 @@
         --accent-rgb: 34, 211, 238;
         --accent-strong: #06b6d4;
         --accent-pair: #ecfeff;
+        --accent-text-on-tint: #ecfeff;
         --accent-on-solid: #0b0f19;
       }
 
@@ -74,7 +76,8 @@
         --accent-rgb: 251, 113, 133;
         --accent-strong: #e11d48;
         --accent-pair: #fff1f2;
-        --accent-on-solid: #111827;
+        --accent-text-on-tint: #fff1f2;
+        --accent-on-solid: #14070b;
       }
 
       :root[data-theme="indigo"],
@@ -83,6 +86,7 @@
         --accent-rgb: 129, 140, 248;
         --accent-strong: #6366f1;
         --accent-pair: #eef2ff;
+        --accent-text-on-tint: #eef2ff;
         --accent-on-solid: #ffffff;
       }
 
@@ -92,6 +96,7 @@
         --accent-rgb: 52, 211, 153;
         --accent-strong: #10b981;
         --accent-pair: #ecfdf5;
+        --accent-text-on-tint: #ecfdf5;
         --accent-on-solid: #0b0f19;
       }
 
@@ -101,6 +106,7 @@
         --accent-rgb: 251, 191, 36;
         --accent-strong: #d97706;
         --accent-pair: #fffbeb;
+        --accent-text-on-tint: #fffbeb;
         --accent-on-solid: #111827;
       }
 
@@ -555,7 +561,7 @@
         font-weight: 800;
         font-variant-numeric: tabular-nums;
         background: rgba(var(--accent-rgb), 0.16);
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
       }
 
       @media (max-width: 430px) {
@@ -718,7 +724,7 @@
         font-weight: 800;
         letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
         background: rgba(var(--accent-rgb), 0.12);
         border: 1px solid rgba(var(--accent-rgb), 0.32);
         padding: 4px 10px;
@@ -834,7 +840,7 @@
       }
 
       .section-title.cyan {
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
       }
 
       .section-title.indigo {
@@ -1010,7 +1016,7 @@
       }
 
       .status-ongoing {
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
         border-color: rgba(var(--accent-rgb), 0.45);
         background: rgba(var(--accent-rgb), 0.12);
       }
@@ -1193,9 +1199,9 @@
       }
 
       .pill-btn.active {
-        border-color: rgba(var(--accent-rgb), 0.55);
-        background: rgba(var(--accent-rgb), 0.14);
-        color: var(--cyan);
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent-text-on-tint);
       }
 
       .toolbar-row {
@@ -1482,7 +1488,7 @@
       .custom-tag-pill.ctag-rewatch {
         background: rgba(var(--accent-rgb), 0.14);
         border-color: rgba(var(--accent-rgb), 0.4);
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
       }
 
       .custom-tag-pill.ctag-dropped {
@@ -1555,7 +1561,7 @@
       .detail-tag-chip.active.ctag-rewatch {
         background: rgba(var(--accent-rgb), 0.2);
         border-color: rgba(var(--accent-rgb), 0.58);
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
       }
 
       .detail-tag-chip.active.ctag-dropped {
@@ -4067,7 +4073,7 @@
 
       .ep-status-pill.up-next {
         background: rgba(var(--accent-rgb), 0.2);
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
       }
 
       .ep-play-btn {
@@ -4232,7 +4238,7 @@
         font-weight: 800;
         letter-spacing: 0.08em;
         text-transform: uppercase;
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
         background: rgba(var(--accent-rgb), 0.14);
         border: 1px solid rgba(var(--accent-rgb), 0.36);
       }
@@ -4610,7 +4616,7 @@
       .search-filter-chip.active {
         border-color: rgba(var(--accent-rgb), 0.65);
         background: rgba(var(--accent-rgb), 0.16);
-        color: var(--accent-soft);
+        color: var(--accent-text-on-tint);
       }
 
       .search-overlay-body {
@@ -4813,7 +4819,7 @@
       .omni-inline-add-btn {
         min-height: 36px; padding: 5px 12px; border-radius: 999px;
         border: 1px solid rgba(var(--accent-rgb), 0.45);
-        background: rgba(var(--accent-rgb), 0.14); color: var(--accent-soft);
+        background: rgba(var(--accent-rgb), 0.14); color: var(--accent-text-on-tint);
         font-size: 12px; font-weight: 800; cursor: pointer; white-space: nowrap;
       }
       .omni-sprint-overlay {
@@ -5030,7 +5036,7 @@
       }
       .omni-badge {
         display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
-        font-size: 10px; font-weight: 800; background: rgba(var(--accent-rgb), 0.15); color: var(--accent-soft);
+        font-size: 10px; font-weight: 800; background: rgba(var(--accent-rgb), 0.15); color: var(--accent-text-on-tint);
         border: 1px solid rgba(var(--accent-rgb), 0.35);
       }
       .omni-badge-warn { background: rgba(245, 158, 11, 0.15); color: #fbbf24; border-color: rgba(245, 158, 11, 0.4); }
@@ -5042,7 +5048,7 @@
       }
       .omni-voice-btn {
         min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid rgba(var(--accent-rgb), 0.4);
-        background: rgba(15, 23, 42, 0.9); color: var(--accent-soft); cursor: pointer; font-size: 16px;
+        background: rgba(15, 23, 42, 0.9); color: var(--accent-text-on-tint); cursor: pointer; font-size: 16px;
       }
       .omni-vibe-strip {
         display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 7px; padding: 4px 0 8px;
@@ -5230,7 +5236,7 @@
       .wt-participant-chip {
         display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px;
         background: rgba(var(--accent-rgb), 0.12); border: 1px solid rgba(var(--accent-rgb), 0.32);
-        color: var(--accent-soft); font-size: 11px; font-weight: 700;
+        color: var(--accent-text-on-tint); font-size: 11px; font-weight: 700;
       }
       .omni-dl-bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.10); overflow: hidden; margin-top: 6px; }
       .omni-dl-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--indigo)); border-radius: 999px; }
@@ -6385,15 +6391,22 @@
               );
 
             return (
-              '<div class="omni-sprint-card" style="border-color:rgba(var(--accent-rgb),0.28);">' +
+              '<div class="omni-sprint-card" style="border-color:var(--accent-border);">' +
               '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">' +
-              '<span class="omni-badge">This Phone: v' + esc(activeWeb.versionName || "—") + shellLabel + '</span>' +
-              '<span class="omni-badge" style="border-color:var(--accent-border);color:var(--accent-pair);">Live for Everyone: ' + esc(fmtShortVer(stable)) + '</span>' +
+              '<span class="omni-badge" style="color:var(--accent-text-on-tint);background:var(--accent-soft);border-color:var(--accent-border);">This Phone: v' + esc(activeWeb.versionName || "—") + shellLabel + '</span>' +
+              '<span class="omni-badge" style="color:var(--accent-text-on-tint);background:var(--accent-soft);border-color:var(--accent-border);">Live for Everyone: ' + esc(fmtShortVer(stable)) + '</span>' +
               '</div>' +
-              (this._message ? '<div style="font-size:12px;color:var(--accent-soft);background:rgba(var(--accent-rgb),0.10);border:1px solid rgba(var(--accent-rgb),0.3);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._message) + '</div>' : '') +
-              (this._error ? '<div style="font-size:12px;color:#fda4af;background:rgba(225,29,72,0.12);border:1px solid rgba(225,29,72,0.4);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._error) + '</div>' : '') +
+              (this._message ? (
+                '<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--accent-text-on-tint);background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' +
+                '<span>' + esc(this._message) + '</span>' +
+                (this._isDowngradeTarget && activeWeb.versionName && activeWeb.versionName !== "—"
+                  ? '<button id="adm-rel-promote-installed" type="button" class="omni-btn omni-btn-primary" style="min-height:32px;padding:4px 10px;font-size:11px;flex-shrink:0;"' + (this._busyAdmin ? ' disabled' : '') + '>Promote v' + esc(activeWeb.versionName) + ' to Live</button>'
+                  : '') +
+                '</div>'
+              ) : '') +
+              (this._error ? '<div style="font-size:12px;color:#fff1f2;background:rgba(225,29,72,0.22);border:1px solid rgba(251,113,133,0.6);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._error) + '</div>' : '') +
               controlsHtml +
-              '<div style="font-size:11px;color:#94a3b8;line-height:1.4;">Web patches roll back instantly in-app. Only native APK downgrades require uninstalling or publishing a higher-versionCode hotfix.</div>' +
+              '<div style="font-size:11px;color:#cbd5e1;line-height:1.4;">Web patches roll back instantly in-app. Only native APK downgrades require uninstalling or publishing a higher-versionCode hotfix.</div>' +
               '</div>'
             );
           },
@@ -6421,6 +6434,29 @@
             if (instSel) instSel.onclick = function () {
               var item = getSelected();
               if (item) void self.startUpdate(item);
+            };
+            var promoteInstBtn = doc.getElementById("adm-rel-promote-installed");
+            if (promoteInstBtn) promoteInstBtn.onclick = function () {
+              var aw = self._getActiveWebVersion();
+              var awVer = String(aw.versionName || "").replace(/^v/i, "").trim();
+              var match = null;
+              for (var j = 0; j < rels.length; j++) {
+                var rVer = String(rels[j].versionName || "").replace(/^v/i, "").trim();
+                if (awVer && rVer === awVer) { match = rels[j]; break; }
+              }
+              if (!match) match = getSelected();
+              if (!match) return;
+              if (typeof win.confirm === "function" && !win.confirm("Promote v" + (match.versionName || match.versionCode) + " to Live for Everyone?")) return;
+              void self.promoteVersionToStable({
+                versionCode: Number(match.versionCode),
+                versionName: String(match.versionName || "").replace(/^v/i, ""),
+                apkUrl: String(match.apkUrl || ""),
+                sha256: String(match.sha256 || ""),
+                bundleUrl: String(match.bundleUrl || ""),
+                bundleSha256: String(match.bundleSha256 || ""),
+                minNativeVersionCode: Number(match.minNativeVersionCode || 0),
+                changelog: String(match.changelog || ""),
+              });
             };
             var releaseBtn = doc.getElementById("adm-rel-release-btn");
             if (releaseBtn) releaseBtn.onclick = function () {
@@ -7057,7 +7093,7 @@
             } else if (this._tab === "wrapped") {
               body +=
                 '<div class="omni-sprint-card" style="background:linear-gradient(135deg,#0f172a 0%,#1e1b4b 55%,#31102a 100%);border-color:rgba(var(--accent-rgb),0.45);">' +
-                '<div style="font-size:11px;letter-spacing:0.12em;color:var(--accent-soft);font-weight:800;">LUCIFER OMNIVERSE WRAPPED</div>' +
+                '<div style="font-size:11px;letter-spacing:0.12em;color: var(--accent-text-on-tint);font-weight:800;">LUCIFER OMNIVERSE WRAPPED</div>' +
                 '<div style="font-size:24px;font-weight:900;margin-top:6px;">' + esc(st.totalEp) + ' Episodes Watched</div>' +
                 '<div style="font-size:13px;color:#cbd5e1;margin-top:4px;">~' + esc(st.hours) + ' hours • Top Genre: <strong>' + esc(st.topGenre) + '</strong> • Peak Rated: <strong>' + esc(st.bestTitle) + '</strong></div>' +
                 '<button id="omni-copy-wrapped" type="button" class="omni-btn omni-btn-primary" style="margin-top:12px;">📋 Share / Copy Summary</button></div>' +
@@ -7472,7 +7508,7 @@
                 }).join("")) + '</div>';
             } else {
               var ck = (this._secTest && this._secTest.checks) || {};
-              body += '<div class="omni-sprint-card"><strong>Security Self-Test</strong><pre style="font-size:11px;white-space:pre-wrap;color:var(--accent-soft);margin-top:8px;">' + esc(JSON.stringify(ck, null, 2)) + '</pre></div>';
+              body += '<div class="omni-sprint-card"><strong>Security Self-Test</strong><pre style="font-size:11px;white-space:pre-wrap;color: var(--accent-text-on-tint);margin-top:8px;">' + esc(JSON.stringify(ck, null, 2)) + '</pre></div>';
             }
             el.innerHTML =
               '<div class="omni-sprint-header"><div><strong>Admin Suite</strong><div style="font-size:11px;color:#94a3b8;">Owner-only • Audited</div></div>' +
@@ -7730,7 +7766,7 @@
                 (!r.isEmbedOnly && r.streamUrl
                   ? '<div class="omni-sprint-card" style="padding:8px;">' +
                     '<video id="omni-wt-video" controls playsinline style="width:100%;border-radius:10px;background:#000;max-height:42vh;"></video>' +
-                    (!r.isHost ? '<div id="omni-wt-drift" style="font-size:11px;color:#94a3b8;margin-top:6px;">Drift: Synced</div>' : '<div style="font-size:11px;color:var(--accent-soft);margin-top:6px;">Your play / pause / seek broadcasts every 4s</div>') +
+                    (!r.isHost ? '<div id="omni-wt-drift" style="font-size:11px;color:#94a3b8;margin-top:6px;">Drift: Synced</div>' : '<div style="font-size:11px;color: var(--accent-text-on-tint);margin-top:6px;">Your play / pause / seek broadcasts every 4s</div>') +
                     '</div>'
                   : '<div class="omni-sprint-card" style="text-align:center;">' +
                     '<div style="font-size:13px;font-weight:700;color:#fbbf24;">Embed Fallback Mode</div>' +
@@ -8469,8 +8505,26 @@
             ].concat(Array.isArray(item.synonyms) ? item.synonyms : [])
               .filter(function (s) { return typeof s === "string" && s.trim().length > 0; });
             var matchedRec = null;
+            var fallbackFind = function (needle, list) {
+              var norm = String(needle || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+              if (!norm || !Array.isArray(list)) return null;
+              for (var j = 0; j < list.length; j++) {
+                var nm = String((list[j] && list[j].name) || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+                if (nm && nm === norm) return list[j];
+              }
+              return null;
+            };
+            var finder = (helpers && typeof helpers.findCanonicalRecord === "function")
+              ? helpers.findCanonicalRecord
+              : (win.OmniverseModules && win.OmniverseModules.SearchMatcherCore && typeof win.OmniverseModules.SearchMatcherCore.findCanonicalRecord === "function")
+                ? win.OmniverseModules.SearchMatcherCore.findCanonicalRecord
+                : function (q, list) { return fallbackFind(q && q.title, list); };
             for (var i = 0; i < aliases.length; i++) {
-              matchedRec = helpers.findCanonicalRecord({ title: aliases[i] }, records || []);
+              try {
+                matchedRec = finder({ title: aliases[i] }, records || []);
+              } catch (_fmErr) {
+                matchedRec = fallbackFind(aliases[i], records || []);
+              }
               if (matchedRec) break;
             }
             var metaItem = {
@@ -16388,6 +16442,8 @@
           },
         };
 
+        win.SearchMatcherCore = SearchMatcherCore;
+        if (typeof globalThis !== "undefined") globalThis.SearchMatcherCore = SearchMatcherCore;
         win.OmniverseModules = {
           Config: AppConfig,
           AuthGate: AuthGate,
@@ -16708,7 +16764,7 @@
         };
         window.__omniverseOpenDiscoverWatch = (item) => {
           const p = window.OmniverseSprintModules?.DiscoverTop10?.buildWatchPayload(item, state.bootstrap?.records, {
-            findCanonicalRecord: SearchMatcherCore.findCanonicalRecord,
+            findCanonicalRecord: window.OmniverseModules?.SearchMatcherCore?.findCanonicalRecord,
             extractSlug: extractAnikotoSlugFromUrl,
             resolveResumeEpisode,
           });

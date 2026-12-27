@@ -7707,6 +7707,71 @@ test('v1.3.0 3-Stage Taste Engine: Day-0 cold start, Dragon Ball Z first-click u
   assert.ok(feedRes.feed.forYou.some((x) => x.title === 'Naruto' || x.title === 'Hunter x Hunter'));
 });
 
+test('v1.3.1 SearchMatcherCore global export + Discover fallback, Release Control Promote shortcut, and zero color:var(--accent-soft)', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  assert.equal((html.match(/color:\s*var\(--accent-soft\)/g) || []).length, 0, 'No low-contrast color: var(--accent-soft) may remain');
+  assert.ok(html.includes('--accent-text-on-tint: #fff1f2;'));
+  assert.ok(html.includes('win.SearchMatcherCore = SearchMatcherCore;'));
+  const appScript = html.match(/<script id="omniverse-app-script"[^>]*>([\s\S]*?)<\/script>/i)[1];
+  assert.equal((appScript.match(/(?<![.\w])SearchMatcherCore\./g) || []).length, 0, 'No bare SearchMatcherCore reference in omniverse-app-script');
+
+  // Discover fallback works even when helpers.findCanonicalRecord is omitted
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const mockWin = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android' },
+    __APP_WEB_VERSION__: '1.3.1',
+    __APP_WEB_CODE__: 18,
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => ({ style: {}, classList: { add() {}, remove() {} } }) },
+    addEventListener() {},
+  };
+  mockWin.window = mockWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: mockWin, document: mockWin.document, localStorage: mockWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const payload = mockWin.OmniverseSprintModules.DiscoverTop10.buildWatchPayload(
+    { title: 'Dragon Ball Z', episodes: 291 },
+    [{ name: 'Dragon Ball Z', catalogue_source_url: 'https://example/watch/dbz', episode_watching_now: 5, episodes_in_season: 291 }],
+    { extractSlug: () => 'dbz', resolveResumeEpisode: (r) => r.episode_watching_now }
+  );
+  assert.equal(payload.title, 'Dragon Ball Z');
+  assert.equal(payload.discoverPreview, false);
+  assert.equal(payload.episode, 5);
+
+  // Release Control renders Promote shortcut when activeWeb > stable
+  const updWin = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android' },
+    __APP_WEB_VERSION__: '1.3.1',
+    __APP_WEB_CODE__: 18,
+    Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: {} },
+    localStorage: { getItem: (k) => k === 'lucifer_mobile_user_profile' ? JSON.stringify({ role: 'admin', gmail: 'admin@test.com' }) : null, setItem() {}, removeItem() {} },
+    document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, createElement: () => ({ style: {}, classList: { add() {}, remove() {} } }) },
+    addEventListener() {},
+  };
+  updWin.window = updWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: updWin, document: updWin.document, localStorage: updWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const upd = updWin.OmniverseSprintModules.AppUpdater;
+  upd._isAdmin = true;
+  upd._serverIsAdmin = true;
+  upd._isDowngradeTarget = true;
+  upd._message = 'Active stable version is older than your installed build.';
+  upd._stable = { versionCode: 13, versionName: '1.2.6' };
+  upd._installed = { versionCode: 8, versionName: '1.2.1' };
+  upd._releases = [{ versionCode: 18, versionName: '1.3.1', bundleUrl: 'https://x/b.zip', apkUrl: 'https://x/a.apk' }];
+  const relHtml = upd.renderAdminReleaseHtml();
+  assert.ok(relHtml.includes('adm-rel-promote-installed'));
+  assert.ok(relHtml.includes('Promote v1.3.1 to Live'));
+  assert.ok(!relHtml.includes('color:var(--accent-soft)'));
+});
+
 
 
 
