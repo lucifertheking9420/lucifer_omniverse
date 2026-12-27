@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
+    <script>window.__APP_WEB_VERSION__ = "1.2.8"; window.__APP_WEB_CODE__ = 15;</script>
     <script>
       (function () {
         try {
@@ -4909,9 +4910,9 @@
         gap: 6px;
         padding: 0 6px 0 10px;
         border-radius: 999px;
-        background: linear-gradient(90deg, rgba(6, 78, 99, 0.94) 0%, rgba(15, 23, 42, 0.95) 55%, rgba(88, 28, 135, 0.92) 100%);
-        border: 1px solid rgba(var(--accent-rgb), 0.55);
-        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5);
+        background: linear-gradient(90deg, var(--accent-soft) 0%, rgba(11, 13, 18, 0.96) 55%, var(--accent-soft) 100%);
+        border: 1px solid var(--accent-border);
+        box-shadow: 0 8px 22px rgba(0, 0, 0, 0.5), var(--accent-glow);
         color: var(--text);
         font-size: 12px;
         font-weight: 700;
@@ -5322,7 +5323,10 @@
                 </svg>
               </button>
               <button id="proxy-settings-btn" type="button" class="icon-btn" title="HLS Proxy Settings" aria-label="HLS Proxy Settings">
-                ⚙
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <circle cx="12" cy="12" r="3"></circle>
+                  <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+                </svg>
               </button>
               <button id="refresh-btn" type="button" class="icon-btn" title="Refresh from Sheet" aria-label="Refresh">
                 <span class="refresh-glyph">↻</span>
@@ -5392,7 +5396,14 @@
             <span>Discover</span>
           </button>
           <button id="nav-together-btn" type="button" class="nav-btn nav-together-dock" aria-label="Watch Together">
-            <span class="nav-icon">👥</span>
+            <span class="nav-icon" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+            </span>
             <span>Together</span>
           </button>
         </div>
@@ -5762,18 +5773,80 @@
           _message: "",
           _error: "",
           _installed: { versionCode: 0, versionName: "—", canRequestPackageInstalls: true },
+          _activeWeb: { versionCode: 0, versionName: "", source: "shell" },
+          _silentOtaInFlight: false,
+          _silentOtaQueuedVersion: "",
           _latest: null,
           _stable: null,
           _canary: null,
           _history: [],
           _serverIsAdmin: false,
-          _downgradeNote: "Android blocks in-place installs when the target versionCode is lower than the installed versionCode (INSTALL_FAILED_VERSION_DOWNGRADE). Publish a hotfix with a higher versionCode containing the reverted code to roll back devices already on a newer build.",
+          _downgradeNote: "Web patches roll back instantly in-app. Only native APK downgrades require uninstalling or publishing a higher-versionCode hotfix.",
           _updateAvailable: false,
           _versionMismatch: false,
           _isDowngradeTarget: false,
           _sourceLabel: "stable",
           _checkedOnce: false,
           _busyAdmin: false,
+          _compareSemver: function (a, b) {
+            var pa = String(a || "").replace(/^v/i, "").split(".").map(function (n) { return parseInt(n, 10) || 0; });
+            var pb = String(b || "").replace(/^v/i, "").split(".").map(function (n) { return parseInt(n, 10) || 0; });
+            for (var i = 0; i < 3; i++) {
+              var da = pa[i] || 0;
+              var db = pb[i] || 0;
+              if (da !== db) return da > db ? 1 : -1;
+            }
+            return 0;
+          },
+          _getActiveWebVersion: function () {
+            var bakedVer = String(win.__APP_WEB_VERSION__ || "").replace(/^v/i, "").trim();
+            var bakedCode = Number(win.__APP_WEB_CODE__ || 0);
+            var activeVer = String((this._activeWeb && this._activeWeb.versionName) || bakedVer || (this._installed && this._installed.versionName) || "").replace(/^v/i, "").trim();
+            var activeCode = Number((this._activeWeb && this._activeWeb.versionCode) || bakedCode || (this._installed && this._installed.versionCode) || 0);
+            var source = (this._activeWeb && this._activeWeb.source) || (bakedVer ? "baked" : "shell");
+            return { versionName: activeVer || "—", versionCode: activeCode, source: source };
+          },
+          _isVideoActivelyPlaying: function () {
+            try {
+              var v = doc.getElementById("watch-video");
+              if (v && !v.paused && !v.ended) return true;
+              if (doc.body && doc.body.classList && doc.body.classList.contains("watch-player-open")) return true;
+            } catch (_e) {}
+            return false;
+          },
+          _readCurrentOtaBundle: function () {
+            var capUpd = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.CapacitorUpdater;
+            var bakedVer = String(win.__APP_WEB_VERSION__ || "").replace(/^v/i, "").trim();
+            var bakedCode = Number(win.__APP_WEB_CODE__ || 0);
+            var fallback = bakedVer
+              ? { versionName: bakedVer, versionCode: bakedCode, source: "baked" }
+              : { versionName: String((this._installed && this._installed.versionName) || "").replace(/^v/i, ""), versionCode: Number((this._installed && this._installed.versionCode) || 0), source: "shell" };
+            if (!capUpd || typeof capUpd.current !== "function") {
+              this._activeWeb = fallback;
+              return Promise.resolve(fallback);
+            }
+            var self = this;
+            return Promise.resolve(capUpd.current())
+              .then(function (cur) {
+                var b = (cur && cur.bundle) || cur || {};
+                var bVer = String(b.version || "").replace(/^v/i, "").trim();
+                if (bVer && bVer.toLowerCase() !== "builtin") {
+                  if (bakedVer && self._compareSemver(bakedVer, bVer) > 0) {
+                    self._activeWeb = { versionName: bakedVer, versionCode: bakedCode, source: "baked" };
+                  } else {
+                    var inferredCode = bVer === bakedVer ? bakedCode : 0;
+                    self._activeWeb = { versionName: bVer, versionCode: inferredCode, source: "ota" };
+                  }
+                  return self._activeWeb;
+                }
+                self._activeWeb = fallback;
+                return fallback;
+              })
+              .catch(function () {
+                self._activeWeb = fallback;
+                return fallback;
+              });
+          },
           isSupported: function () { return isStrictNativeAndroid(); },
           isAdminReleaseControlVisible: function () { return isStrictNativeAndroid() && (isAdminUser() || this._serverIsAdmin); },
           _rerenderViews: function () {
@@ -5788,8 +5861,20 @@
             } catch (_e) {}
           },
           _applyStatePayload: function (res, inst) {
-            if (inst) this._installed = inst;
-            var installedCode = Number((this._installed && this._installed.versionCode) || 0);
+            if (inst) {
+              this._installed = inst;
+              if (!this._activeWeb || this._activeWeb.source === "shell") {
+                this._activeWeb = {
+                  versionName: String(inst.versionName || "").replace(/^v/i, "").trim(),
+                  versionCode: Number(inst.versionCode || 0),
+                  source: "shell",
+                };
+              }
+            }
+            var nativeCode = Number((this._installed && this._installed.versionCode) || 0);
+            var activeWeb = this._getActiveWebVersion();
+            var activeWebVer = String(activeWeb.versionName || "").replace(/^v/i, "").trim();
+            var activeWebCode = Number(activeWeb.versionCode || 0);
             var isAdm = Boolean(res && res.isAdmin);
             this._serverIsAdmin = isAdm;
             this._stable = (res && res.stable) || null;
@@ -5813,24 +5898,89 @@
 
             var target = this._stable;
             var srcLabel = "stable";
-            if (isAdm && this._canary && Number(this._canary.versionCode || 0) > installedCode) {
-              target = this._canary;
-              srcLabel = "canary";
+            if (isAdm && this._canary) {
+              var canaryVer = String(this._canary.versionName || "").replace(/^v/i, "").trim();
+              var canaryCode = Number(this._canary.versionCode || 0);
+              var isCanaryNewer = (canaryVer && activeWebVer && activeWebVer !== "—" && this._compareSemver(canaryVer, activeWebVer) > 0) ||
+                (!activeWebVer || activeWebVer === "—") && canaryCode > nativeCode;
+              if (isCanaryNewer) {
+                target = this._canary;
+                srcLabel = "canary";
+              }
             }
             this._sourceLabel = srcLabel;
             this._latest = target;
+
+            var targetVer = String((target && target.versionName) || "").replace(/^v/i, "").trim();
             var targetCode = Number((target && target.versionCode) || 0);
-            this._updateAvailable = Boolean(target && target.apkUrl && targetCode > installedCode);
-            this._versionMismatch = Boolean(target && targetCode > 0 && targetCode !== installedCode);
-            this._isDowngradeTarget = Boolean(target && targetCode > 0 && targetCode < installedCode);
-            if (!this._updateAvailable && !this._isDowngradeTarget) {
-              this._message = "You're on the latest version";
+            var minNative = Number((target && target.minNativeVersionCode) || 0);
+            var capUpd = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.CapacitorUpdater;
+            var hasCapgo = Boolean(capUpd && typeof capUpd.download === "function");
+
+            var sameVersion = Boolean(targetVer && activeWebVer && activeWebVer !== "—" && activeWebVer === targetVer);
+            var semCmp = (targetVer && activeWebVer && activeWebVer !== "—")
+              ? this._compareSemver(targetVer, activeWebVer)
+              : (targetCode > (activeWebCode || nativeCode) ? 1 : (targetCode < (activeWebCode || nativeCode) ? -1 : 0));
+            var isNewer = !sameVersion && semCmp > 0;
+            var isOlder = !sameVersion && semCmp < 0;
+
+            var needsNativeApk = Boolean(
+              target && isNewer && (
+                (minNative > 0 && nativeCode < minNative) ||
+                (!target.bundleUrl && target.apkUrl)
+              )
+            );
+            var canSilentWebPatch = Boolean(
+              target && isNewer && !needsNativeApk && target.bundleUrl && hasCapgo
+            );
+
+            this._updateAvailable = needsNativeApk;
+            this._versionMismatch = Boolean(target && !sameVersion);
+            this._isDowngradeTarget = Boolean(target && isOlder);
+            this._silentOtaAvailable = canSilentWebPatch;
+
+            if (canSilentWebPatch) {
+              this._needsPermission = false;
+              this._message = "Updating quietly to v" + targetVer + "...";
+              this._triggerSilentWebUpdate(target);
+            } else if (!this._updateAvailable && !this._isDowngradeTarget) {
+              this._message = "Up to date (v" + (activeWebVer && activeWebVer !== "—" ? activeWebVer : (targetVer || "—")) + ")";
               this._needsPermission = false;
             } else if (this._isDowngradeTarget) {
               this._message = "Active stable version is older than your installed build.";
             } else {
               this._message = "";
             }
+          },
+          _triggerSilentWebUpdate: function (target) {
+            if (!isStrictNativeAndroid() || !target || !target.bundleUrl) return;
+            var targetVer = String(target.versionName || target.versionCode || "").replace(/^v/i, "").trim();
+            if (!targetVer || this._silentOtaInFlight || this._silentOtaQueuedVersion === targetVer) return;
+            var capUpd = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.CapacitorUpdater;
+            if (!capUpd || typeof capUpd.download !== "function") return;
+            var self = this;
+            this._silentOtaInFlight = true;
+            Promise.resolve(capUpd.download({
+              url: String(target.bundleUrl),
+              version: targetVer,
+              checksum: target.bundleSha256 ? String(target.bundleSha256) : undefined,
+            }))
+              .then(function (dl) {
+                self._silentOtaQueuedVersion = targetVer;
+                self._silentOtaInFlight = false;
+                if (!self._isVideoActivelyPlaying() && typeof capUpd.set === "function") {
+                  return capUpd.set(dl);
+                }
+                if (typeof capUpd.next === "function") {
+                  self._message = "Update v" + targetVer + " ready — applies on next open.";
+                  self._rerenderViews();
+                  return capUpd.next(dl);
+                }
+                return null;
+              })
+              .catch(function () {
+                self._silentOtaInFlight = false;
+              });
           },
           init: function () {
             if (!isStrictNativeAndroid()) {
@@ -5960,6 +6110,9 @@
               : Promise.resolve(self._installed);
 
             return getInst.then(function (inst) {
+              if (inst) self._installed = inst;
+              return self._readCurrentOtaBundle().then(function () { return inst; });
+            }).then(function (inst) {
               if (inst) self._installed = inst;
               // Primary: backend rollout state (strictly separates admin canary/history from stable users)
               return callBackend("getAndroidReleaseState", [])
@@ -6225,6 +6378,10 @@
             var stable = this._stable;
             var canary = this._canary;
             var inst = this._installed || { versionCode: 0, versionName: "—" };
+            var activeWeb = this._getActiveWebVersion();
+            var shellLabel = (inst.versionName && inst.versionName !== "—" && String(inst.versionName).replace(/^v/i, "") !== activeWeb.versionName)
+              ? ' <span style="opacity:0.65;font-weight:500;">(shell v' + esc(String(inst.versionName).replace(/^v/i, "")) + ')</span>'
+              : '';
             var rels = Array.isArray(this._releases) ? this._releases.slice() : [];
             var self = this;
             var fmtShortVer = function (obj) {
@@ -6272,13 +6429,13 @@
             return (
               '<div class="omni-sprint-card" style="border-color:rgba(var(--accent-rgb),0.28);">' +
               '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">' +
-              '<span class="omni-badge">This Phone: ' + esc(fmtShortVer(inst)) + '</span>' +
+              '<span class="omni-badge">This Phone: v' + esc(activeWeb.versionName || "—") + shellLabel + '</span>' +
               '<span class="omni-badge" style="border-color:var(--accent-border);color:var(--accent-pair);">Live for Everyone: ' + esc(fmtShortVer(stable)) + '</span>' +
               '</div>' +
               (this._message ? '<div style="font-size:12px;color:var(--accent-soft);background:rgba(var(--accent-rgb),0.10);border:1px solid rgba(var(--accent-rgb),0.3);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._message) + '</div>' : '') +
               (this._error ? '<div style="font-size:12px;color:#fda4af;background:rgba(225,29,72,0.12);border:1px solid rgba(225,29,72,0.4);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._error) + '</div>' : '') +
               controlsHtml +
-              '<div style="font-size:11px;color:#94a3b8;line-height:1.4;">Rolling back to a lower versionCode requires uninstalling or publishing a higher-versionCode hotfix.</div>' +
+              '<div style="font-size:11px;color:#94a3b8;line-height:1.4;">Web patches roll back instantly in-app. Only native APK downgrades require uninstalling or publishing a higher-versionCode hotfix.</div>' +
               '</div>'
             );
           },
@@ -7006,6 +7163,8 @@
                         }).join("")));
             } else if (this._tab === "updates" && isStrictNativeAndroid()) {
               var inst = AppUpdater._installed || { versionCode: 0, versionName: "—" };
+              var activeWeb = AppUpdater._getActiveWebVersion();
+              var showShellSub = inst.versionName && inst.versionName !== "—" && String(inst.versionName).replace(/^v/i, "") !== activeWeb.versionName;
               var lat = AppUpdater._latest;
               var hasUpd = Boolean(AppUpdater._updateAvailable && lat);
               var hlCls = AppUpdater._highlightCard ? " omni-update-card-highlight" : "";
@@ -7018,7 +7177,8 @@
                 '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;font-size:12px;margin-bottom:10px;">' +
                 '<div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);">' +
                 '<div style="color:#94a3b8;font-size:10px;">INSTALLED</div>' +
-                '<div style="font-weight:800;margin-top:2px;">v' + esc(inst.versionName || "—") + ' (' + esc(inst.versionCode || 0) + ')</div></div>' +
+                '<div style="font-weight:800;margin-top:2px;">v' + esc(activeWeb.versionName || "—") + (activeWeb.versionCode ? ' (' + esc(activeWeb.versionCode) + ')' : '') + '</div>' +
+                (showShellSub ? '<div style="color:#64748b;font-size:10px;margin-top:2px;">shell v' + esc(String(inst.versionName).replace(/^v/i, "")) + '</div>' : '') + '</div>' +
                 '<div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.04);">' +
                 '<div style="color:#94a3b8;font-size:10px;">LATEST</div>' +
                 '<div style="font-weight:800;margin-top:2px;">' + (lat && lat.versionCode ? ('v' + esc(lat.versionName || "—") + ' (' + esc(lat.versionCode) + ')') : "Not checked") + '</div></div></div>' +
@@ -8045,6 +8205,80 @@
           },
         };
         win.OmniDBCache = OmniDBCache;
+        OmniDBCache.saveUiState = function (patch) {
+          try {
+            var cur = this.readUiState() || {};
+            var next = Object.assign({}, cur, patch || {}, { updatedAt: Date.now() });
+            this.set("ui_state", next, 7 * 24 * 60 * 60 * 1000);
+          } catch (_e) {}
+        };
+        OmniDBCache.readUiState = function () {
+          var e = this.getSync("ui_state");
+          return (e && e.data && typeof e.data === "object") ? e.data : null;
+        };
+        OmniDBCache.prefetchAdminBundle = function (callFn) {
+          if (!callFn || !isAdminUser()) return Promise.resolve(null);
+          if (OmniDBCache._admPrefetching) return Promise.resolve(null);
+          OmniDBCache._admPrefetching = true;
+          return Promise.resolve(callFn("getAdminDashboardBundle", [false], ""))
+            .then(function (bundle) {
+              if (bundle && bundle.ok) {
+                OmniDBCache.set("admin_bundle", bundle, 120 * 1000);
+              }
+              return bundle;
+            })
+            .catch(function () { return null; })
+            .finally(function () { OmniDBCache._admPrefetching = false; });
+        };
+
+        var OMNI_OUTBOX_KEY = "omniverse_outbox_queue_v1";
+        var OmniOutbox = {
+          _flushing: false,
+          read: function () {
+            try {
+              var raw = win.localStorage && win.localStorage.getItem(OMNI_OUTBOX_KEY);
+              var arr = raw ? JSON.parse(raw) : [];
+              return Array.isArray(arr) ? arr : [];
+            } catch (_e) { return []; }
+          },
+          _write: function (arr) {
+            try { if (win.localStorage) win.localStorage.setItem(OMNI_OUTBOX_KEY, JSON.stringify(arr.slice(-50))); } catch (_e) {}
+          },
+          enqueue: function (fnName, args, opId) {
+            var q = this.read();
+            var id = opId || (fnName + ":" + Date.now() + ":" + Math.random().toString(36).slice(2, 8));
+            if (q.some(function (x) { return x.id === id; })) return id;
+            q.push({ id: id, fnName: fnName, args: args || [], ts: Date.now(), attempts: 0 });
+            this._write(q);
+            return id;
+          },
+          ack: function (opId) {
+            this._write(this.read().filter(function (x) { return x.id !== opId; }));
+          },
+          flush: function (callFn) {
+            if (this._flushing || !callFn) return Promise.resolve();
+            var q = this.read();
+            if (!q.length) return Promise.resolve();
+            this._flushing = true;
+            var self = this;
+            var item = q[0];
+            return Promise.resolve(callFn(item.fnName, item.args, ""))
+              .then(function () { self.ack(item.id); })
+              .catch(function () {
+                var list = self.read();
+                for (var i = 0; i < list.length; i++) {
+                  if (list[i].id === item.id) {
+                    list[i].attempts = Number(list[i].attempts || 0) + 1;
+                    if (list[i].attempts >= 3) list.splice(i, 1);
+                    break;
+                  }
+                }
+                self._write(list);
+              })
+              .finally(function () { self._flushing = false; });
+          },
+        };
+        win.OmniOutbox = OmniOutbox;
 
         // OTT Discover Module (Trending / Month / Year / Underrated / Overrated / Genres, 6h SWR Cache)
         var DISCOVER_LOCAL_CACHE_KEY = "omni_discover_top10_cache_v2";
@@ -14639,25 +14873,50 @@
             var el = this.getOverlay();
             if (el) el.classList.add("hidden");
           },
+          _hydrateFromCache: function () {
+            var c = win.OmniDBCache && typeof win.OmniDBCache.getSync === "function"
+              ? win.OmniDBCache.getSync("admin_bundle")
+              : null;
+            if (!c || !c.data) return false;
+            this._applyAdminBundle(c.data);
+            return true;
+          },
+          _applyAdminBundle: function (b) {
+            if (!b || typeof b !== "object") return;
+            if (b.users && typeof b.users === "object") {
+              this._users = Array.isArray(b.users.users) ? b.users.users : this._users;
+              this._duplicateAdminTabs = Array.isArray(b.users.duplicateAdminTabs) ? b.users.duplicateAdminTabs : [];
+              this._counts = { total: b.users.totalCount || this._users.length, active: b.users.activeCount || 0, blocked: b.users.blockedCount || 0 };
+            }
+            if (b.feedback && typeof b.feedback === "object") {
+              this._feedback = Array.isArray(b.feedback.items) ? b.feedback.items : this._feedback;
+              this._unreadFeedback = Number(b.feedback.unreadCount !== undefined ? b.feedback.unreadCount : this._feedback.filter(function (x) { return x.status === "new"; }).length);
+              this.renderUnreadBadge();
+            }
+            if (b.liveActivity && typeof b.liveActivity === "object") {
+              this._activity = Array.isArray(b.liveActivity.activity) ? b.liveActivity.activity : this._activity;
+            }
+            if (b.releaseConfig && b.releaseConfig.ok) {
+              var updMod = win.OmniverseSprintModules && win.OmniverseSprintModules.AppUpdater;
+              if (updMod && typeof updMod._applyStatePayload === "function") {
+                updMod._applyStatePayload(b.releaseConfig, updMod._installed);
+              }
+            }
+          },
           refresh: function () {
             var self = this;
             var callFn = this._hooks.gasCall;
             if (!callFn) return Promise.resolve();
-            this._loading = true;
+            var hadCache = this._hydrateFromCache();
+            this._loading = !hadCache;
             this._error = "";
             this.render();
+            if (win.OmniDBCache && typeof win.OmniDBCache.setHeaderSync === "function") {
+              win.OmniDBCache.setHeaderSync(true);
+            }
+            var prevHash = win.OmniDBCache ? win.OmniDBCache.hash({ u: this._users.length, f: this._feedback.length, a: this._activity.length }) : "";
             var task;
-            if (this._tab === "activity") {
-              task = Promise.resolve(callFn("getAdminActivityFeed", [], "")).then(function (res) {
-                self._activity = (res && Array.isArray(res.activity)) ? res.activity : [];
-              });
-            } else if (this._tab === "feedback") {
-              task = Promise.resolve(callFn("listFeedback", [], "")).then(function (res) {
-                self._feedback = (res && Array.isArray(res.items)) ? res.items : [];
-                self._unreadFeedback = Number(res && res.unreadCount !== undefined ? res.unreadCount : self._feedback.filter(function (x) { return x.status === "new"; }).length);
-                self.renderUnreadBadge();
-              });
-            } else if (this._tab === "health") {
+            if (this._tab === "health") {
               task = Promise.all([
                 Promise.resolve(callFn("runBackendDiagnostics", [], "")),
                 Promise.resolve(callFn("listAppUsers", [], "")),
@@ -14668,21 +14927,54 @@
                 self._duplicateAdminTabs = Array.isArray(ur.duplicateAdminTabs) ? ur.duplicateAdminTabs : [];
                 self._counts = { total: ur.totalCount || self._users.length, active: ur.activeCount || 0, blocked: ur.blockedCount || 0 };
               });
-            } else if (this._tab === "releases") {
-              var updMod = win.OmniverseSprintModules && win.OmniverseSprintModules.AppUpdater;
-              task = (updMod && typeof updMod.isAdminReleaseControlVisible === "function" && updMod.isAdminReleaseControlVisible())
-                ? Promise.resolve(updMod.check(false))
-                : Promise.resolve();
             } else {
-              task = Promise.resolve(callFn("listAppUsers", [], "")).then(function (res) {
-                self._users = (res && Array.isArray(res.users)) ? res.users : [];
-                self._duplicateAdminTabs = Array.isArray(res && res.duplicateAdminTabs) ? res.duplicateAdminTabs : [];
-                self._counts = { total: res.totalCount || self._users.length, active: res.activeCount || 0, blocked: res.blockedCount || 0 };
-              });
+              task = Promise.resolve(callFn("getAdminDashboardBundle", [false], ""))
+                .then(function (bundle) {
+                  if (bundle && bundle.ok) {
+                    self._applyAdminBundle(bundle);
+                    if (win.OmniDBCache) win.OmniDBCache.set("admin_bundle", bundle, 120 * 1000);
+                    return;
+                  }
+                  throw new Error("bundle_unavailable");
+                })
+                .catch(function () {
+                  if (self._tab === "activity") {
+                    return Promise.resolve(callFn("getAdminActivityFeed", [], "")).then(function (res) {
+                      self._activity = (res && Array.isArray(res.activity)) ? res.activity : [];
+                    });
+                  }
+                  if (self._tab === "feedback") {
+                    return Promise.resolve(callFn("listFeedback", [], "")).then(function (res) {
+                      self._feedback = (res && Array.isArray(res.items)) ? res.items : [];
+                      self._unreadFeedback = Number(res && res.unreadCount !== undefined ? res.unreadCount : self._feedback.filter(function (x) { return x.status === "new"; }).length);
+                      self.renderUnreadBadge();
+                    });
+                  }
+                  if (self._tab === "releases") {
+                    var updMod = win.OmniverseSprintModules && win.OmniverseSprintModules.AppUpdater;
+                    return (updMod && typeof updMod.isAdminReleaseControlVisible === "function" && updMod.isAdminReleaseControlVisible())
+                      ? Promise.resolve(updMod.check(false))
+                      : Promise.resolve();
+                  }
+                  return Promise.resolve(callFn("listAppUsers", [], "")).then(function (res) {
+                    self._users = (res && Array.isArray(res.users)) ? res.users : [];
+                    self._duplicateAdminTabs = Array.isArray(res.duplicateAdminTabs) ? res.duplicateAdminTabs : [];
+                    self._counts = { total: res.totalCount || self._users.length, active: res.activeCount || 0, blocked: res.blockedCount || 0 };
+                  });
+                });
             }
             return task
               .catch(function (err) { self._error = err && err.message ? err.message : "Admin request failed."; })
-              .finally(function () { self._loading = false; self.render(); });
+              .finally(function () {
+                self._loading = false;
+                if (win.OmniDBCache && typeof win.OmniDBCache.setHeaderSync === "function") {
+                  win.OmniDBCache.setHeaderSync(false);
+                }
+                var nextHash = win.OmniDBCache ? win.OmniDBCache.hash({ u: self._users.length, f: self._feedback.length, a: self._activity.length }) : "";
+                if (!hadCache || prevHash !== nextHash || self._error || self._tab === "health" || self._tab === "releases") {
+                  self.render();
+                }
+              });
           },
           peekUser: function (gmail) {
             var self = this;
@@ -16128,6 +16420,11 @@
             dom, refresh, state, bucket: state.domainData?.[dom],
             normalizeBootstrapPayload, MoviesModule, ClientCache, gasCall,
             Reliability, SheetHealthScanner, ReleaseTracker, DetailModal, AuthGate, pushToast, render,
+          }).finally(() => {
+            setTimeout(() => {
+              void window.OmniDBCache?.prefetchAdminBundle?.(gasCall);
+              void window.OmniOutbox?.flush?.(gasCall);
+            }, 800);
           });
         }
 

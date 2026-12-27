@@ -35,8 +35,33 @@ function replaceOnce(src, target, replacement, label) {
   return src.slice(0, idx) + replacement + src.slice(idx + target.length);
 }
 
+function readAppVersionFromGradle() {
+  const gradlePath = path.join(MOBILE_DIR, 'android', 'app', 'build.gradle');
+  try {
+    const text = fs.readFileSync(gradlePath, 'utf8');
+    const codeM = text.match(/^\s*versionCode\s+(\d+)/m);
+    const nameM = text.match(/^\s*versionName\s+"([^"]+)"/m);
+    return {
+      versionCode: codeM ? Number(codeM[1]) : 0,
+      versionName: nameM ? String(nameM[1]).replace(/^v/i, '') : '0.0.0',
+    };
+  } catch {
+    return { versionCode: 0, versionName: '0.0.0' };
+  }
+}
+
 export function buildMobileHtml(rawHtml) {
   let html = rawHtml;
+  const appVer = readAppVersionFromGradle();
+
+  // 0. Bake active OTA web bundle version separately from native APK shell version
+  html = replaceOnce(
+    html,
+    '    <meta name="theme-color" content="#000000" />',
+    '    <meta name="theme-color" content="#000000" />\n' +
+      `    <script>window.__APP_WEB_VERSION__ = ${JSON.stringify(appVer.versionName)}; window.__APP_WEB_CODE__ = ${Number(appVer.versionCode) || 0};</script>`,
+    'bake __APP_WEB_VERSION__ and __APP_WEB_CODE__'
+  );
 
   // 1. Local icon assets + title
   html = replaceOnce(

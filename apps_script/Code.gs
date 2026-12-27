@@ -2333,6 +2333,7 @@ function submitUserFeedback(payload) {
       } catch (_pErr) {}
     }
     appendAuditLog_('submitUserFeedback', id, 'ok', 'type=' + type);
+    invalidateAdminBundleCache_();
     return { ok: true, success: true, deduplicated: false, id: id, status: 'new', sheetName: FEEDBACK_SHEET_NAME_, message: 'Thank you! Sent to admin inbox.' };
   });
 }
@@ -2399,6 +2400,7 @@ function updateFeedbackStatus(id, status, adminNote) {
         }
         sheet.getRange(2 + i, 11).setValue(nowIso);
         appendAuditLog_('updateFeedbackStatus', targetId, 'ok', 'status=' + cleanSt);
+        invalidateAdminBundleCache_();
         return { ok: true, success: true, id: targetId, status: cleanSt };
       }
     }
@@ -2425,6 +2427,7 @@ function deleteFeedback(id) {
           sheet.getRange(rowNum, 1, 1, FEEDBACK_HEADERS_.length).clearContent();
         }
         appendAuditLog_('deleteFeedback', targetId, 'ok', 'deleted row ' + rowNum);
+        invalidateAdminBundleCache_();
         return { ok: true, success: true, deletedId: targetId };
       }
     }
@@ -2569,6 +2572,62 @@ function getErrorLog(limit) {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
   return { ok: true, success: true, entries: readTailSheetRows_(ss, ERROR_LOG_SHEET_NAME_, ERROR_LOG_HEADERS_, limit || 100) };
+}
+
+var ADMIN_BUNDLE_CACHE_KEY_ = 'omniverse:admin:bundle:v1';
+var ADMIN_BUNDLE_CACHE_TTL_SEC_ = 120;
+
+function invalidateAdminBundleCache_() {
+  try {
+    if (typeof CacheService !== 'undefined') {
+      CacheService.getScriptCache().remove(ADMIN_BUNDLE_CACHE_KEY_);
+    }
+  } catch (_e) {}
+}
+
+function getAdminDashboardBundle(forceRefresh) {
+  requireAdmin_('getAdminDashboardBundle');
+  var cache = null;
+  try {
+    if (typeof CacheService !== 'undefined') cache = CacheService.getScriptCache();
+  } catch (_cErr) { cache = null; }
+  if (!forceRefresh && cache) {
+    try {
+      var raw = cache.get(ADMIN_BUNDLE_CACHE_KEY_);
+      if (raw) {
+        var hit = JSON.parse(raw);
+        if (hit && typeof hit === 'object') {
+          hit.cached = true;
+          return hit;
+        }
+      }
+    } catch (_rErr) {}
+  }
+  var usersRes = null;
+  var feedbackRes = null;
+  var activityRes = null;
+  var releaseRes = null;
+  try { usersRes = listAppUsers(); } catch (_uErr) { usersRes = { users: [], totalCount: 0, activeCount: 0, blockedCount: 0 }; }
+  try { feedbackRes = listFeedback(); } catch (_fErr) { feedbackRes = { items: [], unreadCount: 0 }; }
+  try { activityRes = getAdminActivityFeed(); } catch (_aErr) { activityRes = { activity: [] }; }
+  try { releaseRes = getAndroidReleaseState(); } catch (_relErr) { releaseRes = { ok: false, isAdmin: true }; }
+  var bundle = {
+    ok: true,
+    success: true,
+    cached: false,
+    fetchedAt: new Date().toISOString(),
+    users: usersRes,
+    feedback: feedbackRes,
+    liveActivity: activityRes,
+    releaseConfig: releaseRes,
+  };
+  if (cache) {
+    try {
+      var serialized = JSON.stringify(bundle);
+      if (serialized.length < 95000) cache.put(ADMIN_BUNDLE_CACHE_KEY_, serialized, ADMIN_BUNDLE_CACHE_TTL_SEC_);
+    } catch (_pErr) {}
+  }
+  return bundle;
 }
 
 function getAdminDashboardStats() {
@@ -3450,6 +3509,7 @@ var ADMIN_ONLY_ACTIONS_ = {
   cleanupDuplicateAdminTabs: true,
   getAuditLog: true,
   getErrorLog: true,
+  getAdminDashboardBundle: true,
   getAdminDashboardStats: true,
   exportUserWatchlistJson: true,
   resetUserWatchlist: true,
@@ -4561,6 +4621,7 @@ function listAppUsers() {
 
 function setUserProxyAccess(gmail, allowed) {
   requireAdmin_('setUserProxyAccess');
+  invalidateAdminBundleCache_();
   var targetEmail = normalizeEmail_(gmail);
   if (!targetEmail || targetEmail.indexOf('@') === -1) {
     throw makeError_('Provide a valid user Gmail address.', 'validation_rule_error', 422);
@@ -4588,6 +4649,7 @@ function setUserProxyAccess(gmail, allowed) {
 
 function forceSignOutUser(gmail) {
   requireAdmin_('forceSignOutUser');
+  invalidateAdminBundleCache_();
   var targetEmail = normalizeEmail_(gmail);
   if (!targetEmail || targetEmail.indexOf('@') === -1) {
     throw makeError_('Provide a valid user Gmail address.', 'validation_rule_error', 422);
@@ -4672,6 +4734,7 @@ function getAdminActivityFeed() {
 
 function setUserAccessStatus(gmail, status) {
   requireAdmin_('setUserAccessStatus');
+  invalidateAdminBundleCache_();
   var targetEmail = normalizeEmail_(gmail);
   if (!targetEmail || targetEmail.indexOf('@') === -1) {
     throw makeError_('Provide a valid user Gmail address.', 'validation_rule_error', 422);
@@ -4932,6 +4995,8 @@ function dispatchAction_(action, payload) {
       return getAuditLog(args ? args[0] : (payload && payload.limit));
     case 'getErrorLog':
       return getErrorLog(args ? args[0] : (payload && payload.limit));
+    case 'getAdminDashboardBundle':
+      return getAdminDashboardBundle(Boolean(args && args[0]));
     case 'getAdminDashboardStats':
       return getAdminDashboardStats();
     case 'exportUserWatchlistJson':
@@ -12255,6 +12320,7 @@ function syncGitHubReleases() {
 
 function clearCanaryRelease() {
   var admin = requireAdmin_('clearCanaryRelease');
+  if (typeof invalidateAdminBundleCache_ === 'function') invalidateAdminBundleCache_();
   return withScriptLock_(function () {
     var st = readAndroidReleaseState_();
     var hadCanary = st.canary ? ('v' + String(st.canary.versionName || st.canary.versionCode) + ' (' + String(st.canary.versionCode || '') + ')') : 'none';
@@ -12312,6 +12378,7 @@ function getAndroidReleaseState() {
 
 function publishCanaryRelease(entry) {
   var admin = requireAdmin_('publishCanaryRelease');
+  if (typeof invalidateAdminBundleCache_ === 'function') invalidateAdminBundleCache_();
   var clean = validateAndroidReleaseEntry_(entry);
   assertAndroidApkUrlReachable_(clean.apkUrl);
   return withScriptLock_(function () {
@@ -12339,6 +12406,7 @@ function publishCanaryRelease(entry) {
 
 function promoteCanaryToStable() {
   var admin = requireAdmin_('promoteCanaryToStable');
+  if (typeof invalidateAdminBundleCache_ === 'function') invalidateAdminBundleCache_();
   var snapshot = readAndroidReleaseState_();
   if (!snapshot.canary || !snapshot.canary.versionCode) {
     throw makeError_('No canary build is currently staged to promote.', 'validation_rule_error', 422);
@@ -12377,6 +12445,7 @@ function promoteCanaryToStable() {
 
 function setStableVersion(entryOrVersionCode) {
   var admin = requireAdmin_('setStableVersion');
+  if (typeof invalidateAdminBundleCache_ === 'function') invalidateAdminBundleCache_();
   var preState = readAndroidReleaseState_();
   var target = null;
   if (entryOrVersionCode && typeof entryOrVersionCode === 'object' && entryOrVersionCode.apkUrl) {

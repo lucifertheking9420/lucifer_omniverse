@@ -7282,6 +7282,158 @@ test('v1.2.5 hianime.lu secondary source race pool, UI sanitizer, and 4x tap Fee
   assert.equal(fbCalls, 1);
 });
 
+test('v1.2.8 OTA web version tracking, silent auto-update cases A/B/C, getAdminDashboardBundle cache, and OmniOutbox', async () => {
+  // 1. Backend getAdminDashboardBundle caches and invalidates cleanly
+  const { sandbox } = createAppsScriptSandbox({});
+  const cacheMap = new Map();
+  let usersCalls = 0;
+  sandbox.CacheService = {
+    getScriptCache: () => ({
+      get: (k) => (cacheMap.has(k) ? cacheMap.get(k) : null),
+      put: (k, v) => { cacheMap.set(k, v); },
+      remove: (k) => { cacheMap.delete(k); },
+    }),
+  };
+  sandbox.AUTH_CONTEXT_ = { gmail: 'admin@example.com', role: 'admin' };
+  sandbox.requireAdmin_ = () => ({ gmail: 'admin@example.com', role: 'admin' });
+  sandbox.listAppUsers = () => { usersCalls += 1; return { users: [{ gmail: 'a@b.com' }], totalCount: 1, activeCount: 1, blockedCount: 0 }; };
+  sandbox.listFeedback = () => ({ items: [{ id: 'fb1', status: 'new' }], unreadCount: 1 });
+  sandbox.getAdminActivityFeed = () => ({ activity: [{ id: 'act1' }] });
+  sandbox.getAndroidReleaseState = () => ({ ok: true, isAdmin: true, stable: { versionCode: 15, versionName: '1.2.8' } });
+
+  const b1 = sandbox.getAdminDashboardBundle(false);
+  const b2 = sandbox.getAdminDashboardBundle(false);
+  assert.equal(b1.ok, true);
+  assert.equal(b1.cached, false);
+  assert.equal(b2.cached, true);
+  assert.equal(usersCalls, 1);
+  assert.equal(b2.feedback.unreadCount, 1);
+  sandbox.invalidateAdminBundleCache_();
+  const b3 = sandbox.getAdminDashboardBundle(false);
+  assert.equal(b3.cached, false);
+  assert.equal(usersCalls, 2);
+
+  // 2. Frontend AppUpdater Cases A, B, C + baked web version + OmniOutbox + ui_state
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules">([\s\S]*?)<\/script>/);
+  const ls = new Map();
+  let dlCount = 0;
+  let setCount = 0;
+  let nextCount = 0;
+  let isPlaying = false;
+  const mockWin = {
+    __APP_WEB_VERSION__: '1.2.7',
+    __APP_WEB_CODE__: 14,
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        CapacitorUpdater: {
+          notifyAppReady: async () => ({}),
+          current: async () => ({ bundle: { version: '1.2.7' } }),
+          download: async () => { dlCount += 1; return { id: 'ota-128' }; },
+          set: async () => { setCount += 1; return {}; },
+          next: async () => { nextCount += 1; return {}; },
+        },
+        AppUpdater: { addListener() {}, getInstalledVersion: async () => ({ versionCode: 8, versionName: '1.2.1' }) },
+      },
+    },
+    localStorage: {
+      getItem: (k) => (ls.has(k) ? ls.get(k) : null),
+      setItem: (k, v) => { ls.set(k, v); },
+      removeItem: (k) => { ls.delete(k); },
+    },
+    document: {
+      getElementById: (id) => (id === 'watch-video' ? { paused: !isPlaying, ended: false } : null),
+      querySelectorAll: () => [],
+      body: { classList: { contains: () => false, toggle() {}, add() {}, remove() {} } },
+    },
+    addEventListener() {},
+    setTimeout,
+    clearTimeout,
+  };
+  mockWin.window = mockWin;
+  const feSb = {
+    window: mockWin,
+    document: mockWin.document,
+    localStorage: mockWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  };
+  vm.runInNewContext(sprintMatch[1], feSb);
+  const { AppUpdater, OmniDBCache } = mockWin.OmniverseSprintModules;
+  const { OmniOutbox } = mockWin;
+
+  // Read active OTA web version separately from native shell v1.2.1 (8)
+  AppUpdater._installed = { versionCode: 8, versionName: '1.2.1' };
+  await AppUpdater._readCurrentOtaBundle();
+  assert.equal(AppUpdater._getActiveWebVersion().versionName, '1.2.7');
+
+  // Case A: Web patch available while native shell meets minNativeVersionCode -> silent download, NO banner
+  AppUpdater._applyStatePayload({
+    isAdmin: true,
+    stable: {
+      versionCode: 15, versionName: '1.2.8', minNativeVersionCode: 7,
+      bundleUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.8/web-bundle.zip',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.8/lucifer-omniverse.apk',
+    },
+  }, { versionCode: 8, versionName: '1.2.1' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(AppUpdater._updateAvailable, false);
+  assert.equal(dlCount, 1);
+  assert.equal(setCount, 1);
+
+  // Case A while video playing -> queues with next() instead of interrupting playback
+  isPlaying = true;
+  AppUpdater._silentOtaQueuedVersion = '';
+  AppUpdater._applyStatePayload({
+    isAdmin: false,
+    stable: {
+      versionCode: 16, versionName: '1.2.9', minNativeVersionCode: 7,
+      bundleUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.9/web-bundle.zip',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.2.9/lucifer-omniverse.apk',
+    },
+  }, { versionCode: 8, versionName: '1.2.1' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(AppUpdater._updateAvailable, false);
+  assert.equal(nextCount, 1);
+
+  // Case B: Native APK required -> shows top banner
+  AppUpdater._applyStatePayload({
+    isAdmin: false,
+    stable: {
+      versionCode: 20, versionName: '2.0.0', minNativeVersionCode: 15,
+      bundleUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/web-bundle.zip',
+      apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v2.0.0/lucifer-omniverse.apk',
+    },
+  }, { versionCode: 8, versionName: '1.2.1' });
+  assert.equal(AppUpdater._updateAvailable, true);
+
+  // Case C: Up to date -> banner hidden & shows exact active web version
+  mockWin.__APP_WEB_VERSION__ = '1.2.8';
+  AppUpdater._activeWeb = { versionName: '1.2.8', versionCode: 15, source: 'ota' };
+  AppUpdater._applyStatePayload({
+    isAdmin: true,
+    stable: { versionCode: 15, versionName: '1.2.8', minNativeVersionCode: 7, bundleUrl: 'https://github.com/x/web-bundle.zip', apkUrl: 'https://github.com/x/app.apk' },
+  }, { versionCode: 8, versionName: '1.2.1' });
+  assert.equal(AppUpdater._updateAvailable, false);
+  assert.equal(AppUpdater._message, 'Up to date (v1.2.8)');
+  const admHtml = AppUpdater.renderAdminReleaseHtml();
+  assert.ok(admHtml.includes('This Phone: v1.2.8'));
+  assert.ok(admHtml.includes('(shell v1.2.1)'));
+  assert.ok(admHtml.includes('Web patches roll back instantly in-app'));
+
+  // OmniDBCache ui_state + OmniOutbox dedupe & ack
+  OmniDBCache.saveUiState({ tab: 'watchlist', watchlistFilter: 'Ongoing', scrollY: 320 });
+  assert.equal(OmniDBCache.readUiState().tab, 'watchlist');
+  assert.equal(OmniDBCache.readUiState().scrollY, 320);
+  OmniOutbox.enqueue('omniverseUpdateAnime', [{ rowNumber: 9 }], 'op-1');
+  OmniOutbox.enqueue('omniverseUpdateAnime', [{ rowNumber: 9 }], 'op-1');
+  assert.equal(OmniOutbox.read().length, 1);
+  OmniOutbox.ack('op-1');
+  assert.equal(OmniOutbox.read().length, 0);
+});
+
 
 
 
