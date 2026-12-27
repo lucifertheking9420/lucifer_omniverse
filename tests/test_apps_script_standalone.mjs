@@ -4395,7 +4395,10 @@ test('STEP 4 Feature 8: UserSettings persists theme accent, default landing tab,
   assert.equal(html.includes('id="pill-settings"'), false);
   assert.ok(html.includes('id: "settings", icon: "⚙", label: "Settings"'));
   assert.ok(html.includes('__omniverseOpenSettings'));
-  assert.ok(html.includes('--accent-rgb'));
+  assert.ok(html.includes(':root[data-theme="rose"]'));
+  assert.ok(html.includes('--accent-on-solid'));
+  assert.ok(html.includes('--accent-surface-tint'));
+  assert.ok(html.includes('localStorage.getItem("omniverse_user_settings_v1")'));
 
   const storageMap = new Map();
   storageMap.set('omniverse_bootstrap_cache_v1', JSON.stringify({ savedAt: Date.now(), data: { records: [] } }));
@@ -4461,8 +4464,23 @@ test('STEP 4 Feature 8: UserSettings persists theme accent, default landing tab,
   // Save settings: emerald theme + watchlist default tab + autoplayNext=false
   UserSettings.saveSettings({ accent: 'emerald', defaultTab: 'watchlist', autoplayNext: false });
   assert.equal(sb1.__cssProps['--cyan'], '#34d399');
-  assert.equal(sb1.__cssProps['--indigo'], '#22d3ee');
+  assert.equal(sb1.__cssProps['--indigo'], '#10b981');
+  assert.equal(sb1.__cssProps['--accent'], '#34d399');
+  assert.equal(sb1.__cssProps['--accent-rgb'], '52, 211, 153');
+  assert.equal(sb1.__cssProps['--accent-pair'], '#ecfdf5');
+  assert.equal(sb1.__attrs['data-theme'], 'emerald');
   assert.equal(sb1.__attrs['data-accent'], 'emerald');
+
+  // Verify Rose, Amber, Indigo, Cyan themes emit complete cohesive tokens
+  UserSettings.saveSettings({ accent: 'rose' });
+  assert.equal(sb1.__attrs['data-theme'], 'rose');
+  assert.equal(sb1.__cssProps['--accent'], '#fb7185');
+  assert.equal(sb1.__cssProps['--accent-strong'], '#e11d48');
+  assert.equal(sb1.__cssProps['--accent-rgb'], '251, 113, 133');
+  assert.equal(sb1.__cssProps['--accent-pair'], '#fff1f2');
+  UserSettings.saveSettings({ accent: 'amber' });
+  assert.equal(sb1.__cssProps['--accent-on-solid'], '#111827');
+  UserSettings.saveSettings({ accent: 'emerald', defaultTab: 'watchlist', autoplayNext: false });
   assert.equal(UserSettings.getDefaultTab(), 'watchlist');
   assert.equal(UserSettings.getAutoplayNext(), false);
 

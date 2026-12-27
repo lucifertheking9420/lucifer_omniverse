@@ -4,6 +4,20 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
+    <script>
+      (function () {
+        try {
+          var raw = localStorage.getItem("omniverse_user_settings_v1");
+          var parsed = raw ? JSON.parse(raw) : null;
+          var allowed = { cyan: 1, indigo: 1, emerald: 1, amber: 1, rose: 1 };
+          var id = parsed && parsed.accent && allowed[parsed.accent] ? parsed.accent : "cyan";
+          var docEl = document.documentElement;
+          docEl.setAttribute("data-theme", id);
+          docEl.setAttribute("data-accent", id);
+          if (parsed && parsed.amoled) docEl.setAttribute("data-amoled", "true");
+        } catch (_e) {}
+      })();
+    </script>
     <link rel="icon" type="image/png" href="https://raw.githubusercontent.com/lucifertheking9420/lucifer_omniverse/main/pwa/icons/asta-192.png" />
     <link rel="apple-touch-icon" href="https://raw.githubusercontent.com/lucifertheking9420/lucifer_omniverse/main/pwa/icons/asta-192.png" />
     <title>Anime Tracker — Lucifer Omniverse</title>
@@ -19,11 +33,18 @@
         --crimson: #ff2a4b;
         --crimson-deep: #e11d48;
         --silver: #cbd5e1;
-        --cyan: #ff2a4b;
-        --indigo: #e11d48;
-        --accent-rgb: 255, 42, 75;
-        --accent-soft: #fda4af;
-        --emerald: #34d399;
+        --accent: #22d3ee;
+        --accent-rgb: 34, 211, 238;
+        --accent-strong: #06b6d4;
+        --accent-pair: #ecfeff;
+        --accent-on-solid: #0b0f19;
+        --accent-soft: rgba(var(--accent-rgb), 0.14);
+        --accent-border: rgba(var(--accent-rgb), 0.55);
+        --accent-glow: 0 0 18px rgba(var(--accent-rgb), 0.28);
+        --accent-surface-tint: rgba(var(--accent-rgb), 0.05);
+        --cyan: var(--accent);
+        --indigo: var(--accent-strong);
+        --emerald: var(--accent);
         --amber: #fbbf24;
         --rose: #fb7185;
         --font-sans: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -36,6 +57,57 @@
         --nav-bar-height: 0px;
         --safe-top: max(env(safe-area-inset-top, 0px), var(--status-bar-height, 0px));
         --safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--nav-bar-height, 0px));
+      }
+
+      :root[data-theme="cyan"],
+      :root[data-accent="cyan"] {
+        --accent: #22d3ee;
+        --accent-rgb: 34, 211, 238;
+        --accent-strong: #06b6d4;
+        --accent-pair: #ecfeff;
+        --accent-on-solid: #0b0f19;
+      }
+
+      :root[data-theme="rose"],
+      :root[data-accent="rose"] {
+        --accent: #fb7185;
+        --accent-rgb: 251, 113, 133;
+        --accent-strong: #e11d48;
+        --accent-pair: #fff1f2;
+        --accent-on-solid: #111827;
+      }
+
+      :root[data-theme="indigo"],
+      :root[data-accent="indigo"] {
+        --accent: #818cf8;
+        --accent-rgb: 129, 140, 248;
+        --accent-strong: #6366f1;
+        --accent-pair: #eef2ff;
+        --accent-on-solid: #ffffff;
+      }
+
+      :root[data-theme="emerald"],
+      :root[data-accent="emerald"] {
+        --accent: #34d399;
+        --accent-rgb: 52, 211, 153;
+        --accent-strong: #10b981;
+        --accent-pair: #ecfdf5;
+        --accent-on-solid: #0b0f19;
+      }
+
+      :root[data-theme="amber"],
+      :root[data-accent="amber"] {
+        --accent: #fbbf24;
+        --accent-rgb: 251, 191, 36;
+        --accent-strong: #d97706;
+        --accent-pair: #fffbeb;
+        --accent-on-solid: #111827;
+      }
+
+      :root[data-amoled="true"] {
+        --bg: #000000;
+        --surface: #000000;
+        --accent-surface-tint: rgba(0, 0, 0, 0);
       }
 
       html[data-status-bar-hidden="true"] {
@@ -86,7 +158,7 @@
         z-index: 35;
         background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.14) 0%, var(--cyan) 38%, var(--indigo) 64%, rgba(var(--accent-rgb), 0.14) 100%);
         background-size: 200% 100%;
-        box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.8), 0 0 4px rgba(129, 140, 248, 0.65);
+        box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.8), 0 0 4px rgba(var(--accent-rgb), 0.55);
         animation: syncProgressGlide 1.15s ease-in-out infinite;
         pointer-events: none;
         overflow: hidden;
@@ -120,8 +192,8 @@
         padding: 3px 8px;
         border-radius: 999px;
         border: 1px solid rgba(var(--accent-rgb), 0.32);
-        background: rgba(8, 51, 68, 0.56);
-        color: var(--accent-soft);
+        background: var(--accent-soft);
+        color: var(--accent-pair);
         font-size: 10px;
         font-weight: 700;
         letter-spacing: 0.02em;
@@ -174,9 +246,10 @@
       }
 
       .swipe-back-indicator.ready {
-        border-color: rgba(var(--accent-rgb), 0.75);
-        background: rgba(8, 51, 68, 0.92);
-        color: var(--accent-soft);
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent-pair);
+        box-shadow: var(--accent-glow);
       }
 
       .header-bar {
@@ -579,9 +652,10 @@
       }
 
       .icon-btn.proxy-active {
-        border-color: rgba(52, 211, 153, 0.55);
-        background: rgba(52, 211, 153, 0.14);
-        color: #6ee7b7;
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent-pair);
+        box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.18);
       }
 
       .mobile-only {
@@ -942,15 +1016,15 @@
       }
 
       .status-completed {
-        color: #6ee7b7;
-        border-color: rgba(52, 211, 153, 0.45);
-        background: rgba(52, 211, 153, 0.12);
+        color: var(--accent-pair);
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
       }
 
       .status-plan {
-        color: #a5b4fc;
-        border-color: rgba(129, 140, 248, 0.45);
-        background: rgba(129, 140, 248, 0.12);
+        color: var(--accent-pair);
+        border-color: rgba(var(--accent-rgb), 0.35);
+        background: rgba(var(--accent-rgb), 0.10);
       }
 
       .status-hold {
@@ -1049,32 +1123,32 @@
       }
 
       .btn-primary {
-        background: linear-gradient(90deg, var(--cyan), var(--indigo));
-        color: #020617;
+        background: linear-gradient(90deg, var(--accent), var(--accent-strong));
+        color: var(--accent-on-solid);
       }
 
       .btn-secondary {
-        background: rgba(99, 102, 241, 0.16);
-        border-color: rgba(99, 102, 241, 0.4);
-        color: #c7d2fe;
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        color: var(--accent-pair);
       }
 
       .btn-chip-cyan {
-        background: rgba(var(--accent-rgb), 0.14);
-        border-color: rgba(var(--accent-rgb), 0.35);
-        color: var(--accent-soft);
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        color: var(--accent-pair);
       }
 
       .btn-chip-indigo {
-        background: rgba(129, 140, 248, 0.14);
-        border-color: rgba(129, 140, 248, 0.35);
-        color: #c7d2fe;
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        color: var(--accent-pair);
       }
 
       .btn-chip-emerald {
-        background: rgba(52, 211, 153, 0.14);
-        border-color: rgba(52, 211, 153, 0.35);
-        color: #6ee7b7;
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        color: var(--accent-pair);
       }
 
       .btn-ghost {
@@ -1335,7 +1409,7 @@
       .wstats-month-bar {
         width: 100%;
         border-radius: 7px 7px 3px 3px;
-        background: linear-gradient(180deg, rgba(129, 140, 248, 0.85), rgba(var(--accent-rgb), 0.45));
+        background: linear-gradient(180deg, var(--accent), var(--accent-strong));
         min-height: 4px;
         transition: height 0.3s ease;
       }
@@ -1424,9 +1498,9 @@
       }
 
       .custom-tag-pill.ctag-custom {
-        background: rgba(129, 140, 248, 0.16);
-        border-color: rgba(129, 140, 248, 0.38);
-        color: #c7d2fe;
+        background: var(--accent-soft);
+        border-color: var(--accent-border);
+        color: var(--accent-pair);
       }
 
       .detail-custom-tags-bar {
@@ -1599,8 +1673,8 @@
       }
 
       .accent-swatch.active {
-        border-color: var(--cyan);
-        box-shadow: 0 0 0 2px rgba(var(--accent-rgb), 0.25);
+        border-color: var(--swatch-color, var(--accent));
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--swatch-color, var(--accent)) 35%, transparent);
       }
 
       .accent-dot {
@@ -1731,7 +1805,7 @@
         padding: 14px 16px;
         border-radius: 16px;
         border: 1px solid rgba(var(--accent-rgb), 0.35);
-        background: linear-gradient(135deg, rgba(8, 51, 68, 0.45), rgba(15, 23, 42, 0.85));
+        background: linear-gradient(135deg, var(--accent-soft), rgba(15, 23, 42, 0.85));
         display: flex;
         flex-wrap: wrap;
         align-items: center;
@@ -1810,11 +1884,11 @@
         gap: 10px;
         padding: 7px 10px;
         border-radius: 16px;
-        border: 1px solid rgba(56, 189, 248, 0.36);
+        border: 1px solid var(--accent-border);
         background: linear-gradient(135deg, rgba(14, 21, 36, 0.88), rgba(10, 14, 24, 0.78));
         backdrop-filter: blur(20px) saturate(150%);
         -webkit-backdrop-filter: blur(20px) saturate(150%);
-        box-shadow: 0 16px 40px rgba(2, 6, 23, 0.72), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+        box-shadow: 0 16px 40px rgba(2, 6, 23, 0.72), inset 0 1px 0 rgba(var(--accent-rgb), 0.28);
       }
 
       .mini-resume-thumb {
@@ -1984,9 +2058,9 @@
 
       .alert-success {
         border-radius: 12px;
-        border: 1px solid rgba(52, 211, 153, 0.45);
-        background: rgba(6, 78, 59, 0.35);
-        color: #a7f3d0;
+        border: 1px solid var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent-pair);
         padding: 10px 12px;
         font-size: 12px;
         margin-bottom: 10px;
@@ -2021,7 +2095,7 @@
         min-height: 46px;
         border: 0;
         background: transparent;
-        color: var(--muted);
+        color: rgba(255, 255, 255, 0.62);
         display: flex;
         flex-direction: column;
         align-items: center;
@@ -2137,8 +2211,8 @@
       }
 
       .toast-item.success {
-        border-color: rgba(52, 211, 153, 0.5);
-        color: #a7f3d0;
+        border-color: var(--accent-border);
+        color: var(--accent-pair);
       }
 
       .toast-item.error {
@@ -2921,8 +2995,8 @@
 
       .watch-track-prompt-card {
         border-radius: 12px;
-        border: 1px solid rgba(52, 211, 153, 0.55);
-        background: rgba(6, 24, 24, 0.92);
+        border: 1px solid var(--accent-border);
+        background: linear-gradient(135deg, var(--accent-soft), rgba(11, 15, 25, 0.92));
         backdrop-filter: blur(10px);
         padding: 7px 10px;
         display: flex;
@@ -3108,9 +3182,10 @@
       }
 
       .ctrl-btn.active {
-        border-color: rgba(var(--accent-rgb), 0.7);
-        color: var(--cyan);
-        background: rgba(8, 51, 68, 0.85);
+        border-color: var(--accent-border);
+        color: var(--accent-pair);
+        background: var(--accent-soft);
+        box-shadow: 0 0 12px rgba(var(--accent-rgb), 0.18);
       }
 
       .time-readout {
@@ -3357,9 +3432,10 @@
       }
 
       .server-pill.active {
-        border-color: rgba(var(--accent-rgb), 0.7);
-        background: rgba(var(--accent-rgb), 0.14);
-        color: var(--cyan);
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent-pair);
+        box-shadow: var(--accent-glow);
       }
 
       .server-pill.failed {
@@ -3471,16 +3547,16 @@
       }
 
       .ep-tile.watched {
-        border-color: rgba(52, 211, 153, 0.45);
-        background: rgba(6, 78, 59, 0.28);
-        color: #a7f3d0;
+        border-color: rgba(var(--accent-rgb), 0.34);
+        background: rgba(var(--accent-rgb), 0.08);
+        color: var(--accent-pair);
       }
 
       .ep-tile.active {
-        border-color: rgba(var(--accent-rgb), 0.85);
-        background: rgba(var(--accent-rgb), 0.22);
-        color: var(--cyan);
-        box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.35);
+        border-color: var(--accent);
+        background: var(--accent-soft);
+        color: var(--accent-pair);
+        box-shadow: inset 0 0 0 1px var(--accent-border), var(--accent-glow);
       }
 
       .ep-tile.ep-highlight {
@@ -3505,9 +3581,9 @@
 
       .btn-watch {
         border-radius: 10px;
-        border: 1px solid rgba(var(--accent-rgb), 0.55);
-        background: linear-gradient(135deg, rgba(var(--accent-rgb), 0.22), rgba(129, 140, 248, 0.24));
-        color: #e0f2fe;
+        border: 1px solid var(--accent-border);
+        background: linear-gradient(135deg, var(--accent-soft), rgba(var(--accent-rgb), 0.24));
+        color: var(--accent-pair);
         font-size: 11px;
         font-weight: 800;
         padding: 6px 10px;
@@ -3797,8 +3873,8 @@
         gap: 7px;
         border-radius: 12px;
         border: 0;
-        background: linear-gradient(90deg, var(--cyan), var(--indigo));
-        color: #020617;
+        background: linear-gradient(90deg, var(--accent), var(--accent-strong));
+        color: var(--accent-on-solid);
         font-size: 13px;
         font-weight: 800;
         padding: 10px 14px;
@@ -3902,13 +3978,13 @@
       }
 
       .ep-row-item.is-watched {
-        border-color: rgba(52, 211, 153, 0.35);
-        background: rgba(6, 78, 59, 0.18);
+        border-color: rgba(var(--accent-rgb), 0.34);
+        background: rgba(var(--accent-rgb), 0.08);
       }
 
       .ep-row-item.is-up-next {
-        border-color: rgba(var(--accent-rgb), 0.72);
-        background: linear-gradient(90deg, rgba(var(--accent-rgb), 0.14), rgba(99, 102, 241, 0.1));
+        border-color: var(--accent-border);
+        background: linear-gradient(90deg, var(--accent-soft), rgba(var(--accent-rgb), 0.04));
         box-shadow: inset 0 0 0 1px rgba(var(--accent-rgb), 0.25);
       }
 
@@ -3938,8 +4014,8 @@
       }
 
       .ep-row-item.is-watched .ep-num-badge {
-        background: rgba(52, 211, 153, 0.2);
-        color: #6ee7b7;
+        background: var(--accent-soft);
+        color: var(--accent-pair);
       }
 
       .ep-row-meta {
@@ -3985,8 +4061,8 @@
       }
 
       .ep-status-pill.watched {
-        background: rgba(52, 211, 153, 0.16);
-        color: #6ee7b7;
+        background: var(--accent-soft);
+        color: var(--accent-pair);
       }
 
       .ep-status-pill.up-next {
@@ -4698,9 +4774,9 @@
         background: rgba(127, 29, 29, 0.3);
       }
       .status-pill-active {
-        color: #6ee7b7;
-        border-color: rgba(52, 211, 153, 0.45);
-        background: rgba(6, 78, 59, 0.28);
+        color: var(--accent-pair);
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
       }
       /* Sprint 4–6 Additive OTT, Self-Service & Admin Suite Tokens */
       :root {
@@ -4719,17 +4795,20 @@
       .omni-ambient-hero {
         box-shadow: 0 18px 60px var(--omni-ambient-glow);
       }
-      .nav-hub-dock .nav-icon {
-        color: var(--cyan);
-        font-size: 19px;
+      .nav-hub-dock .nav-icon,
+      .nav-together-dock .nav-icon {
+        color: rgba(255, 255, 255, 0.62);
+        font-size: 18px;
         line-height: 1;
       }
-      .nav-hub-dock.active {
-        color: var(--cyan);
+      .nav-hub-dock.active,
+      .nav-together-dock.active {
+        color: var(--accent);
       }
-      .nav-hub-dock.active .nav-icon {
-        color: #ff2a4b;
-        filter: drop-shadow(0 0 8px rgba(255, 42, 75, 0.55));
+      .nav-hub-dock.active .nav-icon,
+      .nav-together-dock.active .nav-icon {
+        color: var(--accent);
+        filter: drop-shadow(0 0 8px rgba(var(--accent-rgb), 0.5));
       }
       .omni-inline-add-btn {
         min-height: 36px; padding: 5px 12px; border-radius: 999px;
@@ -4884,7 +4963,7 @@
         overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
         backdrop-filter: blur(8px);
       }
-      .omni-top10-badge.is-gem { background: rgba(16,185,129,0.22); border: 1px solid rgba(52,211,153,0.55); color: #6ee7b7; }
+      .omni-top10-badge.is-gem { background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-pair); }
       .omni-top10-badge.is-hype { background: rgba(245,158,11,0.22); border: 1px solid rgba(251,191,36,0.6); color: #fde68a; }
       .omni-top10-genres { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; }
       .omni-top10-genres::-webkit-scrollbar { display: none; }
@@ -4940,7 +5019,7 @@
         border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(30, 41, 59, 0.85); color: #f1f5f9; cursor: pointer;
       }
       .omni-btn-primary {
-        background: linear-gradient(135deg, var(--cyan), var(--indigo)); color: #0b0d12; border-color: transparent;
+        background: linear-gradient(135deg, var(--accent), var(--accent-strong)); color: var(--accent-on-solid); border-color: transparent;
       }
       .omni-btn-danger {
         background: rgba(225, 29, 72, 0.18); color: #fda4af; border-color: rgba(225, 29, 72, 0.45);
@@ -5089,8 +5168,8 @@
       .omni-hub-sub-title {
         font-size: 18px; font-weight: 900; color: #f8fafc; margin: 0;
       }
-      .nav-together-dock.active { color: var(--cyan); }
-      .nav-together-dock.active .nav-icon { color: var(--cyan); }
+      .nav-together-dock.active { color: var(--accent); }
+      .nav-together-dock.active .nav-icon { color: var(--accent); }
       .wt-code-pill {
         display: inline-flex; align-items: center; gap: 6px; padding: 6px 12px; border-radius: 999px;
         background: rgba(225,29,72,0.16); border: 1px solid rgba(225,29,72,0.5);
@@ -5103,6 +5182,22 @@
       }
       .omni-dl-bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.10); overflow: hidden; margin-top: 6px; }
       .omni-dl-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--indigo)); border-radius: 999px; }
+      #proxy-settings-btn {
+        border-color: rgba(var(--accent-rgb), 0.35);
+        color: var(--accent-pair);
+      }
+      #proxy-settings-btn.proxy-active {
+        border-color: var(--accent-border);
+        background: var(--accent-soft);
+        color: var(--accent-pair);
+        box-shadow: var(--accent-glow);
+      }
+      .header-bar {
+        background-image: linear-gradient(180deg, var(--accent-surface-tint) 0%, transparent 100%);
+      }
+      .anime-card {
+        background-image: linear-gradient(180deg, var(--accent-surface-tint) 0%, transparent 32%);
+      }
       .omni-offline-player {
         position: fixed; inset: 0; z-index: 9998; background: #000000;
         display: flex; flex-direction: column;
@@ -6085,7 +6180,7 @@
               '<div class="omni-sprint-card" style="border-color:rgba(var(--accent-rgb),0.28);">' +
               '<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px;">' +
               '<span class="omni-badge">This Phone: ' + esc(fmtShortVer(inst)) + '</span>' +
-              '<span class="omni-badge" style="border-color:rgba(52,211,153,0.45);color:#6ee7b7;">Live for Everyone: ' + esc(fmtShortVer(stable)) + '</span>' +
+              '<span class="omni-badge" style="border-color:var(--accent-border);color:var(--accent-pair);">Live for Everyone: ' + esc(fmtShortVer(stable)) + '</span>' +
               '</div>' +
               (this._message ? '<div style="font-size:12px;color:var(--accent-soft);background:rgba(var(--accent-rgb),0.10);border:1px solid rgba(var(--accent-rgb),0.3);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._message) + '</div>' : '') +
               (this._error ? '<div style="font-size:12px;color:#fda4af;background:rgba(225,29,72,0.12);border:1px solid rgba(225,29,72,0.4);border-radius:10px;padding:8px 10px;margin-bottom:10px;">' + esc(this._error) + '</div>' : '') +
@@ -6694,7 +6789,7 @@
               var fbBtnTxt = fbBusy ? "Feedback received — syncing" : (fbCool ? "✓ Feedback received" : "Submit to Admin Inbox");
               body +=
                 '<div class="omni-sprint-card"><div style="font-weight:800;margin-bottom:6px;">Send Feedback / Bug / Request Anime</div>' +
-                (this._fbDraftStatus ? '<div id="omni-fb-status" style="font-size:12px;color:#6ee7b7;background:rgba(6,78,59,0.35);border:1px solid rgba(52,211,153,0.4);border-radius:8px;padding:7px 10px;margin-bottom:8px;">' + esc(this._fbDraftStatus) + '</div>' : '') +
+                (this._fbDraftStatus ? '<div id="omni-fb-status" style="font-size:12px;color:var(--accent-pair);background:var(--accent-soft);border:1px solid var(--accent-border);border-radius:8px;padding:7px 10px;margin-bottom:8px;">' + esc(this._fbDraftStatus) + '</div>' : '') +
                 '<label style="font-size:11px;color:#94a3b8;">Type<select id="omni-fb-type" class="omni-select"' + (fbBusy ? ' disabled' : '') + '><option value="feedback">Feedback</option><option value="bug">Report a Problem</option><option value="request">Request an Anime</option></select></label>' +
                 '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Title<input id="omni-fb-title" class="omni-input" maxlength="120" placeholder="Short summary or anime name"' + (fbBusy ? ' disabled' : '') + ' /></label>' +
                 '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Message<textarea id="omni-fb-msg" class="omni-textarea" rows="3" maxlength="1000" placeholder="Tell us details..."' + (fbBusy ? ' disabled' : '') + '></textarea></label>' +
@@ -6835,9 +6930,9 @@
                 '<div style="color:#94a3b8;font-size:10px;">LATEST</div>' +
                 '<div style="font-weight:800;margin-top:2px;">' + (lat && lat.versionCode ? ('v' + esc(lat.versionName || "—") + ' (' + esc(lat.versionCode) + ')') : "Not checked") + '</div></div></div>' +
                 (hasUpd && lat.changelog ? '<div style="font-size:12px;color:#cbd5e1;margin-bottom:10px;line-height:1.5;white-space:pre-line;">' + esc(lat.changelog) + '</div>' : '') +
-                (!hasUpd && !AppUpdater._isDowngradeTarget && AppUpdater._checkedOnce && !AppUpdater._error ? '<div style="font-size:12px;color:#6ee7b7;margin-bottom:10px;">You\'re on the latest version</div>' : '') +
+                (!hasUpd && !AppUpdater._isDowngradeTarget && AppUpdater._checkedOnce && !AppUpdater._error ? '<div style="font-size:12px;color:var(--accent-pair);margin-bottom:10px;">You\'re on the latest version</div>' : '') +
                 (AppUpdater._isDowngradeTarget ? '<div style="font-size:11px;color:#fde68a;background:rgba(120,53,15,0.28);border:1px solid rgba(251,191,36,0.4);padding:8px 10px;border-radius:10px;margin-bottom:10px;">' + esc(AppUpdater._downgradeNote) + '</div>' : '') +
-                (AppUpdater._message ? '<div style="font-size:12px;color:#a5f3fc;margin-bottom:8px;">' + esc(AppUpdater._message) + '</div>' : '') +
+                (AppUpdater._message ? '<div style="font-size:12px;color:var(--accent-pair);margin-bottom:8px;">' + esc(AppUpdater._message) + '</div>' : '') +
                 (AppUpdater._error ? '<div style="font-size:12px;color:#fda4af;margin-bottom:8px;">' + esc(AppUpdater._error) + '</div>' : '') +
                 (AppUpdater._downloading ? '<div class="omni-dl-bar" style="margin-bottom:10px;"><div class="omni-dl-fill" style="width:' + esc(AppUpdater._progressPct || 0) + '%;"></div></div>' : '') +
                 '<div style="display:flex;flex-wrap:wrap;gap:8px;">' +
@@ -8017,7 +8112,7 @@
               (item.episodes ? ('• ' + esc(item.episodes) + ' eps') : '') +
               '</div><div style="display:flex;flex-wrap:wrap;gap:4px;">' + genres + '</div></div></div>' +
               (item.synopsis ? '<p style="font-size:12px;color:#cbd5e1;line-height:1.55;margin:0 0 14px;">' + esc(item.synopsis) + '</p>' : '') +
-              '<div id="omni-top10-sheet-msg" style="font-size:12px;color:#6ee7b7;margin-bottom:8px;"></div>' +
+              '<div id="omni-top10-sheet-msg" style="font-size:12px;color:var(--accent-pair);margin-bottom:8px;"></div>' +
               '<div style="display:flex;gap:8px;">' +
               '<button id="omni-top10-add-btn" type="button" class="omni-btn omni-btn-primary" style="flex:1;">+ Watchlist</button>' +
               '<button id="omni-top10-watch-btn" type="button" class="omni-btn" style="flex:1;">▶ Watch Now</button>' +
@@ -11617,11 +11712,11 @@
 
         var UserSettings = {
           ACCENT_THEMES: {
-            cyan: { label: "Cyan", primary: "#22d3ee", secondary: "#818cf8", rgb: "34, 211, 238", soft: "#67e8f9" },
-            indigo: { label: "Indigo", primary: "#818cf8", secondary: "#c084fc", rgb: "129, 140, 248", soft: "#a5b4fc" },
-            emerald: { label: "Emerald", primary: "#34d399", secondary: "#22d3ee", rgb: "52, 211, 153", soft: "#6ee7b7" },
-            amber: { label: "Amber", primary: "#fbbf24", secondary: "#fb7185", rgb: "251, 191, 36", soft: "#fde68a" },
-            rose: { label: "Rose", primary: "#fb7185", secondary: "#f472b6", rgb: "251, 113, 133", soft: "#fda4af" },
+            cyan: { label: "Cyan", primary: "#22d3ee", secondary: "#06b6d4", rgb: "34, 211, 238", pair: "#ecfeff", onSolid: "#0b0f19" },
+            indigo: { label: "Indigo", primary: "#818cf8", secondary: "#6366f1", rgb: "129, 140, 248", pair: "#eef2ff", onSolid: "#ffffff" },
+            emerald: { label: "Emerald", primary: "#34d399", secondary: "#10b981", rgb: "52, 211, 153", pair: "#ecfdf5", onSolid: "#0b0f19" },
+            amber: { label: "Amber", primary: "#fbbf24", secondary: "#d97706", rgb: "251, 191, 36", pair: "#fffbeb", onSolid: "#111827" },
+            rose: { label: "Rose", primary: "#fb7185", secondary: "#e11d48", rgb: "251, 113, 133", pair: "#fff1f2", onSolid: "#111827" },
           },
           LANDING_TABS: [
             { id: "dashboard", label: "Dashboard (Home)" },
@@ -11689,12 +11784,16 @@
             try {
               var docEl = typeof document !== "undefined" ? document.documentElement : null;
               if (docEl && docEl.style && typeof docEl.style.setProperty === "function") {
+                docEl.style.setProperty("--accent", theme.primary);
+                docEl.style.setProperty("--accent-rgb", theme.rgb || "34, 211, 238");
+                docEl.style.setProperty("--accent-strong", theme.secondary || theme.primary);
+                docEl.style.setProperty("--accent-pair", theme.pair || "#ffffff");
+                docEl.style.setProperty("--accent-on-solid", theme.onSolid || "#0b0f19");
                 docEl.style.setProperty("--cyan", theme.primary);
-                docEl.style.setProperty("--indigo", theme.secondary);
-                docEl.style.setProperty("--accent-rgb", theme.rgb || "251, 113, 133");
-                docEl.style.setProperty("--accent-soft", theme.soft || theme.primary);
+                docEl.style.setProperty("--indigo", theme.secondary || theme.primary);
               }
               if (docEl && typeof docEl.setAttribute === "function") {
+                docEl.setAttribute("data-theme", id);
                 docEl.setAttribute("data-accent", id);
                 if (useAmoled) {
                   docEl.setAttribute("data-amoled", "true");
@@ -11742,7 +11841,7 @@
                 return (
                   '<button type="button" class="accent-swatch ' +
                   act +
-                  '" data-settings-accent="' +
+                  '" style="--swatch-color:' + esc(th.primary) + ';" data-settings-accent="' +
                   esc(id) +
                   '"><span class="accent-dot" style="background:linear-gradient(135deg,' +
                   th.primary +
@@ -12583,7 +12682,7 @@
               badges.push(
                 '<a class="tag" href="https://anilist.co/anime/' +
                 entry.anilist_id +
-                '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:#a5f3fc;">AniList #' +
+                '" target="_blank" rel="noopener noreferrer" style="text-decoration:none;color:var(--accent-pair);">AniList #' +
                 entry.anilist_id +
                 "</a>"
               );
