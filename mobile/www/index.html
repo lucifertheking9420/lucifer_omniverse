@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.3.3"; window.__APP_WEB_CODE__ = 20;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.3.4"; window.__APP_WEB_CODE__ = 21;</script>
     <script>
       (function () {
         try {
@@ -22281,6 +22281,7 @@
               }
             }
 
+            const isAdm = state.currentUser?.role === "admin";
             const preStageHtml = `
               <div class="watch-topbar">
                 <div class="watch-title-group">
@@ -22291,23 +22292,18 @@
                   </div>
                 </div>
                 <div class="watch-topbar-actions">
-                  <button id="watch-proxy-btn" type="button" class="ctrl-btn ${isProxyConfigured() ? "active" : ""}" title="Configure Cloudflare Worker HLS Proxy">
+                  ${isAdm ? `<button id="watch-proxy-btn" type="button" class="ctrl-btn ${isProxyConfigured() ? "active" : ""}" title="Configure Cloudflare Worker HLS Proxy">
                     ⚙ Proxy ${isProxyConfigured() ? "ON" : "OFF"}
                   </button>
-                  <button
-                    id="watch-popup-block-btn"
-                    type="button"
-                    class="ctrl-btn ${p.popupBlockEnabled ? "active" : ""}"
-                    title="Blocks new-tab popups and top redirects inside embedded players"
-                  >
+                  <button id="watch-popup-block-btn" type="button" class="ctrl-btn ${p.popupBlockEnabled ? "active" : ""}" title="Blocks new-tab popups and top redirects inside embedded players">
                     ${p.popupBlockEnabled ? "Popup Block: ON" : "Popup Block: OFF"}
-                  </button>
+                  </button>` : ""}
                   <button id="watch-close-x" type="button" class="icon-btn" aria-label="Close">✕</button>
                 </div>
               </div>
 
               ${
-                showProxyHint
+                showProxyHint && isAdm
                   ? `<div class="fallback-banner">
                       <span>HLS stream requires your Cloudflare Worker proxy for ad-free Mode A; using Sandboxed Iframe Mode B right now.</span>
                       <button id="watch-hint-proxy-btn" type="button" class="btn-chip btn-chip-cyan">Set Worker Proxy ⚙</button>

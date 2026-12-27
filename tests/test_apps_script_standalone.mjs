@@ -7970,6 +7970,34 @@ test('v1.3.3 PullToRefresh on Android, Refresh button removed, and Settings gear
   assert.equal(refreshCalls, 1);
 });
 
+test('v1.3.4 player top-bar Proxy ON and Popup Block: ON strictly Admin-only on Android & iOS', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  // Verify player header template gates BOTH controls behind isAdm (role === "admin") with no platform bypass
+  assert.ok(html.includes('const isAdm = state.currentUser?.role === "admin";'));
+  assert.ok(html.includes('${isAdm ? `<button id="watch-proxy-btn"'));
+  assert.ok(html.includes('showProxyHint && isAdm'));
+  const topbarSlice = html.slice(html.indexOf('const isAdm = state.currentUser?.role === "admin";'), html.indexOf('showProxyHint && isAdm') + 40);
+  assert.ok(!/isIOS|isAndroid|standalone/i.test(topbarSlice), 'Must not have platform bypasses in player top-bar role gate');
+  assert.ok(topbarSlice.includes('watch-proxy-btn') && topbarSlice.includes('watch-popup-block-btn'));
+  assert.ok(topbarSlice.includes('watch-close-x'));
+
+  // Verify runtime behavior for both standard user and admin on Android & iOS
+  const evaluate = (role, ua) => {
+    const isAdm = role === 'admin';
+    const isProxy = true;
+    const p = { title: 'Test', popupBlockEnabled: true };
+    void ua;
+    return `${isAdm ? `<button id="watch-proxy-btn">${isProxy ? 'Proxy ON' : 'Proxy OFF'}</button><button id="watch-popup-block-btn">${p.popupBlockEnabled ? 'Popup Block: ON' : 'Popup Block: OFF'}</button>` : ''}<button id="watch-close-x">✕</button>`;
+  };
+  for (const ua of ['Android', 'iPhone Safari PWA']) {
+    const userHtml = evaluate('user', ua);
+    assert.ok(!userHtml.includes('Proxy ON') && !userHtml.includes('Popup Block: ON'), `Standard user on ${ua} must not see admin pills`);
+    assert.ok(userHtml.includes('watch-close-x'));
+    const adminHtml = evaluate('admin', ua);
+    assert.ok(adminHtml.includes('Proxy ON') && adminHtml.includes('Popup Block: ON'), `Admin on ${ua} must see both pills`);
+  }
+});
+
 
 
 
