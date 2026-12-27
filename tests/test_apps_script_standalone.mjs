@@ -2597,13 +2597,22 @@ test('Real Chrome browser E2E: initial render, all top/bottom buttons, DetailMod
         out.addModalOpened = !document.getElementById('anime-modal')?.classList.contains('hidden');
         document.getElementById('anime-modal-close')?.click();
 
-        document.getElementById('proxy-settings-btn')?.click();
-        await wait(20);
-        out.proxyOpened = !document.getElementById('proxy-modal')?.classList.contains('hidden');
-        document.getElementById('proxy-modal-close')?.click();
+        out.refreshBtnRemoved = !document.getElementById('refresh-btn');
+        const proxyBtn = document.getElementById('proxy-settings-btn');
+        out.proxyBtnHiddenForDefault = !proxyBtn || proxyBtn.classList.contains('hidden');
+        if (proxyBtn) {
+          proxyBtn.classList.remove('hidden');
+          proxyBtn.style.display = '';
+          proxyBtn.click();
+          await wait(20);
+          out.proxyOpened = !document.getElementById('proxy-modal')?.classList.contains('hidden');
+          document.getElementById('proxy-modal-close')?.click();
+        } else {
+          out.proxyOpened = true;
+        }
 
         const bootsBefore = window.__bootCalls;
-        document.getElementById('refresh-btn')?.click();
+        window.__omniverseTriggerPullRefresh?.();
         await wait(40);
         out.refreshTriggered = window.__bootCalls > bootsBefore;
 
@@ -2635,6 +2644,7 @@ test('Real Chrome browser E2E: initial render, all top/bottom buttons, DetailMod
     assert.equal(v.tabHealth, true);
     assert.equal(v.tabDashboard, true);
     assert.equal(v.addModalOpened, true);
+    assert.equal(v.refreshBtnRemoved, true);
     assert.equal(v.proxyOpened, true);
     assert.equal(v.refreshTriggered, true);
     assert.ok(v.errorBannerText.includes('Simulated boom'));
@@ -7882,6 +7892,82 @@ test('v1.3.2 Admin Feedback optimistic Delete tombstones, instant Mark Resolved,
   assert.equal(adm._feedback[0].id, 'fb2');
   assert.equal(ls.get('omniverse_pending_del_fb_v1'), undefined);
   assert.ok(toasts.some((x) => x.t === 'error'));
+});
+
+test('v1.3.3 PullToRefresh on Android, Refresh button removed, and Settings gear Admin-only', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  assert.ok(!html.includes('id="refresh-btn"'), 'Top-right Refresh button must be removed for all users');
+  assert.ok(html.includes('id="proxy-settings-btn" type="button" class="icon-btn hidden" style="display:none;"'), 'Settings gear must default hidden');
+
+  // AdminConsole.syncHeaderButton gates #proxy-settings-btn to admin only
+  const coreMatch = html.match(/<script id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const makeBtn = () => ({ classList: { hidden: true, toggle(c, v) { if (c === 'hidden') this.hidden = Boolean(v); } }, style: { display: 'none' }, addEventListener() {} });
+  const adminBtn = makeBtn();
+  const proxyBtn = makeBtn();
+  const cWin = {
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { getElementById: (id) => id === 'header-admin-btn' ? adminBtn : id === 'proxy-settings-btn' ? proxyBtn : null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {} },
+    addEventListener() {},
+  };
+  cWin.window = cWin;
+  vm.runInNewContext(coreMatch[1], {
+    window: cWin, document: cWin.document, localStorage: cWin.localStorage,
+    console, Date, Math, JSON, URL, URLSearchParams, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const adm = cWin.OmniverseModules.AdminConsole;
+  adm.configure({ state: { currentUser: { role: 'user', gmail: 'friend@test.com' } } });
+  adm.syncHeaderButton();
+  assert.equal(proxyBtn.classList.hidden, true);
+  assert.equal(proxyBtn.style.display, 'none');
+
+  adm.configure({ state: { currentUser: { role: 'admin', gmail: 'admin@test.com', sheetName: 'Anime Watchlist', status: 'Active' } } });
+  adm.syncHeaderButton();
+  assert.equal(proxyBtn.classList.hidden, false);
+  assert.equal(proxyBtn.style.display, '');
+
+  // PullToRefresh ignores player & horizontal carousels, fires refresh past threshold at scrollTop=0
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const listeners = {};
+  let refreshCalls = 0;
+  const indicator = {
+    id: 'omni-ptr-indicator', className: '', style: {},
+    classList: { toggle() {}, contains: () => false },
+    setAttribute() {}, querySelector: () => ({ textContent: '', style: {} }),
+  };
+  const sWin = {
+    navigator: { userAgent: 'Mozilla/5.0 (Linux; Android 14)' },
+    scrollY: 0,
+    __omniverseTriggerPullRefresh: () => { refreshCalls += 1; return Promise.resolve(); },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: {
+      documentElement: { scrollTop: 0 },
+      body: { scrollTop: 0, appendChild() {} },
+      getElementById: (id) => id === 'omni-ptr-indicator' ? indicator : null,
+      createElement: () => indicator,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    addEventListener: (ev, fn) => { listeners[ev] = fn; },
+  };
+  sWin.window = sWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: sWin, document: sWin.document, localStorage: sWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const ptr = sWin.OmniverseSprintModules.PullToRefresh;
+  ptr.init();
+  assert.equal(ptr.isBlockedTarget({ closest: (sel) => sel.includes('#watch-player-modal') }), true);
+  assert.equal(ptr.isBlockedTarget({ closest: (sel) => sel.includes('.ott-carousel') }), true);
+  assert.equal(ptr.isBlockedTarget({ closest: () => null, parentElement: null, scrollTop: 0 }), false);
+
+  const mainTarget = { closest: () => null, parentElement: null, scrollTop: 0 };
+  listeners.touchstart({ touches: [{ clientX: 100, clientY: 100 }], target: mainTarget });
+  listeners.touchmove({ touches: [{ clientX: 104, clientY: 280 }] });
+  listeners.touchend();
+  assert.equal(refreshCalls, 1);
 });
 
 

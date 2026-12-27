@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.3.2"; window.__APP_WEB_CODE__ = 19;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.3.3"; window.__APP_WEB_CODE__ = 20;</script>
     <script>
       (function () {
         try {
@@ -5343,6 +5343,47 @@
       }
       .omni-dl-bar { height: 7px; border-radius: 999px; background: rgba(255,255,255,0.10); overflow: hidden; margin-top: 6px; }
       .omni-dl-fill { height: 100%; background: linear-gradient(90deg, var(--cyan), var(--indigo)); border-radius: 999px; }
+      .omni-ptr-indicator {
+        position: fixed;
+        top: calc(var(--safe-top, 0px) + 12px);
+        left: 50%;
+        transform: translate3d(-50%, -84px, 0) scale(0.92);
+        z-index: 120;
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        padding: 7px 14px;
+        border-radius: 999px;
+        background: rgba(11, 15, 25, 0.94);
+        border: 1px solid var(--accent-border);
+        color: var(--accent-text-on-tint);
+        font-size: 11px;
+        font-weight: 800;
+        box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55), var(--accent-glow);
+        pointer-events: none;
+        opacity: 0;
+        transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+        backdrop-filter: blur(12px);
+      }
+      .omni-ptr-indicator.is-dragging {
+        transition: none;
+      }
+      .omni-ptr-indicator.is-visible {
+        opacity: 1;
+      }
+      .omni-ptr-glyph {
+        display: inline-block;
+        font-size: 14px;
+        line-height: 1;
+        color: var(--accent);
+      }
+      .omni-ptr-indicator.is-refreshing .omni-ptr-glyph {
+        animation: omniPtrSpin 0.8s linear infinite;
+      }
+      @keyframes omniPtrSpin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
       #proxy-settings-btn {
         border-color: rgba(var(--accent-rgb), 0.35);
         color: var(--accent-pair);
@@ -5410,14 +5451,11 @@
                   <path d="m20 20-3.5-3.5"></path>
                 </svg>
               </button>
-              <button id="proxy-settings-btn" type="button" class="icon-btn" title="HLS Proxy Settings" aria-label="HLS Proxy Settings">
+              <button id="proxy-settings-btn" type="button" class="icon-btn hidden" style="display:none;" title="HLS Proxy Settings" aria-label="HLS Proxy Settings">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <circle cx="12" cy="12" r="3"></circle>
                   <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.604.852.997 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
                 </svg>
-              </button>
-              <button id="refresh-btn" type="button" class="icon-btn" title="Refresh from Sheet" aria-label="Refresh">
-                <span class="refresh-glyph">↻</span>
               </button>
             </div>
           </div>
@@ -9396,6 +9434,141 @@
           };
         })();
 
+        var PullToRefresh = (function () {
+          var _bound = false;
+          var _refreshing = false;
+          var _THRESHOLD = 72;
+          var _MAX_PULL = 112;
+          var _BLOCK_SEL = [
+            "#watch-player-modal", "#player-overlay", ".player-modal", ".player-overlay",
+            ".ott-carousel", ".omni-vibe-strip", ".spotlight-card", ".header-quick-pills",
+            ".omni-sprint-tabs", ".admin-console-tabs", ".omni-discover-row",
+            "#admin-console-overlay", "#detail-modal", "#search-overlay",
+            "#proxy-modal", "#anime-modal", "#omni-hub-panel",
+            "input", "textarea", "select",
+          ].join(",");
+
+          function isBlockedTarget(target) {
+            if (!target || typeof target.closest !== "function") return false;
+            if (target.closest(_BLOCK_SEL)) return true;
+            var cur = target;
+            while (cur && cur !== doc.body && cur !== doc.documentElement) {
+              if (cur.scrollTop > 0) return true;
+              cur = cur.parentElement;
+            }
+            return false;
+          }
+
+          function isAnyOverlayOpen() {
+            var ids = ["watch-player-modal", "player-overlay", "detail-modal", "search-overlay", "admin-console-overlay", "proxy-modal", "anime-modal"];
+            for (var i = 0; i < ids.length; i++) {
+              var el = doc.getElementById(ids[i]);
+              if (el && el.classList && !el.classList.contains("hidden")) return true;
+            }
+            if (win.OmniverseSprintModules && win.OmniverseSprintModules.SelfServiceHub && win.OmniverseSprintModules.SelfServiceHub.isOpen()) return true;
+            return false;
+          }
+
+          function getScrollTop() {
+            return Math.max(
+              Number(win.scrollY || 0),
+              Number((doc.documentElement && doc.documentElement.scrollTop) || 0),
+              Number((doc.body && doc.body.scrollTop) || 0)
+            );
+          }
+
+          function ensureIndicator() {
+            var el = doc.getElementById("omni-ptr-indicator");
+            if (el) return el;
+            if (!doc.body || typeof doc.createElement !== "function") return null;
+            el = doc.createElement("div");
+            el.id = "omni-ptr-indicator";
+            el.className = "omni-ptr-indicator";
+            el.setAttribute("aria-hidden", "true");
+            el.innerHTML = '<span class="omni-ptr-glyph">↻</span><span class="omni-ptr-text">Pull to refresh</span>';
+            doc.body.appendChild(el);
+            return el;
+          }
+
+          function setVisual(el, yPx, text, cls) {
+            if (!el) return;
+            el.classList.toggle("is-visible", yPx > 4 || Boolean(cls && cls.refreshing));
+            el.classList.toggle("is-dragging", Boolean(cls && cls.dragging));
+            el.classList.toggle("is-refreshing", Boolean(cls && cls.refreshing));
+            var tY = Math.round(yPx - 58);
+            el.style.transform = "translate3d(-50%, " + tY + "px, 0) scale(" + (cls && cls.ready ? "1" : "0.94") + ")";
+            var g = el.querySelector && el.querySelector(".omni-ptr-glyph");
+            if (g && !(cls && cls.refreshing)) g.style.transform = "rotate(" + Math.round(yPx * 3.2) + "deg)";
+            var tx = el.querySelector && el.querySelector(".omni-ptr-text");
+            if (tx && text) tx.textContent = text;
+          }
+
+          function init() {
+            if (_bound || !win || !doc || typeof win.addEventListener !== "function") return;
+            // Skip on iOS Safari/PWA where native rubber-band PTR already exists (leave iOS HLS Mode A untouched)
+            var ua = String((win.navigator && win.navigator.userAgent) || "");
+            if (/iPhone|iPad|iPod/i.test(ua)) return;
+            _bound = true;
+
+            var startX = 0, startY = 0, pulling = false, active = false, lastDy = 0;
+
+            win.addEventListener("touchstart", function (e) {
+              if (_refreshing || !e || !e.touches || e.touches.length !== 1) { active = false; return; }
+              if (getScrollTop() > 0 || isAnyOverlayOpen() || isBlockedTarget(e.target)) { active = false; return; }
+              startX = e.touches[0].clientX;
+              startY = e.touches[0].clientY;
+              lastDy = 0;
+              pulling = false;
+              active = true;
+            }, { passive: true });
+
+            win.addEventListener("touchmove", function (e) {
+              if (!active || _refreshing || !e || !e.touches || e.touches.length !== 1) return;
+              var dx = e.touches[0].clientX - startX;
+              var dy = e.touches[0].clientY - startY;
+              if (!pulling) {
+                if (dy < 8) {
+                  if (dy < -6 || Math.abs(dx) > 12) active = false;
+                  return;
+                }
+                if (dy <= Math.abs(dx) * 1.4 || getScrollTop() > 0) { active = false; return; }
+                pulling = true;
+              }
+              lastDy = Math.min(_MAX_PULL, Math.max(0, dy * 0.55));
+              var ready = lastDy >= _THRESHOLD;
+              setVisual(ensureIndicator(), lastDy, ready ? "Release to refresh" : "Pull to refresh", { dragging: true, ready: ready, refreshing: false });
+            }, { passive: true });
+
+            var finish = function () {
+              if (!active) return;
+              active = false;
+              if (!pulling) return;
+              pulling = false;
+              var el = doc.getElementById("omni-ptr-indicator");
+              if (lastDy >= _THRESHOLD && !_refreshing) {
+                _refreshing = true;
+                setVisual(el, 62, "Refreshing...", { dragging: false, ready: true, refreshing: true });
+                var job = (typeof win.__omniverseTriggerPullRefresh === "function")
+                  ? Promise.resolve(win.__omniverseTriggerPullRefresh())
+                  : Promise.resolve();
+                job.catch(function () {}).finally(function () {
+                  setTimeout(function () {
+                    _refreshing = false;
+                    setVisual(el, 0, "Pull to refresh", { dragging: false, ready: false, refreshing: false });
+                  }, 320);
+                });
+              } else {
+                setVisual(el, 0, "Pull to refresh", { dragging: false, ready: false, refreshing: false });
+              }
+              lastDy = 0;
+            };
+            win.addEventListener("touchend", finish, { passive: true });
+            win.addEventListener("touchcancel", finish, { passive: true });
+          }
+
+          return { init: init, threshold: _THRESHOLD, isBlockedTarget: isBlockedTarget };
+        })();
+
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
@@ -9403,6 +9576,7 @@
           AppUpdater: AppUpdater,
           DiscoverTop10: DiscoverTop10,
           TasteEngine: TasteEngine,
+          PullToRefresh: PullToRefresh,
           OmniDBCache: OmniDBCache,
           NavStack: NavStack,
           showExitToast: showExitToast,
@@ -9425,6 +9599,7 @@
             PlayerExtras.attachPostMessageProbe();
             bindSprintPopState();
             wrapMobileClientDuration();
+            PullToRefresh.init();
             OfflineManager.attachListener();
             OfflineManager.mountPlayerDownloadButton();
             AppUpdater.init();
@@ -15573,6 +15748,11 @@
             if (!adminBtn) return;
             adminBtn.classList.toggle("hidden", !isAdmin);
             adminBtn.style.display = isAdmin ? "" : "none";
+            var proxyGearBtn = win && win.document ? win.document.getElementById("proxy-settings-btn") : null;
+            if (proxyGearBtn) {
+              proxyGearBtn.classList.toggle("hidden", !isAdmin);
+              proxyGearBtn.style.display = isAdmin ? "" : "none";
+            }
             if (!isAdmin) {
               this._unreadFeedback = 0;
               this.renderUnreadBadge();
@@ -19470,10 +19650,7 @@
             brandBtn.addEventListener("click", () => goHome());
           }
           onEl("mobile-back-btn", "onclick", () => applyBack(false));
-          onEl("refresh-btn", "onclick", () => {
-            if (state.tab === "health") void loadHealth();
-            else void loadBootstrap(true);
-          });
+          window.__omniverseTriggerPullRefresh = () => (state.tab === "health" ? loadHealth() : loadBootstrap(true));
           onEl("fab-add-btn", "onclick", () => openAnimeModal(null, null));
           onEl("proxy-settings-btn", "onclick", () => void openProxyModal());
 
