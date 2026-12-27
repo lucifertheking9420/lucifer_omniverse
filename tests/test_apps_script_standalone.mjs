@@ -7044,6 +7044,223 @@ test('MULTI-SEASON CONSOLIDATION: Code.gs creates backup tab, merges split seaso
   assert.ok(healthCard.includes('id="health-consolidate-btn"'));
 });
 
+test('v1.2.5 hianime.lu secondary source race pool, UI sanitizer, and 4x tap Feedback deduplication', async () => {
+  // 1. Code.gs hianime.lu adapter + search race-pool fallback when primary is down
+  const b64Embed = Buffer.from('https://zokoanime.video/stream/anime/103956/sub').toString('base64');
+  const HI_SEARCH_HTML = `
+    <div class="flw-item flw-item-big">
+      <div class="film-poster">
+        <div class="tick-item tick-sub">8</div>
+        <img src="https://hianime.lu/storage/media/overflow.webp" class="film-poster-img">
+        <a href="https://hianime.lu/watch/overflow-uncensored-9744" class="film-poster-ahref" data-id="9744"></a>
+      </div>
+      <div class="film-detail">
+        <h3 class="film-name"><a href="https://hianime.lu/overflow-uncensored-9744" data-jname="Overflow">Overflow (Uncensored)</a></h3>
+      </div>
+    </div>`;
+  const HI_DETAIL_HTML = '<meta name="hi-anime-id" content="9744"><meta property="og:image" content="https://hianime.lu/storage/media/overflow.webp"><h2 class="film-name">Overflow (Uncensored)</h2>';
+  const HI_EPS_HTML = '<a title="Episode 1" class="ssl-item ep-item" data-number="1" data-id="140521"></a>';
+  const HI_SRV_HTML = `<div class="item server-item" data-type="sub" data-server-name="ZokoAnime" data-hash="${b64Embed}"></div>`;
+
+  const { sandbox } = createAppsScriptSandbox({
+    fetchHandler: (url) => {
+      if (url.startsWith('https://anikoto.cz/')) return { status: 503, text: 'Down' };
+      if (url.includes('hianime.lu/search?keyword=')) return { status: 200, text: HI_SEARCH_HTML };
+      if (url === 'https://hianime.lu/overflow-uncensored-9744') return { status: 200, text: HI_DETAIL_HTML };
+      if (url.includes('hianime.lu/api/theme/episode/list/9744')) return { status: 200, json: { status: true, html: HI_EPS_HTML } };
+      if (url.includes('hianime.lu/api/theme/episode/servers?episodeId=140521')) return { status: 200, json: { status: true, html: HI_SRV_HTML } };
+      return { status: 404, text: 'Not found' };
+    },
+  });
+
+  // Search succeeds via secondary source when primary returns 503
+  const sr = sandbox.watchSearchAnime('overflow', 5);
+  assert.equal(sr.ok, true);
+  assert.equal(sr.watch_provider_error, null);
+  assert.equal(sr.results[0].slug, 'hianime:overflow-uncensored-9744');
+
+  // Direct hianime URL resolves Episode 1 cleanly with generic server names
+  const epRes = sandbox.watchResolveEpisode('https://hianime.lu/overflow-uncensored-9744', 1, 'sub', 'Overflow');
+  assert.equal(epRes.ok, true);
+  assert.equal(epRes.servers[0].embed_url, 'https://zokoanime.video/stream/anime/103956/sub');
+  assert.equal(epRes.servers[0].provider_server_name, 'Stream 1');
+  assert.equal(/(?:anikot[ao]|hianime)/i.test(epRes.servers[0].server_label), false);
+  assert.equal(/(?:anikot[ao]|hianime)/i.test(epRes.servers[0].provider_server_name), false);
+
+  // 2. Backend Feedback dedupe: 4 rapid calls create only 1 sheet row
+  const fbRows = [];
+  const fbCache = new Map();
+  const fakeFbSheet = {
+    getLastRow: () => fbRows.length + 1,
+    getRange: (r, c, nr, nc) => ({
+      getDisplayValues: () => fbRows.slice(Math.max(0, r - 2), Math.max(0, r - 2 + nr)),
+      setValues: (vals) => {
+        vals.forEach((row, i) => { fbRows[r - 2 + i] = row; });
+      },
+    }),
+  };
+  sandbox.CacheService = {
+    getScriptCache: () => ({
+      get: (k) => (fbCache.has(k) ? fbCache.get(k) : null),
+      put: (k, v) => { fbCache.set(k, v); },
+    }),
+  };
+  sandbox.AUTH_CONTEXT_ = { gmail: 'user@example.com', displayName: 'Test', role: 'user' };
+  sandbox.requireUser_ = () => ({ gmail: 'user@example.com', displayName: 'Test', role: 'user' });
+  sandbox.ensureHiddenSystemSheet_ = () => fakeFbSheet;
+  sandbox.appendAuditLog_ = () => {};
+  sandbox.sha256Hex_ = (str) => crypto.createHash('sha256').update(String(str)).digest('hex');
+  sandbox.SpreadsheetApp = { getActiveSpreadsheet: () => ({}) };
+
+  const r1 = sandbox.submitUserFeedback({ type: 'bug', title: 'Test Bug', message: 'Rapid tap test', submissionId: 'uuid-abc-1234' });
+  const r2 = sandbox.submitUserFeedback({ type: 'bug', title: 'Test Bug', message: 'Rapid tap test', submissionId: 'uuid-abc-1234' });
+  const r3 = sandbox.submitUserFeedback({ type: 'bug', title: 'Test Bug', message: 'Rapid tap test', submissionId: 'uuid-xyz-9999' });
+  const r4 = sandbox.submitUserFeedback({ type: 'bug', title: 'Test Bug', message: 'Rapid tap test', submissionId: 'uuid-abc-1234' });
+  assert.equal(r1.deduplicated, false);
+  assert.equal(r2.deduplicated, true);
+  assert.equal(r3.deduplicated, true);
+  assert.equal(r4.deduplicated, true);
+  assert.equal(fbRows.length, 1);
+
+  // 3. Frontend sanitizer, Promise.any race helper, and 4x tap optimistic accept guard
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules">([\s\S]*?)<\/script>/);
+  const coreMatch = html.match(/<script id="omniverse-core-modules">([\s\S]*?)<\/script>/);
+  const els = new Map();
+  const makeEl = (id) => {
+    if (!els.has(id)) {
+      els.set(id, {
+        id,
+        value: '',
+        disabled: false,
+        textContent: '',
+        innerHTML: '',
+        style: {},
+        attrs: {},
+        setAttribute(k, v) { this.attrs[k] = v; },
+        getAttribute(k) { return this.attrs[k] || null; },
+        querySelectorAll() { return []; },
+        classList: { add() {}, remove() {}, toggle() {} },
+      });
+    }
+    return els.get(id);
+  };
+  const lsStore = new Map();
+  const feWin = {
+    location: { origin: 'https://test.local', href: 'https://test.local/' },
+    localStorage: {
+      getItem: (k) => (lsStore.has(k) ? lsStore.get(k) : null),
+      setItem: (k, v) => { lsStore.set(k, v); },
+      removeItem: (k) => { lsStore.delete(k); },
+    },
+    crypto: { randomUUID: () => 'sub-uuid-0001' },
+    document: {
+      getElementById: (id) => makeEl(id),
+      querySelectorAll: () => [],
+      createElement: () => makeEl('tmp-' + Math.random()),
+      body: makeEl('body'),
+    },
+    addEventListener() {},
+    setTimeout,
+    clearTimeout,
+    confirm: () => true,
+  };
+  feWin.window = feWin;
+  const sb = {
+    window: feWin,
+    document: feWin.document,
+    localStorage: feWin.localStorage,
+    console,
+    Date,
+    Math,
+    JSON,
+    URL,
+    Promise,
+    Set,
+    Map,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    Error,
+    setTimeout,
+    clearTimeout,
+    encodeURIComponent,
+    decodeURIComponent,
+    parseInt,
+    parseFloat,
+    isNaN,
+    isFinite,
+  };
+  vm.runInNewContext(sprintMatch[1], sb);
+  vm.runInNewContext(coreMatch[1], sb);
+
+  const { sanitizeProviderText, safeExternalUrl, raceProvidersFirstValid, buildAnikotoWatchUrl } = feWin.OmniverseModules.Utils;
+  assert.equal(sanitizeProviderText('Failed via Anikoto and HiAnime!'), 'Failed via stream server and stream server!');
+  assert.equal(safeExternalUrl('https://hianime.lu/overflow-uncensored-9744'), '');
+  assert.equal(safeExternalUrl('https://anikoto.cz/watch/abc'), '');
+  assert.equal(buildAnikotoWatchUrl('hianime:overflow-uncensored-9744'), 'https://hianime.lu/overflow-uncensored-9744');
+
+  const raced = await raceProvidersFirstValid([
+    () => new Promise((_, rej) => setTimeout(() => rej(new Error('fail')), 5)),
+    () => new Promise((res) => setTimeout(() => res({ winner: 'fast-secondary' }), 15)),
+    () => new Promise((res) => setTimeout(() => res({ winner: 'slow-primary' }), 80)),
+  ], 1000);
+  assert.equal(raced.winner, 'fast-secondary');
+
+  // Verify 4 rapid taps on Feedback button fire ONLY 1 backend call & disable immediately
+  let fbCalls = 0;
+  let resolveFb;
+  const hub = feWin.OmniverseSprintModules.SelfServiceHub;
+  hub._tab = 'feedback';
+  feWin.OmniverseModules.AuthGate = {
+    getProfile: () => ({ displayName: 'Test', role: 'user', gmail: 'user@example.com' }),
+    isAdmin: () => false,
+  };
+  feWin.google = {
+    script: {
+      run: {
+        withSuccessHandler(okCb) {
+          return {
+            withFailureHandler() {
+              return {
+                submitUserFeedback() {
+                  fbCalls += 1;
+                  resolveFb = okCb;
+                },
+              };
+            },
+          };
+        },
+      },
+    },
+  };
+  const overlayEl = makeEl('omni-hub-docked-panel');
+  overlayEl.querySelectorAll = () => [];
+  hub._open = true;
+  hub._ensureDockedPanel = () => overlayEl;
+  hub.render();
+  makeEl('omni-fb-type').value = 'bug';
+  makeEl('omni-fb-title').value = 'Double tap';
+  makeEl('omni-fb-msg').value = 'Should send once';
+  const btn = makeEl('omni-fb-send');
+  btn.onclick();
+  assert.equal(btn.disabled, true);
+  assert.equal(btn.textContent, 'Feedback received — syncing');
+  assert.equal(makeEl('omni-fb-title').value, '');
+  assert.equal(makeEl('omni-fb-msg').value, '');
+  // Simulate 3 more rapid taps while in-flight
+  btn.onclick();
+  btn.onclick();
+  btn.onclick();
+  assert.equal(fbCalls, 1);
+  if (resolveFb) resolveFb({ ok: true, message: 'Thank you! Sent to admin inbox.' });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(fbCalls, 1);
+});
+
 
 
 

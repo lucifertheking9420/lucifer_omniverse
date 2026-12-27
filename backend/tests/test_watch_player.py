@@ -507,6 +507,84 @@ async def test_server_prevalidation_promotes_healthy_hls_over_dead_embed() -> No
     assert dead_servers[0].health_note == "Embed returned HTTP 410"
 
 
+@pytest.mark.asyncio
+async def test_hianime_secondary_adapter_and_first_resolved_race() -> None:
+    import asyncio
+    import base64
+
+    from app.providers.hianime import HiAnimeStreamProvider
+
+    b64_embed = base64.b64encode(b"https://zokoanime.video/stream/anime/103956/sub").decode()
+    search_html = """
+    <div class="flw-item flw-item-big">
+      <div class="film-poster">
+        <div class="tick-item tick-sub">8</div>
+        <img src="https://hianime.lu/storage/media/overflow.webp" class="film-poster-img">
+        <a href="https://hianime.lu/watch/overflow-uncensored-9744"
+           class="film-poster-ahref" data-id="9744"></a>
+      </div>
+      <div class="film-detail">
+        <h3 class="film-name">
+          <a href="https://hianime.lu/overflow-uncensored-9744"
+             data-jname="Overflow">Overflow (Uncensored)</a>
+        </h3>
+      </div>
+    </div>
+    """
+    detail_html = (
+        '<meta name="hi-anime-id" content="9744">'
+        '<meta property="og:image" content="https://hianime.lu/storage/media/overflow.webp">'
+        '<h2 class="film-name">Overflow (Uncensored)</h2>'
+    )
+    ep_html = '<a title="Episode 1" class="ssl-item ep-item" data-number="1" data-id="140521"></a>'
+    srv_html = (
+        '<div class="item server-item" data-type="sub" '
+        f'data-server-name="ZokoAnime" data-hash="{b64_embed}"></div>'
+    )
+
+    def _hi_handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/search":
+            return httpx.Response(200, text=search_html)
+        if req.url.path == "/overflow-uncensored-9744":
+            return httpx.Response(200, text=detail_html)
+        if req.url.path == "/api/theme/episode/list/9744":
+            return httpx.Response(200, json={"status": True, "html": ep_html})
+        if req.url.path == "/api/theme/episode/servers":
+            return httpx.Response(200, json={"status": True, "html": srv_html})
+        return httpx.Response(404)
+
+    secondary = HiAnimeStreamProvider(
+        base_url="https://hianime.lu",
+        client=httpx.AsyncClient(transport=httpx.MockTransport(_hi_handler)),
+    )
+    hits = await secondary.search("overflow", limit=5)
+    assert len(hits) == 1
+    assert hits[0].slug == "hianime:overflow-uncensored-9744"
+    res = await secondary.resolve_episode("https://hianime.lu/overflow-uncensored-9744", 1, audio_type="sub")
+    assert res.total_episodes == 1
+    assert res.servers[0].embed_url == "https://zokoanime.video/stream/anime/103956/sub"
+    assert res.servers[0].provider_server_name == "Stream 1"
+    assert "hianime" not in res.servers[0].server_label.lower()
+    assert "hianime" not in res.servers[0].provider_server_name.lower()
+
+    # Race pool: fast secondary wins even if primary stalls or errors
+    class _SlowFailingPrimary(AnikotoStreamProvider):
+        async def search(self, query: str, limit: int = 10):
+            await asyncio.sleep(0.5)
+            raise RuntimeError("primary down")
+
+    svc = StreamProviderService(
+        primary_provider=_SlowFailingPrimary(base_url="https://anikoto.cz"),
+        secondary_providers=[secondary],
+        cache_ttl_seconds=0,
+        race_timeout_seconds=3.0,
+    )
+    race_res = await svc.search("overflow", limit=5)
+    assert len(race_res.results) == 1
+    assert race_res.results[0].slug == "hianime:overflow-uncensored-9744"
+    assert race_res.watch_provider_error is None
+
+
 def test_proxy_forwards_origin_and_referer_and_rewrites_m3u8(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.api.v1 import watch as watch_module
 

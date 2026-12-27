@@ -97,6 +97,11 @@ const APP_CONFIG = {
     USER_AGENT: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     MEGAPLAY_KEY_STR: 'i?LMTAx0Q6,:}50U',
     MEGAPLAY_IV_STR: "W0;27ToaUpl_P%'c"
+  },
+  HIANIME: {
+    BASE_URL: 'https://hianime.lu',
+    CACHE_TTL_SECONDS: 300,
+    USER_AGENT: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
   }
 };
 
@@ -1927,6 +1932,8 @@ var ERROR_LOG_HEADERS_ = ['timestamp', 'action', 'actorEmail', 'code', 'message'
 
 var ALLOWED_PLAYER_HOSTS_ = [
   'anikoto.cz',
+  'hianime.lu',
+  'zokoanime.video',
   'megaplay.buzz',
   'netmirror.live',
   'vidrift.net',
@@ -2202,16 +2209,110 @@ function submitUserFeedback(payload) {
   var title = String(p.title || '').trim().slice(0, 120);
   var message = String(p.message || '').trim().slice(0, 1000);
   var appVersion = String(p.appVersion || APP_VERSION_).trim().slice(0, 32);
+  var rawSubId = String(p.submissionId || '').trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
   if (!message && !title) {
     throw makeError_('Please enter a short title or message.', 'validation_rule_error', 422);
   }
   return withScriptLock_(function () {
+    var cache = null;
+    try { cache = CacheService.getScriptCache(); } catch (_cErr) { cache = null; }
+    var id = rawSubId
+      ? 'fb_' + sha256Hex_(user.gmail + ':' + rawSubId).slice(0, 10)
+      : 'fb_' + sha256Hex_(user.gmail + ':' + Date.now() + ':' + Math.random()).slice(0, 10);
+    var subCacheKey = rawSubId ? ('fbsub:' + sha256Hex_(user.gmail + ':' + rawSubId).slice(0, 24)) : '';
+    var contentHashKey = 'fbdup:' + sha256Hex_(
+      user.gmail.toLowerCase() + '|' + type + '|' + title.toLowerCase() + '|' + message.toLowerCase()
+    ).slice(0, 24);
+
+    if (cache) {
+      if (subCacheKey) {
+        var cachedSubId = cache.get(subCacheKey);
+        if (cachedSubId) {
+          return {
+            ok: true,
+            success: true,
+            deduplicated: true,
+            id: cachedSubId,
+            status: 'new',
+            sheetName: FEEDBACK_SHEET_NAME_,
+            message: 'Feedback already received.',
+          };
+        }
+      }
+      var cachedDupId = cache.get(contentHashKey);
+      if (cachedDupId) {
+        return {
+          ok: true,
+          success: true,
+          deduplicated: true,
+          id: cachedDupId,
+          status: 'new',
+          sheetName: FEEDBACK_SHEET_NAME_,
+          message: 'Feedback already received.',
+        };
+      }
+    }
+
     var ss = SpreadsheetApp.getActiveSpreadsheet();
     if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
     var sheet = ensureHiddenSystemSheet_(ss, FEEDBACK_SHEET_NAME_, FEEDBACK_HEADERS_);
-    var id = 'fb_' + sha256Hex_(user.gmail + ':' + Date.now() + ':' + Math.random()).slice(0, 10);
+    var lastRow = typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1;
+
+    // Fallback dedupe scan against recent rows if CacheService was cold/evicted
+    if (lastRow >= 2 && typeof sheet.getRange === 'function') {
+      var scanStart = Math.max(2, lastRow - 19);
+      var scanCount = lastRow - scanStart + 1;
+      var recentRows = [];
+      try {
+        var rng = sheet.getRange(scanStart, 1, scanCount, FEEDBACK_HEADERS_.length);
+        if (rng && typeof rng.getDisplayValues === 'function') recentRows = rng.getDisplayValues() || [];
+        else if (rng && typeof rng.getValues === 'function') recentRows = rng.getValues() || [];
+      } catch (_rErr) { recentRows = []; }
+      var nowMs = Date.now();
+      var normGmail = user.gmail.toLowerCase();
+      var normTitle = sanitizeSheetFormulaText_(title).toLowerCase();
+      var normMsg = sanitizeSheetFormulaText_(message).toLowerCase();
+      for (var ri = recentRows.length - 1; ri >= 0; ri--) {
+        var rr = recentRows[ri];
+        if (!rr || !rr[0]) continue;
+        var rowId = String(rr[0]).trim();
+        if (rawSubId && rowId === id) {
+          if (cache && subCacheKey) try { cache.put(subCacheKey, rowId, 3600); } catch (_p1) {}
+          return {
+            ok: true,
+            success: true,
+            deduplicated: true,
+            id: rowId,
+            status: 'new',
+            sheetName: FEEDBACK_SHEET_NAME_,
+            message: 'Feedback already received.',
+          };
+        }
+        var rowTsMs = Date.parse(String(rr[1] || ''));
+        if (
+          !isNaN(rowTsMs) &&
+          nowMs - rowTsMs < 60000 &&
+          String(rr[2] || '').trim().toLowerCase() === normGmail &&
+          String(rr[4] || '').trim().toLowerCase() === type &&
+          String(rr[8] || '').trim().toLowerCase() === normTitle &&
+          String(rr[5] || '').trim().toLowerCase() === normMsg
+        ) {
+          if (cache) try { cache.put(contentHashKey, rowId, 60); } catch (_p2) {}
+          return {
+            ok: true,
+            success: true,
+            deduplicated: true,
+            id: rowId,
+            status: 'new',
+            sheetName: FEEDBACK_SHEET_NAME_,
+            message: 'Feedback already received.',
+          };
+        }
+      }
+    }
+
     var nowIso = new Date().toISOString();
-    var nextRow = Math.max(2, (typeof sheet.getLastRow === 'function' ? sheet.getLastRow() : 1) + 1);
+    var nextRow = Math.max(2, lastRow + 1);
     sheet.getRange(nextRow, 1, 1, FEEDBACK_HEADERS_.length).setValues([[
       id,
       nowIso,
@@ -2225,8 +2326,14 @@ function submitUserFeedback(payload) {
       '',
       nowIso,
     ]]);
+    if (cache) {
+      try {
+        if (subCacheKey) cache.put(subCacheKey, id, 3600);
+        cache.put(contentHashKey, id, 60);
+      } catch (_pErr) {}
+    }
     appendAuditLog_('submitUserFeedback', id, 'ok', 'type=' + type);
-    return { ok: true, success: true, id: id, status: 'new', sheetName: FEEDBACK_SHEET_NAME_, message: 'Thank you! Sent to admin inbox.' };
+    return { ok: true, success: true, deduplicated: false, id: id, status: 'new', sheetName: FEEDBACK_SHEET_NAME_, message: 'Thank you! Sent to admin inbox.' };
   });
 }
 
@@ -8451,6 +8558,298 @@ function omniverseGetAnimeTrailer(title, malId) {
 // ============================================================================
 
 var ANIKOTO_CONFIG = APP_CONFIG.ANIKOTO;
+var HIANIME_CONFIG = APP_CONFIG.HIANIME;
+
+function isHiAnimeRef_(raw) {
+  var s = String(raw || '').trim().toLowerCase();
+  return s.indexOf('hianime:') === 0 || s.indexOf('hianime.lu/') !== -1 || s.indexOf('hianime.') !== -1;
+}
+
+function extractHiAnimeSlug_(raw) {
+  var val = String(raw || '').trim();
+  if (!val) return '';
+  if (val.toLowerCase().indexOf('hianime:') === 0) val = val.slice(8).trim();
+  var m = val.match(/hianime\.[^/]+\/(?:watch\/)?([^/?#]+)/i);
+  if (m && m[1]) return m[1].replace(/^\/+|\/+$/g, '').trim();
+  if (!/^https?:\/\//i.test(val) && val.indexOf('/') === -1) return val.replace(/^\/+|\/+$/g, '').trim();
+  return '';
+}
+
+function extractHiAnimeIdFromSlug_(slug) {
+  var clean = extractHiAnimeSlug_(slug);
+  var m = clean.match(/-(\d+)$/);
+  return m ? m[1] : '';
+}
+
+function decodeBase64HttpsUrl_(b64) {
+  var raw = String(b64 || '').trim();
+  if (!raw) return '';
+  try {
+    var padded = raw;
+    while (padded.length % 4 !== 0) padded += '=';
+    var decodedBytes = Utilities.base64Decode(padded);
+    var text = Utilities.newBlob(decodedBytes).getDataAsString('UTF-8').trim();
+    if (/^https:\/\/[^\s"'<>]+$/i.test(text)) return text;
+  } catch (_e) {}
+  return '';
+}
+
+function parseHiAnimeSearchHtml_(htmlText, baseUrl) {
+  var cleanBase = String(baseUrl || HIANIME_CONFIG.BASE_URL).replace(/\/+$/, '');
+  var blocks = String(htmlText || '').split(/<div\s+class="flw-item\b/i);
+  var items = [];
+  var seen = {};
+  for (var i = 1; i < blocks.length; i++) {
+    var blk = blocks[i];
+    var hrefM = blk.match(/<h3[^>]*class=["'][^"']*film-name[^"']*["'][^>]*>\s*<a[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/i);
+    if (!hrefM) continue;
+    var slug = extractHiAnimeSlug_(hrefM[1]);
+    if (!slug || seen[slug]) continue;
+    seen[slug] = true;
+
+    var title = cleanHtmlText_(hrefM[2].replace(/<[^>]+>/g, ' '));
+    if (!title) continue;
+    var jpM = hrefM[0].match(/data-jname=["']([^"']+)["']/i);
+    var subtitle = jpM ? cleanHtmlText_(jpM[1]) : null;
+    if (subtitle === title) subtitle = null;
+
+    var idM = blk.match(/class=["'][^"']*film-poster-ahref[^"']*["'][^>]*data-id=["'](\d+)["']/i) ||
+              blk.match(/data-id=["'](\d+)["']/i);
+    var imgM = blk.match(/<img[^>]+src=["']([^"']+)["']/i);
+    var subM = blk.match(/class=["'][^"']*tick-sub[^"']*["'][^>]*>[\s\S]*?(\d+)/i);
+    var dubM = blk.match(/class=["'][^"']*tick-dub[^"']*["'][^>]*>[\s\S]*?(\d+)/i);
+    var epsM = blk.match(/class=["'][^"']*tick-eps[^"']*["'][^>]*>[\s\S]*?(\d+)/i);
+    var subCnt = subM ? parseInt(subM[1], 10) : null;
+    var dubCnt = dubM ? parseInt(dubM[1], 10) : null;
+    var epsCnt = epsM ? parseInt(epsM[1], 10) : null;
+    var watchUrl = cleanBase + '/' + slug;
+    items.push({
+      external_id: 'hianime:' + slug,
+      provider: 'hianime',
+      domain: 'anime',
+      title: title,
+      subtitle: subtitle,
+      slug: 'hianime:' + slug,
+      watch_url: watchUrl,
+      anime_id: idM ? idM[1] : extractHiAnimeIdFromSlug_(slug) || null,
+      poster_url: imgM ? (safeCatalogImageUrl_(imgM[1]) || imgM[1]) : null,
+      synopsis: '',
+      release_year: null,
+      episode_count: epsCnt || subCnt || dubCnt || null,
+      sub_count: subCnt,
+      dub_count: dubCnt,
+      total_count: epsCnt,
+      rating: null,
+      genres: [],
+      source_url: watchUrl,
+      sub_available: (subCnt || 0) > 0 || dubCnt === null,
+      dub_available: (dubCnt || 0) > 0,
+      watch_available: true,
+    });
+  }
+  return items;
+}
+
+function parseHiAnimeEpisodesHtml_(epHtml) {
+  var episodes = [];
+  var seen = {};
+  var re = /<a\b([^>]*class=["'][^"']*ep-item[^"']*["'][^>]*)>/gi;
+  var m;
+  while ((m = re.exec(String(epHtml || ''))) !== null) {
+    var attrs = m[1];
+    var numM = attrs.match(/data-number=["'](\d+)["']/i);
+    var idM = attrs.match(/data-id=["'](\d+)["']/i);
+    if (!numM || !idM) continue;
+    var epNum = parseInt(numM[1], 10);
+    if (seen[epNum]) continue;
+    seen[epNum] = true;
+    var titleM = attrs.match(/title=["']([^"']+)["']/i);
+    episodes.push({
+      episode_number: epNum,
+      label: String(epNum),
+      title: titleM ? cleanHtmlText_(titleM[1]) : ('Episode ' + epNum),
+      servers_token: idM[1],
+      sub_available: true,
+      dub_available: false,
+    });
+  }
+  episodes.sort(function (a, b) { return a.episode_number - b.episode_number; });
+  return episodes;
+}
+
+function parseHiAnimeServersHtml_(srvHtml) {
+  var grouped = { sub: [], dub: [] };
+  var re = /<div\b([^>]*class=["'][^"']*server-item[^"']*["'][^>]*)>/gi;
+  var m;
+  while ((m = re.exec(String(srvHtml || ''))) !== null) {
+    var attrs = m[1];
+    var typeM = attrs.match(/data-type=["']([^"']+)["']/i);
+    var hashM = attrs.match(/data-hash=["']([^"']+)["']/i);
+    if (!typeM || !hashM) continue;
+    var audioKey = String(typeM[1]).trim().toLowerCase().indexOf('dub') === 0 ? 'dub' : 'sub';
+    var embedUrl = decodeBase64HttpsUrl_(hashM[1]);
+    if (!embedUrl) continue;
+    grouped[audioKey].push({ embed_url: embedUrl });
+  }
+  return grouped;
+}
+
+function fetchHiAnimeEpisodesBundle_(slugOrUrl) {
+  var cleanSlug = extractHiAnimeSlug_(slugOrUrl);
+  if (!cleanSlug) throw new Error('Invalid stream identifier.');
+  var cKey = watchCacheKey_('he1:', cleanSlug.toLowerCase());
+  var cached = watchCacheGet_(cKey);
+  if (cached) return Object.assign({}, cached, { cached: true });
+
+  var pageUrl = HIANIME_CONFIG.BASE_URL + '/' + cleanSlug;
+  var pageResp = UrlFetchApp.fetch(pageUrl, {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: watchHeaders_(false, null),
+  });
+  if (pageResp.getResponseCode() < 200 || pageResp.getResponseCode() >= 300) {
+    throw new Error('Stream server temporarily unavailable (HTTP ' + pageResp.getResponseCode() + ').');
+  }
+  var pageHtml = pageResp.getContentText();
+  var idM = pageHtml.match(/<meta[^>]+name=["']hi-anime-id["'][^>]+content=["'](\d+)["']/i);
+  var animeId = idM ? idM[1] : extractHiAnimeIdFromSlug_(cleanSlug);
+  if (!animeId) throw new Error("Could not resolve stream ID for slug '" + cleanSlug + "'.");
+
+  var titleM = pageHtml.match(/<h2[^>]*class=["'][^"']*film-name[^"']*["'][^>]*>([\s\S]*?)<\/h2>/i) ||
+               pageHtml.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i);
+  var parsedTitle = titleM ? cleanHtmlText_(titleM[1].replace(/<[^>]+>/g, ' ')) : cleanSlug;
+  parsedTitle = parsedTitle.replace(/\s*English\s+SUB\s+at\s+HiAnime\s*$/i, '').replace(/\s*at\s+HiAnime\s*$/i, '').trim() || cleanSlug;
+
+  var posterM = pageHtml.match(/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)["']/i);
+  var posterUrl = posterM ? String(posterM[1]).trim() : null;
+
+  var epResp = UrlFetchApp.fetch(HIANIME_CONFIG.BASE_URL + '/api/theme/episode/list/' + animeId, {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: watchHeaders_(true, pageUrl),
+  });
+  if (epResp.getResponseCode() < 200 || epResp.getResponseCode() >= 300) {
+    throw new Error('Stream server episode list temporarily unavailable (HTTP ' + epResp.getResponseCode() + ').');
+  }
+  var epJson = JSON.parse(epResp.getContentText());
+  var episodes = parseHiAnimeEpisodesHtml_(epJson && epJson.html ? String(epJson.html) : '');
+  if (!episodes.length) throw new Error("No episodes currently available for '" + parsedTitle + "'.");
+
+  var bundle = {
+    success: true,
+    ok: true,
+    slug: 'hianime:' + cleanSlug,
+    title: parsedTitle,
+    anime_id: animeId,
+    poster_url: posterUrl,
+    total_episodes: episodes.length,
+    episodes: episodes,
+    cached: false,
+  };
+  watchCachePut_(cKey, bundle, HIANIME_CONFIG.CACHE_TTL_SECONDS);
+  return bundle;
+}
+
+function resolveHiAnimeEpisodeBundle_(slugOrUrl, episode, audio) {
+  var cleanSlug = extractHiAnimeSlug_(slugOrUrl);
+  var epNum = Math.max(1, parseInt(episode || 1, 10) || 1);
+  var reqAudio = String(audio || 'sub').toLowerCase() === 'dub' ? 'dub' : 'sub';
+
+  var cKey = watchCacheKey_('hr1:', cleanSlug.toLowerCase() + ':' + epNum + ':' + reqAudio);
+  var cached = watchCacheGet_(cKey);
+  if (cached) return Object.assign({}, cached, { cached: true });
+
+  var epBundle = fetchHiAnimeEpisodesBundle_(cleanSlug);
+  var targetEp = null;
+  for (var i = 0; i < epBundle.episodes.length; i++) {
+    if (epBundle.episodes[i].episode_number === epNum) { targetEp = epBundle.episodes[i]; break; }
+  }
+  if (!targetEp) throw new Error('Episode ' + epNum + " was not found for '" + epBundle.title + "'.");
+
+  var watchRef = HIANIME_CONFIG.BASE_URL + '/watch/' + cleanSlug + '?ep=' + targetEp.servers_token;
+  var srvResp = UrlFetchApp.fetch(
+    HIANIME_CONFIG.BASE_URL + '/api/theme/episode/servers?episodeId=' + encodeURIComponent(targetEp.servers_token),
+    {
+      method: 'get',
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: watchHeaders_(true, watchRef),
+    }
+  );
+  if (srvResp.getResponseCode() < 200 || srvResp.getResponseCode() >= 300) {
+    throw new Error('Stream server list temporarily unavailable (HTTP ' + srvResp.getResponseCode() + ').');
+  }
+  var srvJson = JSON.parse(srvResp.getContentText());
+  var parsed = parseHiAnimeServersHtml_(srvJson && srvJson.html ? String(srvJson.html) : '');
+  var availableAudio = [];
+  if (parsed.sub.length) availableAudio.push('sub');
+  if (parsed.dub.length) availableAudio.push('dub');
+  if (!availableAudio.length) availableAudio = ['sub'];
+
+  var selectedAudio = availableAudio.indexOf(reqAudio) !== -1 ? reqAudio : availableAudio[0];
+  var candidates = (parsed[selectedAudio] || []).slice(0, 4);
+  if (!candidates.length) throw new Error('No stream servers returned for Episode ' + epNum + '.');
+
+  var servers = candidates.map(function (c, idx) {
+    var parts = parseUrlParts_(c.embed_url);
+    var rank = idx + 1;
+    return {
+      server_rank: rank,
+      server_label: 'Server ' + rank + (rank === 1 ? ' (Primary)' : ''),
+      provider_server_name: 'Stream ' + rank,
+      playback_mode: 'embed',
+      stream_url: c.embed_url,
+      embed_url: c.embed_url,
+      requires_proxy: false,
+      referer: HIANIME_CONFIG.BASE_URL + '/',
+      origin: parts ? parts.origin : HIANIME_CONFIG.BASE_URL,
+      healthy: true,
+    };
+  });
+
+  var resolved = {
+    success: true,
+    ok: true,
+    slug: 'hianime:' + cleanSlug,
+    title: epBundle.title,
+    anime_id: epBundle.anime_id,
+    poster_url: epBundle.poster_url,
+    episode: epNum,
+    total_episodes: epBundle.total_episodes,
+    audio_type: selectedAudio,
+    available_audio: availableAudio,
+    source_page_url: watchRef,
+    servers: servers,
+    episodes: epBundle.episodes,
+    cached: false,
+  };
+  watchCachePut_(cKey, resolved, HIANIME_CONFIG.CACHE_TTL_SECONDS);
+  return resolved;
+}
+
+function resolveHiAnimeSlugForTitle_(title) {
+  var cleaned = String(title || '').trim();
+  if (!cleaned) return '';
+  var resp = UrlFetchApp.fetch(HIANIME_CONFIG.BASE_URL + '/search?keyword=' + encodeURIComponent(cleaned), {
+    method: 'get',
+    muteHttpExceptions: true,
+    followRedirects: true,
+    headers: watchHeaders_(false, null),
+  });
+  if (resp.getResponseCode() < 200 || resp.getResponseCode() >= 300) return '';
+  var hits = parseHiAnimeSearchHtml_(resp.getContentText(), HIANIME_CONFIG.BASE_URL);
+  if (!hits.length) return '';
+  var norm = function (t) { return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+  var qn = norm(cleaned);
+  hits.sort(function (a, b) {
+    var as = norm(a.title) === qn ? 100 : (norm(a.title).indexOf(qn) !== -1 ? 75 : 10);
+    var bs = norm(b.title) === qn ? 100 : (norm(b.title).indexOf(qn) !== -1 ? 75 : 10);
+    return bs - as;
+  });
+  return hits[0].slug || '';
+}
 
 /**
  * Pure-JS AES-256-CBC + PKCS7 decryption for MegaPlay/VidTube `enc` payloads.
@@ -8997,11 +9396,19 @@ function watchSearchAnime(query, limit) {
 
   var kitsuLimit = maxItems > 0 ? Math.min(20, maxItems) : 20;
   var anikotoUrl = ANIKOTO_CONFIG.BASE_URL + '/filter?keyword=' + encodeURIComponent(cleaned);
+  var hianimeUrl = HIANIME_CONFIG.BASE_URL + '/search?keyword=' + encodeURIComponent(cleaned);
   var kitsuUrl = 'https://kitsu.io/api/edge/anime?filter[text]=' + encodeURIComponent(cleaned) + '&page[limit]=' + kitsuLimit + '&include=genres';
 
   var reqs = [
     {
       url: anikotoUrl,
+      method: 'get',
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: watchHeaders_(false, null),
+    },
+    {
+      url: hianimeUrl,
       method: 'get',
       muteHttpExceptions: true,
       followRedirects: true,
@@ -9020,7 +9427,8 @@ function watchSearchAnime(query, limit) {
 
   var responses = watchFetchAllSafe_(reqs);
   var anikotoResp = responses[0];
-  var kitsuResp = responses.length > 1 ? responses[1] : null;
+  var hianimeResp = responses.length > 1 ? responses[1] : null;
+  var kitsuResp = responses.length > 2 ? responses[2] : null;
 
   var watchErr = null;
   var watchItems = [];
@@ -9059,6 +9467,25 @@ function watchSearchAnime(query, limit) {
           watch_available: true,
         };
       });
+    }
+  }
+
+  // Merge secondary source hits from the same parallel race pool
+  if (hianimeResp && !hianimeResp._error && hianimeResp.getResponseCode() >= 200 && hianimeResp.getResponseCode() < 300) {
+    var hiParsed = parseHiAnimeSearchHtml_(hianimeResp.getContentText(), HIANIME_CONFIG.BASE_URL);
+    if (hiParsed.length) {
+      var seenWatchNorm = {};
+      var normW = function (t) { return String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(); };
+      watchItems.forEach(function (w) { seenWatchNorm[normW(w.title)] = true; });
+      hiParsed.forEach(function (h) {
+        var hk = normW(h.title);
+        if (!watchItems.length || !seenWatchNorm[hk]) {
+          watchItems.push(h);
+          seenWatchNorm[hk] = true;
+        }
+      });
+      if (maxItems > 0) watchItems = watchItems.slice(0, maxItems);
+      if (watchItems.length) watchErr = null;
     }
   }
 
@@ -9443,12 +9870,22 @@ function maybeStitchAnikotoMultiSeasons_(primaryBundle, searchTitle, options) {
 }
 
 function watchGetEpisodes(slug, title, opts) {
+  var options = opts && typeof opts === 'object' ? opts : {};
+  var rawSlug = String(slug || '').trim();
+  var srcUrl = String(options.sourceUrl || '').trim();
+  if (isHiAnimeRef_(rawSlug) || isHiAnimeRef_(srcUrl)) {
+    try {
+      return fetchHiAnimeEpisodesBundle_(isHiAnimeRef_(rawSlug) ? rawSlug : srcUrl);
+    } catch (hiErr) {
+      if (!title) {
+        return { success: false, ok: false, error: hiErr && hiErr.message ? hiErr.message : String(hiErr) };
+      }
+    }
+  }
   try {
-    var options = opts && typeof opts === 'object' ? opts : {};
-    var rawSlug = String(slug || '').trim();
     var resolvedSlug = rawSlug.indexOf('/watch/') !== -1 ? (extractAnikotoSlug_(rawSlug) || '') : rawSlug.replace(/^\/+|\/+$/g, '').trim();
-    if (!resolvedSlug && options.sourceUrl) {
-      resolvedSlug = extractAnikotoSlug_(options.sourceUrl) || '';
+    if (!resolvedSlug && srcUrl) {
+      resolvedSlug = extractAnikotoSlug_(srcUrl) || '';
     }
     if (!resolvedSlug) {
       resolvedSlug = resolveAnikotoSlugForTitle_(title, options);
@@ -9457,6 +9894,13 @@ function watchGetEpisodes(slug, title, opts) {
     var primaryBundle = fetchAnikotoSingleSlugBundle_(resolvedSlug);
     return maybeStitchAnikotoMultiSeasons_(primaryBundle, title, options);
   } catch (err) {
+    // Race-pool fallback to secondary source when primary fails
+    if (title) {
+      try {
+        var hiSlug = resolveHiAnimeSlugForTitle_(title);
+        if (hiSlug) return fetchHiAnimeEpisodesBundle_(hiSlug);
+      } catch (_fbErr) {}
+    }
     return {
       success: false,
       ok: false,
@@ -9523,13 +9967,23 @@ function isDirectMediaUrl_(urlStr) {
  * payloads and probing extracted .m3u8 URLs with required Referer/Origin.
  */
 function watchResolveEpisode(slug, episode, audio, title, opts) {
+  var options = opts && typeof opts === 'object' ? opts : {};
+  var epNum = Math.max(1, parseInt(episode || 1, 10) || 1);
+  var rawSlug = String(slug || '').trim();
+  var srcUrl = String(options.sourceUrl || '').trim();
+  if (isHiAnimeRef_(rawSlug) || isHiAnimeRef_(srcUrl)) {
+    try {
+      return resolveHiAnimeEpisodeBundle_(isHiAnimeRef_(rawSlug) ? rawSlug : srcUrl, epNum, audio);
+    } catch (hiResErr) {
+      if (!title) {
+        return { success: false, ok: false, error: hiResErr && hiResErr.message ? hiResErr.message : String(hiResErr) };
+      }
+    }
+  }
   try {
-    var options = opts && typeof opts === 'object' ? opts : {};
-    var epNum = Math.max(1, parseInt(episode || 1, 10) || 1);
-    var rawSlug = String(slug || '').trim();
     var resolvedSlug = rawSlug.indexOf('/watch/') !== -1 ? (extractAnikotoSlug_(rawSlug) || '') : rawSlug.replace(/^\/+|\/+$/g, '').trim();
-    if (!resolvedSlug && options.sourceUrl) {
-      resolvedSlug = extractAnikotoSlug_(options.sourceUrl) || '';
+    if (!resolvedSlug && srcUrl) {
+      resolvedSlug = extractAnikotoSlug_(srcUrl) || '';
     }
     if (!resolvedSlug) {
       resolvedSlug = resolveAnikotoSlugForTitle_(title, Object.assign({ requestedEpisode: epNum }, options));
@@ -9908,6 +10362,13 @@ function watchResolveEpisode(slug, episode, audio, title, opts) {
     watchCachePut_(cacheKey, resolved, ANIKOTO_CONFIG.CACHE_TTL_SECONDS);
     return resolved;
   } catch (err) {
+    // Race-pool fallback to secondary source when primary fails
+    if (title) {
+      try {
+        var hiSlug = resolveHiAnimeSlugForTitle_(title);
+        if (hiSlug) return resolveHiAnimeEpisodeBundle_(hiSlug, epNum, audio);
+      } catch (_fbErr) {}
+    }
     return {
       success: false,
       ok: false,

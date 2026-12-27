@@ -38,20 +38,73 @@ def _title_score(query: str, candidate: str) -> int:
 
 
 class StreamProviderService:
-    """Coordinates modular watch providers (anikoto.cz primary) + Kitsu metadata fallback."""
+    """Coordinates primary + secondary watch providers in a first-resolved race pool."""
 
     def __init__(
         self,
         primary_provider: BaseStreamProvider,
         metadata_provider: Optional[MediaCatalogProvider] = None,
         cache_ttl_seconds: int = 300,
+        secondary_providers: Optional[List[BaseStreamProvider]] = None,
+        race_timeout_seconds: float = 12.0,
     ) -> None:
         self._provider = primary_provider
+        self._secondaries: List[BaseStreamProvider] = list(secondary_providers or [])
         self._metadata = metadata_provider
         self._ttl = max(0, cache_ttl_seconds)
+        self._race_timeout = max(0.5, race_timeout_seconds)
         self._search_cache: Dict[str, tuple[float, WatchSearchResponse]] = {}
         self._episodes_cache: Dict[str, tuple[float, WatchEpisodesResponse]] = {}
         self._resolve_cache: Dict[str, tuple[float, WatchResolveResponse]] = {}
+
+    @property
+    def _all_providers(self) -> List[BaseStreamProvider]:
+        return [self._provider, *self._secondaries]
+
+    def _provider_for_slug(self, slug: str) -> BaseStreamProvider:
+        low = (slug or "").strip().lower()
+        for p in self._all_providers:
+            if low.startswith(f"{p.provider_name.lower()}:") or f"{p.provider_name.lower()}." in low:
+                return p
+        return self._provider
+
+    async def _race_first_valid(self, coros: list):
+        """Return the first valid (non-exception) result from concurrent provider tasks."""
+        if not coros:
+            raise CatalogProviderError("No stream providers configured.")
+        if len(coros) == 1:
+            return await asyncio.wait_for(coros[0], timeout=self._race_timeout)
+
+        tasks = [asyncio.create_task(c) for c in coros]
+        pending = set(tasks)
+        last_err: Optional[BaseException] = None
+        deadline = time.monotonic() + self._race_timeout
+        try:
+            while pending:
+                remaining = max(0.05, deadline - time.monotonic())
+                done, pending = await asyncio.wait(
+                    pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
+                )
+                if not done:
+                    last_err = CatalogProviderError("Stream server timed out.")
+                    break
+                for t in done:
+                    try:
+                        res = t.result()
+                        if res is not None and not (isinstance(res, list) and not res):
+                            return res
+                        if last_err is None:
+                            last_err = CatalogProviderError("Empty response from stream server.")
+                    except BaseException as exc:
+                        last_err = exc
+            raise last_err if isinstance(last_err, CatalogProviderError) else CatalogProviderError(
+                str(last_err or "Stream server temporarily unavailable.")
+            )
+        finally:
+            for t in pending:
+                t.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
 
     def _from_kitsu(self, item: CatalogItem) -> WatchSearchItem:
         return WatchSearchItem(
@@ -86,7 +139,9 @@ class StreamProviderService:
             if time.monotonic() < exp:
                 return cached_resp
 
-        watch_task = self._provider.search(cleaned, limit=limit)
+        watch_task = self._race_first_valid(
+            [p.search(cleaned, limit=limit) for p in self._all_providers]
+        )
         meta_task = (
             self._metadata.search(cleaned, limit=limit)
             if self._metadata is not None
@@ -158,8 +213,10 @@ class StreamProviderService:
         return response
 
     async def resolve_slug_for_title(self, title: str) -> str:
-        """Resolve best Anikoto slug for a title from Google Sheet or Kitsu."""
-        hits = await self._provider.search(title, limit=8)
+        """Resolve best playable slug for a title across the provider race pool."""
+        hits = await self._race_first_valid(
+            [p.search(title, limit=8) for p in self._all_providers]
+        )
         watchable = [h for h in hits if h.slug]
         if not watchable:
             raise CatalogProviderError(
@@ -184,7 +241,23 @@ class StreamProviderService:
             if time.monotonic() < exp:
                 return cached_ep.model_copy(update={"cached": True})
 
-        fresh = await self._provider.get_episodes(resolved_slug)
+        preferred = self._provider_for_slug(resolved_slug)
+        if preferred is not self._provider or not self._secondaries:
+            fresh = await preferred.get_episodes(resolved_slug)
+        else:
+            coros = [preferred.get_episodes(resolved_slug)]
+            if title and title.strip():
+                for sec in self._secondaries:
+                    async def _sec_ep(p: BaseStreamProvider = sec) -> WatchEpisodesResponse:
+                        hits = await p.search(title.strip(), limit=4)
+                        watchable = [h for h in hits if h.slug]
+                        if not watchable:
+                            raise CatalogProviderError("No matching stream found.")
+                        best = max(watchable, key=lambda h: _title_score(title.strip(), h.title))
+                        assert best.slug is not None
+                        return await p.get_episodes(best.slug)
+                    coros.append(_sec_ep())
+            fresh = await self._race_first_valid(coros)
         if self._ttl > 0:
             self._episodes_cache[key] = (time.monotonic() + self._ttl, fresh)
         return fresh
@@ -209,9 +282,25 @@ class StreamProviderService:
             if time.monotonic() < exp:
                 return cached_res.model_copy(update={"cached": True})
 
-        fresh = await self._provider.resolve_episode(
-            resolved_slug, episode, audio_type=audio_type
-        )
+        preferred = self._provider_for_slug(resolved_slug)
+        if preferred is not self._provider or not self._secondaries:
+            fresh = await preferred.resolve_episode(
+                resolved_slug, episode, audio_type=audio_type
+            )
+        else:
+            coros = [preferred.resolve_episode(resolved_slug, episode, audio_type=audio_type)]
+            if title and title.strip():
+                for sec in self._secondaries:
+                    async def _sec_res(p: BaseStreamProvider = sec) -> WatchResolveResponse:
+                        hits = await p.search(title.strip(), limit=4)
+                        watchable = [h for h in hits if h.slug]
+                        if not watchable:
+                            raise CatalogProviderError("No matching stream found.")
+                        best = max(watchable, key=lambda h: _title_score(title.strip(), h.title))
+                        assert best.slug is not None
+                        return await p.resolve_episode(best.slug, episode, audio_type=audio_type)
+                    coros.append(_sec_res())
+            fresh = await self._race_first_valid(coros)
         if self._ttl > 0:
             self._resolve_cache[key] = (time.monotonic() + self._ttl, fresh)
             self._episodes_cache[resolved_slug.lower()] = (

@@ -67,6 +67,7 @@ class Settings(BaseSettings):
     kitsu_api_base_url: str = "https://kitsu.io/api/edge"
     catalog_http_timeout_seconds: float = Field(default=10.0, gt=0.5, le=60.0)
     anikoto_base_url: str = "https://anikoto.cz"
+    hianime_base_url: str = "https://hianime.lu"
     stream_http_timeout_seconds: float = Field(default=12.0, gt=0.5, le=60.0)
     stream_cache_ttl_seconds: int = Field(default=300, ge=0, le=3600)
     tmdb_api_key: str = ""
@@ -77,6 +78,7 @@ class Settings(BaseSettings):
         "anime_sheet_tab",
         "apps_script_web_app_url",
         "anikoto_base_url",
+        "hianime_base_url",
         mode="before",
     )
     @classmethod

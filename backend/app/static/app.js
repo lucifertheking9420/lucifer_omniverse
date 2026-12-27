@@ -3309,7 +3309,7 @@
         ${
           p.fallbackPrompt
             ? `<div class="fallback-banner">
-                <span>${esc(String(p.fallbackPrompt).replace(/anikot[ao]/gi, "stream server"))}</span>
+                <span>${esc(String(p.fallbackPrompt).replace(/(?:anikot[ao]|hianime)/gi, "stream server"))}</span>
               </div>`
             : ""
         }
@@ -3322,7 +3322,7 @@
               ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>Resolving Server 1 / 2 / 3 streams...</span></div>`
               : p.error
               ? `<div class="player-loading-overlay">
-                  <div class="alert-error" style="margin:0;">${esc(String(p.error).replace(/anikot[ao]/gi, "stream server"))}</div>
+                  <div class="alert-error" style="margin:0;">${esc(String(p.error).replace(/(?:anikot[ao]|hianime)/gi, "stream server"))}</div>
                   <div class="btn-group">
                     <button id="watch-retry-btn" type="button" class="btn-primary">Retry</button>
                     <button id="watch-err-back-btn" type="button" class="btn-ghost">Back</button>

@@ -6681,12 +6681,17 @@
                 (isAdminUser() ? '<button id="omni-open-admin-suite" type="button" class="omni-btn omni-btn-danger">🛡 Open Admin Suite</button>' : '<button id="omni-req-del" type="button" class="omni-btn omni-btn-danger">Request Data Deletion</button>') +
                 '</div>';
             } else if (this._tab === "feedback") {
+              var fbBusy = Boolean(this._fbInFlight);
+              var fbCool = Date.now() < Number(this._fbCooldownUntil || 0);
+              var fbDisabled = fbBusy || fbCool;
+              var fbBtnTxt = fbBusy ? "Feedback received — syncing" : (fbCool ? "✓ Feedback received" : "Submit to Admin Inbox");
               body +=
                 '<div class="omni-sprint-card"><div style="font-weight:800;margin-bottom:6px;">Send Feedback / Bug / Request Anime</div>' +
-                '<label style="font-size:11px;color:#94a3b8;">Type<select id="omni-fb-type" class="omni-select"><option value="feedback">Feedback</option><option value="bug">Report a Problem</option><option value="request">Request an Anime</option></select></label>' +
-                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Title<input id="omni-fb-title" class="omni-input" maxlength="120" placeholder="Short summary or anime name" /></label>' +
-                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Message<textarea id="omni-fb-msg" class="omni-textarea" rows="3" maxlength="1000" placeholder="Tell us details..."></textarea></label>' +
-                '<button id="omni-fb-send" type="button" class="omni-btn omni-btn-primary" style="margin-top:10px;width:100%;">Submit to Admin Inbox</button></div>';
+                (this._fbDraftStatus ? '<div id="omni-fb-status" style="font-size:12px;color:#6ee7b7;background:rgba(6,78,59,0.35);border:1px solid rgba(52,211,153,0.4);border-radius:8px;padding:7px 10px;margin-bottom:8px;">' + esc(this._fbDraftStatus) + '</div>' : '') +
+                '<label style="font-size:11px;color:#94a3b8;">Type<select id="omni-fb-type" class="omni-select"' + (fbBusy ? ' disabled' : '') + '><option value="feedback">Feedback</option><option value="bug">Report a Problem</option><option value="request">Request an Anime</option></select></label>' +
+                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Title<input id="omni-fb-title" class="omni-input" maxlength="120" placeholder="Short summary or anime name"' + (fbBusy ? ' disabled' : '') + ' /></label>' +
+                '<label style="font-size:11px;color:#94a3b8;display:block;margin-top:8px;">Message<textarea id="omni-fb-msg" class="omni-textarea" rows="3" maxlength="1000" placeholder="Tell us details..."' + (fbBusy ? ' disabled' : '') + '></textarea></label>' +
+                '<button id="omni-fb-send" type="button" class="omni-btn omni-btn-primary" style="margin-top:10px;width:100%;"' + (fbDisabled ? ' disabled aria-busy="true"' : '') + '>' + esc(fbBtnTxt) + '</button></div>';
             } else if (this._tab === "leaderboard") {
               var lb = this._leaderboard || {};
               var entries = Array.isArray(lb.entries) ? lb.entries : [];
@@ -6926,16 +6931,96 @@
             };
             var fbSend = doc.getElementById("omni-fb-send");
             if (fbSend) fbSend.onclick = function () {
+              var FB_GUARD_KEY = "omniverse_fb_guard_v1";
+              var now = Date.now();
+              if (self._fbInFlight || now < Number(self._fbCooldownUntil || 0)) return;
+              var typeEl = doc.getElementById("omni-fb-type");
+              var titleEl = doc.getElementById("omni-fb-title");
+              var msgEl = doc.getElementById("omni-fb-msg");
+              var draftType = (typeEl && typeEl.value) || "feedback";
+              var draftTitle = String((titleEl && titleEl.value) || "").trim();
+              var draftMsg = String((msgEl && msgEl.value) || "").trim();
+              if (!draftTitle && !draftMsg) {
+                self._statusMsg = "Please enter a short title or message.";
+                self.render();
+                return;
+              }
+              var msgHash = (draftType + "|" + draftTitle + "|" + draftMsg).toLowerCase().replace(/\s+/g, " ");
+              // Check both in-memory & short-lived persisted guard against rapid multi-taps
+              try {
+                var rawGuard = win.localStorage && win.localStorage.getItem(FB_GUARD_KEY);
+                if (rawGuard) {
+                  var parsedGuard = JSON.parse(rawGuard);
+                  if (parsedGuard && parsedGuard.inFlight && now - Number(parsedGuard.ts || 0) < 15000) return;
+                  if (parsedGuard && parsedGuard.hash === msgHash && now - Number(parsedGuard.ts || 0) < 30000) {
+                    self._fbDraftStatus = "Feedback already received — no need to resend.";
+                    self.render();
+                    return;
+                  }
+                }
+              } catch (_gErr) {}
+              if (self._fbRecentHash === msgHash && now - Number(self._fbRecentAt || 0) < 30000) {
+                self._fbDraftStatus = "Feedback already received — no need to resend.";
+                self.render();
+                return;
+              }
+              var submissionId = (win.crypto && typeof win.crypto.randomUUID === "function")
+                ? win.crypto.randomUUID()
+                : ("fbsub_" + now + "_" + Math.random().toString(36).slice(2, 10));
+
+              // Optimistic accept: immediately lock/clear draft & disable button before dispatch
+              self._fbInFlight = true;
+              self._fbRecentHash = msgHash;
+              self._fbRecentAt = now;
+              self._fbPendingSubmissionId = submissionId;
+              self._fbDraftStatus = "Feedback received — syncing";
+              self._statusMsg = "";
+              fbSend.disabled = true;
+              fbSend.textContent = "Feedback received — syncing";
+              if (fbSend.setAttribute) fbSend.setAttribute("aria-busy", "true");
+              if (typeEl) typeEl.disabled = true;
+              if (titleEl) { titleEl.value = ""; titleEl.disabled = true; }
+              if (msgEl) { msgEl.value = ""; msgEl.disabled = true; }
+              try {
+                if (win.localStorage) {
+                  win.localStorage.setItem(FB_GUARD_KEY, JSON.stringify({ inFlight: true, hash: msgHash, ts: now, submissionId: submissionId }));
+                }
+              } catch (_sErr) {}
+
               var payload = {
-                type: (doc.getElementById("omni-fb-type") || {}).value || "feedback",
-                title: (doc.getElementById("omni-fb-title") || {}).value || "",
-                message: (doc.getElementById("omni-fb-msg") || {}).value || "",
+                type: draftType,
+                title: draftTitle,
+                message: draftMsg,
                 appVersion: "2.0",
+                submissionId: submissionId,
               };
               callBackend("submitUserFeedback", [payload]).then(function (r) {
-                self._statusMsg = r.message || "Sent!";
+                self._fbInFlight = false;
+                self._fbCooldownUntil = Date.now() + 5000;
+                self._fbDraftStatus = (r && r.message) ? r.message : "Feedback received!";
+                self._statusMsg = self._fbDraftStatus;
+                try {
+                  if (win.localStorage) {
+                    win.localStorage.setItem(FB_GUARD_KEY, JSON.stringify({ inFlight: false, hash: msgHash, ts: Date.now(), submissionId: submissionId }));
+                  }
+                } catch (_s2) {}
                 self.render();
-              }).catch(function (e) { self._statusMsg = e.message; self.render(); });
+              }).catch(function (e) {
+                self._fbInFlight = false;
+                self._fbCooldownUntil = 0;
+                self._fbRecentHash = "";
+                self._fbRecentAt = 0;
+                self._fbDraftStatus = "";
+                self._statusMsg = (e && e.message) ? e.message : "Failed to send feedback. Please try again.";
+                try { if (win.localStorage) win.localStorage.removeItem(FB_GUARD_KEY); } catch (_s3) {}
+                self.render();
+                var rTitle = doc.getElementById("omni-fb-title");
+                var rMsg = doc.getElementById("omni-fb-msg");
+                var rType = doc.getElementById("omni-fb-type");
+                if (rType) rType.value = draftType;
+                if (rTitle) rTitle.value = draftTitle;
+                if (rMsg) rMsg.value = draftMsg;
+              });
             };
             var copyWrap = doc.getElementById("omni-copy-wrapped");
             if (copyWrap) copyWrap.onclick = function () {
@@ -8297,12 +8382,46 @@
 
         function sanitizeProviderText(val) {
           if (val === null || val === undefined) return "";
-          return String(val).replace(/anikot[ao]/gi, "stream server");
+          return String(val).replace(/(?:anikot[ao]|hianime)/gi, "stream server");
         }
 
         function safeExternalUrl(url) {
           var s = String(url || "").trim();
-          return s && !/anikot[ao]/i.test(s) ? s : "";
+          return s && !/(?:anikot[ao]|hianime)/i.test(s) ? s : "";
+        }
+
+        function raceProvidersFirstValid(tasks, timeoutMs) {
+          var list = Array.isArray(tasks) ? tasks.filter(Boolean) : [];
+          if (!list.length) return Promise.reject(new Error("No stream providers available."));
+          var ms = Math.max(500, Number(timeoutMs) || 12000);
+          var timer = null;
+          var wrapped = list.map(function (t) {
+            return Promise.resolve(typeof t === "function" ? t() : t).then(function (res) {
+              if (!res || (Array.isArray(res) && !res.length)) {
+                throw new Error("Empty response from stream server.");
+              }
+              return res;
+            });
+          });
+          var racePromise = typeof Promise.any === "function"
+            ? Promise.any(wrapped)
+            : new Promise(function (resolve, reject) {
+                var remaining = wrapped.length;
+                var lastErr = null;
+                wrapped.forEach(function (p) {
+                  p.then(resolve, function (err) {
+                    lastErr = err;
+                    remaining -= 1;
+                    if (remaining <= 0) reject(lastErr || new Error("Stream server temporarily unavailable."));
+                  });
+                });
+              });
+          var timeoutPromise = new Promise(function (_resolve, reject) {
+            timer = setTimeout(function () { reject(new Error("Stream server timed out.")); }, ms);
+          });
+          return Promise.race([racePromise, timeoutPromise]).finally(function () {
+            if (timer !== null) clearTimeout(timer);
+          });
         }
 
         function normalizeTitle(t) {
@@ -8312,6 +8431,9 @@
         function extractAnikotoSlugFromUrl(raw) {
           var val = String(raw || "").trim();
           if (!val) return "";
+          if (val.toLowerCase().indexOf("hianime:") === 0) return val;
+          var hm = val.match(/hianime\.[^/]+\/(?:watch\/)?([^/?#]+)/i);
+          if (hm && hm[1]) return "hianime:" + hm[1].replace(/^\/+|\/+$/g, "").trim();
           if (!/^https?:\/\//i.test(val) && val.indexOf("/") === -1) return val;
           var m = val.match(/anikoto\.[^/]+\/watch\/([^/?#]+)/i) || val.match(/\/watch\/([^/?#]+)/i);
           return m && m[1] ? m[1].replace(/^\/+|\/+$/g, "").trim() : "";
@@ -8319,7 +8441,11 @@
 
         function buildAnikotoWatchUrl(slugOrUrl) {
           var slug = extractAnikotoSlugFromUrl(slugOrUrl);
-          return slug ? "https://anikoto.cz/watch/" + slug : "";
+          if (!slug) return "";
+          if (slug.toLowerCase().indexOf("hianime:") === 0) {
+            return "https://hianime.lu/" + slug.slice(8);
+          }
+          return "https://anikoto.cz/watch/" + slug;
         }
 
         function resolveResumeEpisode(sheetRecord, requestedEp) {
@@ -13924,7 +14050,7 @@
               win.parent.postMessage({ type: "OMNIVERSE_CLOSE_TOP_PLAYER" }, (stateObj.pwaBridge && stateObj.pwaBridge.origin) || "*");
             } catch (_e) {}
           },
-          NO_SANDBOX_EMBED_HOST_RE: /^([a-z0-9-]+\.)?(megaplay\.buzz|anikoto\.cz|netmirror\.live|vidgold\.net|moonflix\.(website|info)|vidbolt\.(xyz|st)|vidrift\.net|vidly\.pro|vumeto\.xyz|playapi1\.pages\.dev|playapi\.cyou|vidfast\.pro|vidcore\.org|vidnest\.fun|vidvault\.tech|filmu\.in|peachify\.net|megacloud\.[a-z]+|rapid-cloud\.[a-z]+|rabbitstream\.[a-z]+|vidcloud\.[a-z]+|vidplay\.[a-z]+|vidstream\.[a-z]+|filemoon\.[a-z]+|streamwish\.[a-z]+|dokicloud\.[a-z]+|hianime\.[a-z]+)$/i,
+          NO_SANDBOX_EMBED_HOST_RE: /^([a-z0-9-]+\.)?(megaplay\.buzz|anikoto\.cz|zokoanime\.video|netmirror\.live|vidgold\.net|moonflix\.(website|info)|vidbolt\.(xyz|st)|vidrift\.net|vidly\.pro|vumeto\.xyz|playapi1\.pages\.dev|playapi\.cyou|vidfast\.pro|vidcore\.org|vidnest\.fun|vidvault\.tech|filmu\.in|peachify\.net|megacloud\.[a-z]+|rapid-cloud\.[a-z]+|rabbitstream\.[a-z]+|vidcloud\.[a-z]+|vidplay\.[a-z]+|vidstream\.[a-z]+|filemoon\.[a-z]+|streamwish\.[a-z]+|dokicloud\.[a-z]+|hianime\.[a-z]+)$/i,
           isNoSandboxEmbedUrl: function (rawUrl) {
             try {
               var u = new URL(String(rawUrl || "").trim());
@@ -14022,7 +14148,7 @@
               '<span class="status-badge ' + statusBadgeClass(rec.status) + '">' + esc(rec.status) + "</span></div>" +
               ReleaseTracker.renderBadgeHtml(rec, stateObj.releases, false) +
               '<div class="meta-row">' +
-              (rec.platform && !/anikot[ao]/i.test(rec.platform) ? '<span class="tag">' + esc(rec.platform) + "</span>" : "") +
+              (rec.platform && !/(?:anikot[ao]|hianime)/i.test(rec.platform) ? '<span class="tag">' + esc(rec.platform) + "</span>" : "") +
               (rec.genre ? "<span>" + esc(rec.genre) + "</span>" : "") +
               (rec.catalogue_release_year ? "<span>• " + rec.catalogue_release_year + "</span>" : "") +
               "</div>" + customTagBadges +
@@ -15171,6 +15297,7 @@
             esc: esc,
             sanitizeProviderText: sanitizeProviderText,
             safeExternalUrl: safeExternalUrl,
+            raceProvidersFirstValid: raceProvidersFirstValid,
             normalizeTitle: normalizeTitle,
             extractAnikotoSlugFromUrl: extractAnikotoSlugFromUrl,
             buildAnikotoWatchUrl: buildAnikotoWatchUrl,
@@ -15205,7 +15332,7 @@
               }
             }
             const safeMsg = String(message || "Unexpected runtime error")
-              .replace(/anikot[ao]/gi, "stream server")
+              .replace(/(?:anikot[ao]|hianime)/gi, "stream server")
               .replace(/&/g, "&amp;")
               .replace(/</g, "&lt;")
               .replace(/>/g, "&gt;");
@@ -15973,7 +16100,7 @@
             setVal("form-genre", record.genre || "");
             const platEl = document.getElementById("form-platform");
             const rawPlat = String(record.platform || "");
-            if (platEl && /anikot[ao]/i.test(rawPlat)) {
+            if (platEl && /(?:anikot[ao]|hianime)/i.test(rawPlat)) {
               platEl.value = "";
               platEl.dataset.origHiddenPlatform = rawPlat;
             } else {
@@ -17160,7 +17287,7 @@
             const poster = rec?.resolved_poster_url || rec?.catalogue_poster_url || cat?.poster_url || epData?.poster_url || "";
             const rating = rec?.rating ?? cat?.rating ?? null;
             const year = rec?.catalogue_release_year ?? cat?.release_year ?? null;
-            const platform = rec?.platform && !/anikot[ao]/i.test(rec.platform) ? rec.platform : "";
+            const platform = rec?.platform && !/(?:anikot[ao]|hianime)/i.test(rec.platform) ? rec.platform : "";
             const genres = rec?.genre
               ? rec.genre.split(",").map((g) => g.trim()).filter(Boolean)
               : (cat?.genres || []);

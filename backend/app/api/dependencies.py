@@ -6,6 +6,7 @@ from fastapi import Depends
 
 from app.core.config import Settings, get_settings
 from app.providers.anikoto import AnikotoStreamProvider
+from app.providers.hianime import HiAnimeStreamProvider
 from app.providers.kitsu import KitsuCatalogProvider
 from app.providers.stubs import TMDBCatalogProvider
 from app.repositories.anime_sheets_repo import GoogleSheetsAnimeRepository
@@ -107,6 +108,7 @@ def get_tracker_service(
 @lru_cache
 def _build_stream_service(
     anikoto_url: str,
+    hianime_url: str,
     stream_timeout: float,
     stream_cache_ttl: int,
     kitsu_url: str,
@@ -116,14 +118,20 @@ def _build_stream_service(
         base_url=anikoto_url,
         timeout_seconds=stream_timeout,
     )
+    secondary = HiAnimeStreamProvider(
+        base_url=hianime_url,
+        timeout_seconds=stream_timeout,
+    )
     kitsu = KitsuCatalogProvider(
         base_url=kitsu_url,
         timeout_seconds=catalog_timeout,
     )
     return StreamProviderService(
         primary_provider=primary,
+        secondary_providers=[secondary],
         metadata_provider=kitsu,
         cache_ttl_seconds=stream_cache_ttl,
+        race_timeout_seconds=stream_timeout,
     )
 
 
@@ -133,6 +141,7 @@ def get_stream_service(
     """Return cached StreamProviderService singleton."""
     return _build_stream_service(
         anikoto_url=settings.anikoto_base_url,
+        hianime_url=settings.hianime_base_url,
         stream_timeout=settings.stream_http_timeout_seconds,
         stream_cache_ttl=settings.stream_cache_ttl_seconds,
         kitsu_url=settings.kitsu_api_base_url,
