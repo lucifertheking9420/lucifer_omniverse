@@ -3521,6 +3521,9 @@ var ADMIN_ONLY_ACTIONS_ = {
   syncGitHubReleases: true,
   clearCanaryRelease: true,
   repairStalePresenceLabels: true,
+  runTasteRefreshNow: true,
+  installMidnightTasteTrigger: true,
+  getTasteRefreshStatus: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -3544,6 +3547,7 @@ var RATE_LIMITED_WRITE_ACTIONS_ = {
   saveUserWatchState: true,
   saveMovieUserWatchState: true,
   submitUserFeedback: true,
+  recordTasteSignals: true,
 };
 
 function normalizeEmail_(email) {
@@ -5048,6 +5052,16 @@ function dispatchAction_(action, payload) {
       return discoverGetSnapshot(false);
     case 'discoverGetGenre':
       return discoverGetGenre(args ? args[0] : (payload && payload.genre));
+    case 'recordTasteSignals':
+      return recordTasteSignals(args ? args[0] : (payload && payload.signals ? payload.signals : payload));
+    case 'getPersonalizedDashboardFeed':
+      return getPersonalizedDashboardFeed(Boolean(args ? args[0] : (payload && payload.forceRefresh)));
+    case 'runTasteRefreshNow':
+      return runTasteRefreshNow();
+    case 'installMidnightTasteTrigger':
+      return installMidnightTasteTrigger();
+    case 'getTasteRefreshStatus':
+      return getTasteRefreshStatus();
     case 'ping':
     case 'mobilePing':
       return {
@@ -12797,4 +12811,738 @@ function discoverGetGenre(rawGenre) {
     try { cache.put(cacheKey, JSON.stringify(out), DISCOVER_TOP10_TTL_SEC_); } catch (_cpErr) {}
   }
   return out;
+}
+
+/* ============================================================================
+ * 3-STAGE OTT AI/ML TASTE & RECOMMENDATION ENGINE (ISOLATED UserTasteCache)
+ * Never touches Anime Watchlist (Rows 9-77, B/F/G, A5:J5) or Movies Watchlist.
+ * ============================================================================ */
+var TASTE_CACHE_TAB_ = 'UserTasteCache';
+var TASTE_CACHE_HEADERS_ = ['email', 'tasteProfileJson', 'dailyFeedJson', 'updatedAt'];
+var TASTE_SIGNALS_PROP_PREFIX_ = 'OMNIVERSE_TASTE_SIGNALS_V1_';
+var TASTE_META_PROP_KEY_ = 'OMNIVERSE_TASTE_META_V1';
+var TASTE_FEED_CACHE_PREFIX_ = 'OMNIVERSE_TASTE_FEED_V1_';
+var TASTE_FEED_CACHE_TTL_SEC_ = 21600;
+var TASTE_TRIGGER_HANDLER_ = 'runDailyMidnightTasteRefresh';
+var TASTE_ANILIST_PACE_MS_ = 750;
+var TASTE_MAX_RUNTIME_MS_ = 270000;
+var TASTE_UNIVERSE_RELATIONS_ = {
+  SEQUEL: true,
+  PREQUEL: true,
+  SIDE_STORY: true,
+  SPIN_OFF: true,
+  ALTERNATIVE: true,
+  MOVIE: true,
+};
+
+function tasteNormalizeTitle_(raw) {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/\b(season|cour|part|chapter|arc)\s*\d+\b/g, ' ')
+    .replace(/\b(\d+)(st|nd|rd|th)\s+season\b/g, ' ')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function tasteFranchiseBase_(raw) {
+  var n = tasteNormalizeTitle_(raw);
+  if (!n) return '';
+  return n
+    .replace(/\b(z|kai|gt|super|daima|shippuden|brotherhood|final|movie|ova|special|uncensored|remastered|ii|iii|iv)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim() || n;
+}
+
+function tasteCurrentEmail_() {
+  if (typeof AUTH_CONTEXT_ !== 'undefined' && AUTH_CONTEXT_ && AUTH_CONTEXT_.gmail) {
+    return normalizeEmail_(AUTH_CONTEXT_.gmail);
+  }
+  return 'admin';
+}
+
+function tasteSignalsPropKey_(email) {
+  var safe = normalizeEmail_(email || tasteCurrentEmail_()).replace(/[^a-z0-9]+/g, '_').slice(0, 60);
+  return TASTE_SIGNALS_PROP_PREFIX_ + (safe || 'admin');
+}
+
+function tasteFeedCacheKey_(email) {
+  var safe = normalizeEmail_(email || tasteCurrentEmail_()).replace(/[^a-z0-9]+/g, '_').slice(0, 60);
+  return TASTE_FEED_CACHE_PREFIX_ + (safe || 'admin');
+}
+
+function readUserTasteSignals_(email) {
+  var empty = { lastClickedAnime: [], lastSearchedTitles: [], watchHistory: [], updatedAt: '' };
+  try {
+    if (typeof PropertiesService === 'undefined') return empty;
+    var raw = PropertiesService.getScriptProperties().getProperty(tasteSignalsPropKey_(email));
+    if (!raw) return empty;
+    var parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return empty;
+    return {
+      lastClickedAnime: Array.isArray(parsed.lastClickedAnime) ? parsed.lastClickedAnime.slice(0, 20) : [],
+      lastSearchedTitles: Array.isArray(parsed.lastSearchedTitles) ? parsed.lastSearchedTitles.slice(0, 20) : [],
+      watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory.slice(0, 20) : [],
+      updatedAt: String(parsed.updatedAt || ''),
+    };
+  } catch (_err) {
+    return empty;
+  }
+}
+
+function recordTasteSignals(signals) {
+  var email = tasteCurrentEmail_();
+  var src = (signals && typeof signals === 'object') ? signals : {};
+  var prev = readUserTasteSignals_(email);
+  var dedupeStrList = function (nextArr, prevArr, maxN) {
+    var out = [];
+    var seen = {};
+    var pushOne = function (v) {
+      var s = '';
+      if (typeof v === 'string') s = v.trim();
+      else if (v && typeof v === 'object') s = String(v.title || v.name || '').trim();
+      if (!s) return;
+      s = s.slice(0, 120);
+      var k = tasteNormalizeTitle_(s);
+      if (!k || seen[k]) return;
+      seen[k] = true;
+      out.push(s);
+    };
+    (Array.isArray(nextArr) ? nextArr : []).forEach(pushOne);
+    (Array.isArray(prevArr) ? prevArr : []).forEach(pushOne);
+    return out.slice(0, maxN || 20);
+  };
+  var merged = {
+    lastClickedAnime: dedupeStrList(src.lastClickedAnime, prev.lastClickedAnime, 20),
+    lastSearchedTitles: dedupeStrList(src.lastSearchedTitles, prev.lastSearchedTitles, 20),
+    watchHistory: dedupeStrList(src.watchHistory, prev.watchHistory, 20),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    if (typeof PropertiesService !== 'undefined') {
+      PropertiesService.getScriptProperties().setProperty(tasteSignalsPropKey_(email), JSON.stringify(merged));
+    }
+  } catch (_pErr) {}
+  return { ok: true, success: true, signals: merged };
+}
+
+function getOrCreateUserTasteCacheSheet_(ss, createIfMissing) {
+  if (!ss) return null;
+  var sh = ss.getSheetByName(TASTE_CACHE_TAB_);
+  if (!sh && createIfMissing !== false) {
+    sh = ss.insertSheet(TASTE_CACHE_TAB_);
+    sh.getRange(1, 1, 1, TASTE_CACHE_HEADERS_.length).setValues([TASTE_CACHE_HEADERS_]);
+    try { sh.getRange(1, 1, 1, TASTE_CACHE_HEADERS_.length).setFontWeight('bold'); } catch (_fErr) {}
+    try { if (typeof sh.setFrozenRows === 'function') sh.setFrozenRows(1); } catch (_zErr) {}
+  }
+  return sh;
+}
+
+function readUserTasteCacheRow_(ss, email) {
+  var sh = getOrCreateUserTasteCacheSheet_(ss, false);
+  if (!sh) return null;
+  var lastRow = typeof sh.getLastRow === 'function' ? sh.getLastRow() : 1;
+  if (lastRow < 2) return null;
+  var target = normalizeEmail_(email);
+  var vals = sh.getRange(2, 1, lastRow - 1, TASTE_CACHE_HEADERS_.length).getDisplayValues();
+  for (var i = 0; i < vals.length; i++) {
+    if (normalizeEmail_(vals[i][0]) === target) {
+      var prof = null;
+      var feed = null;
+      try { prof = vals[i][1] ? JSON.parse(vals[i][1]) : null; } catch (_p) {}
+      try { feed = vals[i][2] ? JSON.parse(vals[i][2]) : null; } catch (_f) {}
+      return {
+        rowNumber: 2 + i,
+        email: target,
+        tasteProfile: prof,
+        dailyFeed: feed,
+        updatedAt: String(vals[i][3] || ''),
+      };
+    }
+  }
+  return null;
+}
+
+function upsertUserTasteCacheRow_(ss, email, profileObj, feedObj, updatedIso) {
+  var sh = getOrCreateUserTasteCacheSheet_(ss, true);
+  if (!sh) return null;
+  var target = normalizeEmail_(email);
+  var clampJson = function (obj, maxLen) {
+    var s = JSON.stringify(obj || {});
+    if (s.length <= maxLen) return s;
+    var copy = JSON.parse(s);
+    ['forYou', 'franchiseUniverse', 'becauseYouWatched', 'hiddenGems', 'moodSwitch'].forEach(function (k) {
+      if (Array.isArray(copy[k]) && copy[k].length > 8) copy[k] = copy[k].slice(0, 8);
+    });
+    return JSON.stringify(copy).slice(0, maxLen);
+  };
+  var rowVals = [[
+    target,
+    clampJson(profileObj, 40000),
+    clampJson(feedObj, 46000),
+    updatedIso || new Date().toISOString(),
+  ]];
+  var lastRow = typeof sh.getLastRow === 'function' ? sh.getLastRow() : 1;
+  var existingRow = -1;
+  if (lastRow >= 2) {
+    var emails = sh.getRange(2, 1, lastRow - 1, 1).getDisplayValues();
+    for (var i = 0; i < emails.length; i++) {
+      if (normalizeEmail_(emails[i][0]) === target) { existingRow = 2 + i; break; }
+    }
+  }
+  if (existingRow > 0) sh.getRange(existingRow, 1, 1, 4).setValues(rowVals);
+  else sh.getRange(lastRow + 1, 1, 1, 4).setValues(rowVals);
+  return { email: target, updatedAt: rowVals[0][3] };
+}
+
+function tasteReadMeta_() {
+  try {
+    if (typeof PropertiesService === 'undefined') return {};
+    var raw = PropertiesService.getScriptProperties().getProperty(TASTE_META_PROP_KEY_);
+    return raw ? (JSON.parse(raw) || {}) : {};
+  } catch (_e) {
+    return {};
+  }
+}
+
+function tasteWriteMeta_(meta) {
+  try {
+    if (typeof PropertiesService === 'undefined') return;
+    PropertiesService.getScriptProperties().setProperty(TASTE_META_PROP_KEY_, JSON.stringify(meta || {}));
+  } catch (_e) {}
+}
+
+function tasteCountTriggers_() {
+  if (typeof ScriptApp === 'undefined' || typeof ScriptApp.getProjectTriggers !== 'function') return 0;
+  try {
+    var trs = ScriptApp.getProjectTriggers() || [];
+    var c = 0;
+    for (var i = 0; i < trs.length; i++) {
+      if (trs[i] && trs[i].getHandlerFunction && trs[i].getHandlerFunction() === TASTE_TRIGGER_HANDLER_) c += 1;
+    }
+    return c;
+  } catch (_e) {
+    return 0;
+  }
+}
+
+function installMidnightTasteTrigger() {
+  if (typeof ScriptApp === 'undefined') {
+    throw makeError_('ScriptApp trigger service is unavailable.', 'configuration_error', 503);
+  }
+  var deletedCount = 0;
+  var trs = ScriptApp.getProjectTriggers() || [];
+  for (var i = 0; i < trs.length; i++) {
+    if (trs[i] && trs[i].getHandlerFunction && trs[i].getHandlerFunction() === TASTE_TRIGGER_HANDLER_) {
+      ScriptApp.deleteTrigger(trs[i]);
+      deletedCount += 1;
+    }
+  }
+  ScriptApp.newTrigger(TASTE_TRIGGER_HANDLER_)
+    .timeBased()
+    .atHour(0)
+    .everyDays(1)
+    .inTimezone('Asia/Kolkata')
+    .create();
+  var count = tasteCountTriggers_();
+  return {
+    ok: true,
+    success: true,
+    installed: true,
+    handler: TASTE_TRIGGER_HANDLER_,
+    deletedCount: deletedCount,
+    triggerCount: count,
+    triggerTimezone: 'Asia/Kolkata',
+    triggerHour: 0,
+    scheduleLabel: 'Daily 12:00 AM IST',
+  };
+}
+
+function getTasteRefreshStatus() {
+  requireAdmin_('getTasteRefreshStatus');
+  var meta = tasteReadMeta_();
+  return {
+    ok: true,
+    success: true,
+    lastRunAt: meta.lastRunAt || '',
+    usersProcessed: Number(meta.usersProcessed || 0),
+    status: meta.status || 'never',
+    elapsedMs: Number(meta.elapsedMs || 0),
+    checkpointed: Boolean(meta.checkpointed),
+    triggerCount: tasteCountTriggers_(),
+    triggerTimezone: 'Asia/Kolkata',
+    triggerHour: 0,
+    scheduleLabel: 'Daily 12:00 AM IST',
+  };
+}
+
+function tasteBuildVector_(records, signals) {
+  var genres = {};
+  var tags = {};
+  var formatCounts = { TV: 0, MOVIE: 0, OVA: 0 };
+  var epTotal = 0;
+  var epSamples = 0;
+  var addMap = function (map, key, w) {
+    var k = String(key || '').trim();
+    if (!k) return;
+    map[k] = (map[k] || 0) + w;
+  };
+  var recs = Array.isArray(records) ? records : [];
+  for (var i = 0; i < recs.length; i++) {
+    var r = recs[i] || {};
+    var status = String(r.status || '').trim().toLowerCase();
+    var rating = (r.rating !== null && r.rating !== undefined && r.rating !== '') ? Number(r.rating) : NaN;
+    var epsDone = Number(r.episode_watching_now || 0);
+    var w = 0;
+    if (status === 'dropped') w -= 2.5;
+    else if (status === 'completed') w += 2.0;
+    else if (status === 'ongoing' || status === 'watching') w += 1.5;
+    if (!isNaN(rating)) {
+      if (rating >= 8.5) w += 3.0;
+      else if (rating > 0 && rating <= 5.0) w -= 2.0;
+    }
+    if (status === 'completed' && epsDone >= 24) w += 0.5;
+    if (w === 0) continue;
+    var gs = String(r.genre || '').split(/[,/|]+/).map(function (s) { return s.trim(); }).filter(Boolean);
+    gs.forEach(function (g) { addMap(genres, g, w); });
+    if (r.sub_tags && Array.isArray(r.sub_tags)) {
+      r.sub_tags.forEach(function (t) { addMap(tags, t, w); });
+    }
+    if (w > 0) {
+      var fmt = epsDone === 1 ? 'MOVIE' : 'TV';
+      formatCounts[fmt] = (formatCounts[fmt] || 0) + 1;
+      if (epsDone > 0) { epTotal += epsDone; epSamples += 1; }
+    }
+  }
+  var sig = signals || {};
+  (Array.isArray(sig.lastClickedAnime) ? sig.lastClickedAnime : []).slice(0, 10).forEach(function (t) {
+    addMap(tags, 'signal:' + tasteNormalizeTitle_(t), 1.0);
+  });
+  var topGenres = Object.keys(genres).sort(function (a, b) { return genres[b] - genres[a]; });
+  var topTags = Object.keys(tags).filter(function (k) { return k.indexOf('signal:') !== 0; }).sort(function (a, b) { return tags[b] - tags[a]; });
+  return {
+    genres: genres,
+    tags: tags,
+    topGenres: topGenres.filter(function (g) { return genres[g] > 0; }).slice(0, 5),
+    secondaryGenres: topGenres.filter(function (g) { return genres[g] > 0; }).slice(2, 6),
+    avoidGenres: topGenres.filter(function (g) { return genres[g] < 0; }).slice(0, 3),
+    topTags: topTags.filter(function (t) { return tags[t] > 0; }).slice(0, 8),
+    avgLength: epSamples ? Math.round(epTotal / epSamples) : 12,
+    preferredFormat: formatCounts.MOVIE > formatCounts.TV ? 'MOVIE' : 'TV',
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function tasteScoreCandidate_(cand, vector, recOverlap) {
+  var vec = vector || { genres: {}, tags: {}, avgLength: 12, preferredFormat: 'TV' };
+  var maxG = 1;
+  Object.keys(vec.genres || {}).forEach(function (k) {
+    var v = Math.abs(vec.genres[k] || 0);
+    if (v > maxG) maxG = v;
+  });
+  var cGenres = Array.isArray(cand.genres) ? cand.genres : [];
+  var gScore = 0;
+  if (cGenres.length) {
+    var sumG = 0;
+    for (var i = 0; i < cGenres.length; i++) {
+      sumG += ((vec.genres && vec.genres[cGenres[i]]) || 0) / maxG;
+    }
+    gScore = Math.max(0, Math.min(1, 0.4 + (sumG / cGenres.length) * 0.6));
+  } else gScore = 0.45;
+  var cTags = Array.isArray(cand.tags) ? cand.tags : [];
+  var tScore = 0.35;
+  if (cTags.length && vec.topTags && vec.topTags.length) {
+    var matches = 0;
+    for (var j = 0; j < cTags.length; j++) {
+      if (vec.topTags.indexOf(cTags[j]) >= 0) matches += 1;
+    }
+    tScore = Math.min(1, 0.25 + (matches / Math.min(4, vec.topTags.length)) * 0.75);
+  }
+  var rScore = Math.max(0, Math.min(1, (Number(recOverlap || 0)) / 2));
+  var fScore = 0.6;
+  if (cand.format && vec.preferredFormat && String(cand.format).toUpperCase() === vec.preferredFormat) fScore = 0.9;
+  var eps = Number(cand.episodes || 0);
+  if (eps > 0 && vec.avgLength > 0 && Math.abs(eps - vec.avgLength) <= 14) fScore = Math.min(1, fScore + 0.1);
+  var qRaw = Number(cand.score || (cand.averageScore ? cand.averageScore / 10 : 7.0));
+  var qScore = Math.max(0, Math.min(1, (qRaw - 5) / 5));
+  var total = (gScore * 0.35) + (tScore * 0.25) + (rScore * 0.25) + (fScore * 0.10) + (qScore * 0.05);
+  return Math.max(60, Math.min(99, Math.round(60 + total * 39)));
+}
+
+function tasteMapNode_(m, extra) {
+  if (!m || !m.title) return null;
+  var title = m.title.english || m.title.romaji || m.title.native || '';
+  if (!title) return null;
+  var score = m.averageScore ? Number((Number(m.averageScore) / 10).toFixed(1)) : null;
+  var aliases = [m.title.english, m.title.romaji, m.title.native].filter(Boolean);
+  var tagNames = Array.isArray(m.tags)
+    ? m.tags.filter(function (t) { return t && t.name && (t.rank === undefined || t.rank >= 60); }).slice(0, 6).map(function (t) { return t.name; })
+    : [];
+  return Object.assign({
+    id: Number(m.id || 0),
+    title: String(title),
+    name: String(title),
+    titleEnglish: m.title.english || '',
+    titleRomaji: m.title.romaji || '',
+    titleNative: m.title.native || '',
+    aliases: aliases,
+    format: String(m.format || ''),
+    episodes: m.episodes ? Number(m.episodes) : null,
+    year: m.seasonYear ? Number(m.seasonYear) : null,
+    status: String(m.status || ''),
+    score: score,
+    rating: score,
+    popularity: Number(m.popularity || 0),
+    genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+    tags: tagNames,
+    posterUrl: (m.coverImage && (m.coverImage.large || m.coverImage.medium)) || '',
+    coverUrl: (m.coverImage && (m.coverImage.large || m.coverImage.medium)) || '',
+    synopsis: String(m.description || '').replace(/<[^>]*>/g, '').slice(0, 320),
+    source: 'AniList',
+  }, extra || {});
+}
+
+function tasteAniListFetch_(query, variables, paceState) {
+  var st = paceState || { lastAt: 0 };
+  var now = Date.now();
+  var waitMs = TASTE_ANILIST_PACE_MS_ - (now - (st.lastAt || 0));
+  if (waitMs > 0 && typeof Utilities !== 'undefined' && typeof Utilities.sleep === 'function') {
+    Utilities.sleep(waitMs);
+  }
+  st.lastAt = Date.now();
+  var payload = JSON.stringify({ query: query, variables: variables || {} });
+  for (var attempt = 0; attempt < 2; attempt++) {
+    var resp = UrlFetchApp.fetch('https://graphql.anilist.co', {
+      method: 'post',
+      contentType: 'application/json',
+      payload: payload,
+      muteHttpExceptions: true,
+      headers: { Accept: 'application/json', 'User-Agent': 'LuciferOmniverse/1.3.0' },
+    });
+    var code = resp ? resp.getResponseCode() : 0;
+    if (code === 200) return JSON.parse(resp.getContentText() || '{}');
+    if (code === 429 && attempt === 0 && typeof Utilities !== 'undefined' && typeof Utilities.sleep === 'function') {
+      Utilities.sleep(2500);
+      continue;
+    }
+    throw new Error('AniList HTTP ' + code);
+  }
+  return {};
+}
+
+function tasteFetchMediaGraph_(title, paceState) {
+  var query =
+    'query ($search: String) {' +
+    ' Media(search: $search, type: ANIME, isAdult: false) {' +
+    '  id title { english romaji native } genres tags { name rank } format episodes averageScore' +
+    '  relations { edges { relationType node { id type isAdult title { english romaji native } format episodes averageScore popularity seasonYear status genres tags { name rank } coverImage { large medium } description(asHtml: false) } } }' +
+    '  recommendations(sort: RATING_DESC, perPage: 15) { edges { node { rating mediaRecommendation { id isAdult title { english romaji native } format episodes averageScore popularity seasonYear status genres tags { name rank } coverImage { large medium } description(asHtml: false) } } } }' +
+    ' }' +
+    '}';
+  var json = tasteAniListFetch_(query, { search: String(title || '').slice(0, 120) }, paceState);
+  var media = json && json.data && json.data.Media ? json.data.Media : null;
+  if (!media) return { anchor: null, universe: [], recs: [] };
+  var universe = [];
+  var relEdges = (media.relations && Array.isArray(media.relations.edges)) ? media.relations.edges : [];
+  for (var i = 0; i < relEdges.length; i++) {
+    var ed = relEdges[i];
+    if (!ed || !ed.node || ed.node.type !== 'ANIME' || ed.node.isAdult) continue;
+    if (!TASTE_UNIVERSE_RELATIONS_[ed.relationType]) continue;
+    var mappedU = tasteMapNode_(ed.node, { relationType: ed.relationType });
+    if (mappedU) universe.push(mappedU);
+  }
+  var relRank = { SEQUEL: 0, ALTERNATIVE: 1, PREQUEL: 2, SPIN_OFF: 3, SIDE_STORY: 4, MOVIE: 5 };
+  universe.sort(function (a, b) {
+    var ra = relRank[a.relationType] !== undefined ? relRank[a.relationType] : 9;
+    var rb = relRank[b.relationType] !== undefined ? relRank[b.relationType] : 9;
+    if (ra !== rb) return ra - rb;
+    return Number(b.year || 0) - Number(a.year || 0);
+  });
+  var recs = [];
+  var recEdges = (media.recommendations && Array.isArray(media.recommendations.edges)) ? media.recommendations.edges : [];
+  for (var j = 0; j < recEdges.length; j++) {
+    var rNode = recEdges[j] && recEdges[j].node && recEdges[j].node.mediaRecommendation;
+    if (!rNode || rNode.isAdult) continue;
+    var mappedR = tasteMapNode_(rNode, { recVotes: Number((recEdges[j].node && recEdges[j].node.rating) || 0) });
+    if (mappedR) recs.push(mappedR);
+  }
+  return { anchor: tasteMapNode_(media), universe: universe, recs: recs };
+}
+
+function tasteFetchGenreDiscovery_(genres, daySeed, paceState) {
+  var list = Array.isArray(genres) && genres.length ? genres.slice(0, 3) : ['Action', 'Thriller'];
+  var page = (Number(daySeed || 0) % 3) + 1;
+  var query =
+    'query ($genreIn: [String], $page: Int) {' +
+    ' Page(page: $page, perPage: 20) {' +
+    '  media(type: ANIME, genre_in: $genreIn, averageScore_greater: 71, sort: [SCORE_DESC, POPULARITY_DESC], isAdult: false) {' +
+    '   id title { english romaji native } format episodes averageScore popularity seasonYear status genres tags { name rank } coverImage { large medium } description(asHtml: false)' +
+    '  }' +
+    ' }' +
+    '}';
+  var json = tasteAniListFetch_(query, { genreIn: list, page: page }, paceState);
+  var arr = (json && json.data && json.data.Page && Array.isArray(json.data.Page.media)) ? json.data.Page.media : [];
+  return arr.map(function (n) { return tasteMapNode_(n); }).filter(Boolean);
+}
+
+function tasteReadWatchlistRowsReadOnly_(ss, tabName) {
+  var sh = ss.getSheetByName(tabName);
+  if (!sh) return [];
+  var numRows = OMNIVERSE_CONFIG.LAST_RECORD_ROW - OMNIVERSE_CONFIG.FIRST_RECORD_ROW + 1;
+  var vals = sh.getRange(OMNIVERSE_CONFIG.FIRST_RECORD_ROW, 1, numRows, 12).getDisplayValues();
+  var out = [];
+  for (var i = 0; i < vals.length; i++) {
+    var r = vals[i];
+    var name = String(r[0] || '').trim();
+    if (!name) continue;
+    out.push({
+      name: name,
+      episode_watching_now: Number(r[3] || 0) || 0,
+      episodes_in_season: Number(r[2] || 0) || 0,
+      status: String(r[4] || '').trim(),
+      genre: String(r[7] || '').trim(),
+      rating: r[8] !== '' ? Number(r[8]) : null,
+    });
+  }
+  return out;
+}
+
+function getPersonalizedDashboardFeed(forceRefresh) {
+  var email = tasteCurrentEmail_();
+  var cacheKey = tasteFeedCacheKey_(email);
+  var cache = (typeof CacheService !== 'undefined') ? CacheService.getScriptCache() : null;
+  var meta = tasteReadMeta_();
+  if (!forceRefresh && cache) {
+    try {
+      var raw = cache.get(cacheKey);
+      if (raw) {
+        var hit = JSON.parse(raw);
+        if (hit && hit.feed) {
+          hit.cached = true;
+          hit.lastMidnightRunAt = meta.lastRunAt || '';
+          return hit;
+        }
+      }
+    } catch (_cErr) {}
+  }
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var row = ss ? readUserTasteCacheRow_(ss, email) : null;
+  var resp = {
+    ok: true,
+    success: true,
+    cached: false,
+    tasteProfile: row ? row.tasteProfile : null,
+    feed: row ? row.dailyFeed : null,
+    updatedAt: row ? row.updatedAt : '',
+    lastMidnightRunAt: meta.lastRunAt || '',
+    signals: readUserTasteSignals_(email),
+  };
+  if (cache && resp.feed) {
+    try {
+      var ser = JSON.stringify(resp);
+      if (ser.length < 95000) cache.put(cacheKey, ser, TASTE_FEED_CACHE_TTL_SEC_);
+    } catch (_pErr) {}
+  }
+  return resp;
+}
+
+function runDailyMidnightTasteRefresh(options) {
+  var startedAt = Date.now();
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+  var reg = readAppUsersRows_(ss, false);
+  var targets = [];
+  var seenEmails = {};
+  var adminInfo = getAdminResolutionInfo_(ss);
+  var adminEmail = normalizeEmail_(adminInfo && adminInfo.primary ? adminInfo.primary : 'admin');
+  targets.push({ email: adminEmail || 'admin', sheetName: OMNIVERSE_CONFIG.ANIME_SHEET_TAB });
+  seenEmails[adminEmail || 'admin'] = true;
+  (reg.rows || []).forEach(function (u) {
+    if (!u || u.status === 'Blocked') return;
+    var em = normalizeEmail_(u.gmail);
+    if (!em || seenEmails[em]) return;
+    seenEmails[em] = true;
+    targets.push({ email: em, sheetName: u.role === 'admin' ? OMNIVERSE_CONFIG.ANIME_SHEET_TAB : u.sheetName });
+  });
+
+  var dayStr = Utilities ? Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd') : new Date().toISOString().slice(0, 10);
+  var daySeed = dayStr.split('').reduce(function (a, ch) { return a + ch.charCodeAt(0); }, 0);
+  var paceState = { lastAt: 0 };
+  var processed = 0;
+  var checkpointed = false;
+  var cache = (typeof CacheService !== 'undefined') ? CacheService.getScriptCache() : null;
+
+  for (var t = 0; t < targets.length; t++) {
+    if (Date.now() - startedAt > TASTE_MAX_RUNTIME_MS_) {
+      checkpointed = true;
+      break;
+    }
+    var tgt = targets[t];
+    var records = tgt.sheetName ? tasteReadWatchlistRowsReadOnly_(ss, tgt.sheetName) : [];
+    var signals = readUserTasteSignals_(tgt.email);
+    var vector = tasteBuildVector_(records, signals);
+
+    // Watchlist deduplication index (English/Romaji/normalized)
+    var watchKeys = {};
+    var completedKeys = {};
+    records.forEach(function (r) {
+      var nk = tasteNormalizeTitle_(r.name);
+      if (!nk) return;
+      watchKeys[nk] = true;
+      if (String(r.status || '').toLowerCase() === 'completed') completedKeys[nk] = true;
+    });
+    var isOnWatchlist = function (cand) {
+      var arr = [cand.title, cand.titleEnglish, cand.titleRomaji, cand.titleNative].concat(Array.isArray(cand.aliases) ? cand.aliases : []);
+      for (var k = 0; k < arr.length; k++) {
+        var nk = tasteNormalizeTitle_(arr[k]);
+        if (nk && watchKeys[nk]) return true;
+      }
+      return false;
+    };
+    var isCompleted = function (cand) {
+      var arr = [cand.title, cand.titleEnglish, cand.titleRomaji, cand.titleNative];
+      for (var k = 0; k < arr.length; k++) {
+        var nk = tasteNormalizeTitle_(arr[k]);
+        if (nk && completedKeys[nk]) return true;
+      }
+      return false;
+    };
+
+    // Pick top 3-5 diverse seeds (rating >= 8 / ongoing / recent clicks)
+    var seedRows = records.slice().sort(function (a, b) {
+      return (Number(b.rating || 0) - Number(a.rating || 0));
+    });
+    var seedTitles = [];
+    var seenSeedKeys = {};
+    var pushSeed = function (name) {
+      var nk = tasteNormalizeTitle_(name);
+      if (!nk || seenSeedKeys[nk] || seedTitles.length >= 4) return;
+      seenSeedKeys[nk] = true;
+      seedTitles.push(name);
+    };
+    (signals.lastClickedAnime || []).slice(0, 2).forEach(pushSeed);
+    seedRows.slice(0, 6).forEach(function (r) { pushSeed(r.name); });
+    if (!seedTitles.length) seedTitles = ['Fullmetal Alchemist: Brotherhood', 'Attack on Titan'];
+
+    var franchiseSeed = seedTitles[0] || '';
+    var franchiseItems = [];
+    var recMap = {};
+    var anchorBecauseTitle = seedTitles[0] || '';
+    var becauseItems = [];
+
+    for (var sIdx = 0; sIdx < seedTitles.length; sIdx++) {
+      if (Date.now() - startedAt > TASTE_MAX_RUNTIME_MS_) { checkpointed = true; break; }
+      try {
+        var graph = tasteFetchMediaGraph_(seedTitles[sIdx], paceState);
+        if (sIdx === 0 && graph.universe.length) {
+          franchiseSeed = (graph.anchor && graph.anchor.title) || seedTitles[0];
+          franchiseItems = graph.universe.filter(function (u) { return !isCompleted(u); }).slice(0, 12);
+          becauseItems = graph.recs.filter(function (r) { return !isOnWatchlist(r); }).slice(0, 12);
+          anchorBecauseTitle = franchiseSeed;
+        }
+        graph.recs.forEach(function (rc) {
+          if (!rc || isOnWatchlist(rc)) return;
+          var rk = String(rc.id || tasteNormalizeTitle_(rc.title));
+          if (!recMap[rk]) recMap[rk] = { item: rc, overlap: 1 };
+          else recMap[rk].overlap += 1;
+        });
+      } catch (_gErr) {}
+    }
+
+    var genrePool = [];
+    try {
+      genrePool = tasteFetchGenreDiscovery_(vector.topGenres, daySeed, paceState);
+    } catch (_gpErr) {}
+    var moodPool = [];
+    if (vector.secondaryGenres && vector.secondaryGenres.length) {
+      try {
+        moodPool = tasteFetchGenreDiscovery_(vector.secondaryGenres, daySeed + 1, paceState);
+      } catch (_mpErr) {}
+    }
+
+    var candidateMap = {};
+    Object.keys(recMap).forEach(function (rk) {
+      var entry = recMap[rk];
+      var item = Object.assign({}, entry.item, {
+        matchPercent: tasteScoreCandidate_(entry.item, vector, entry.overlap),
+      });
+      candidateMap[rk] = item;
+    });
+    genrePool.forEach(function (gc) {
+      if (isOnWatchlist(gc)) return;
+      var gk = String(gc.id || tasteNormalizeTitle_(gc.title));
+      if (!candidateMap[gk]) {
+        candidateMap[gk] = Object.assign({}, gc, {
+          matchPercent: tasteScoreCandidate_(gc, vector, 0),
+        });
+      }
+    });
+
+    var ranked = Object.keys(candidateMap).map(function (k) { return candidateMap[k]; })
+      .sort(function (a, b) { return (b.matchPercent || 0) - (a.matchPercent || 0) || (b.score || 0) - (a.score || 0); });
+
+    var forYou = ranked.slice(0, 15);
+    var hiddenGems = ranked.filter(function (it) {
+      return Number(it.score || 0) >= 7.5 && Number(it.popularity || 0) > 0 && Number(it.popularity || 0) < 120000;
+    }).slice(0, 12);
+    var moodSwitch = moodPool.filter(function (it) { return !isOnWatchlist(it); }).map(function (it) {
+      return Object.assign({}, it, { matchPercent: tasteScoreCandidate_(it, vector, 0) });
+    }).slice(0, 12);
+    var scoredBecause = becauseItems.map(function (it) {
+      return Object.assign({}, it, { matchPercent: tasteScoreCandidate_(it, vector, 1) });
+    });
+    var updatedIso = new Date().toISOString();
+    var dailyFeed = {
+      dayKey: dayStr,
+      updatedAt: updatedIso,
+      franchiseSeed: franchiseSeed,
+      becauseSeed: anchorBecauseTitle,
+      forYou: forYou,
+      franchiseUniverse: franchiseItems,
+      becauseYouWatched: scoredBecause,
+      hiddenGems: hiddenGems,
+      moodSwitch: moodSwitch,
+      tasteSummary: {
+        topGenres: vector.topGenres,
+        secondaryGenres: vector.secondaryGenres,
+        topTags: vector.topTags,
+        preferredFormat: vector.preferredFormat,
+      },
+    };
+    withScriptLock_(function () {
+      upsertUserTasteCacheRow_(ss, tgt.email, vector, dailyFeed, updatedIso);
+    });
+    if (cache) {
+      try {
+        var cachedObj = {
+          ok: true,
+          success: true,
+          cached: false,
+          tasteProfile: vector,
+          feed: dailyFeed,
+          updatedAt: updatedIso,
+          lastMidnightRunAt: updatedIso,
+        };
+        var ser = JSON.stringify(cachedObj);
+        if (ser.length < 95000) cache.put(tasteFeedCacheKey_(tgt.email), ser, TASTE_FEED_CACHE_TTL_SEC_);
+      } catch (_cwErr) {}
+    }
+    processed += 1;
+  }
+
+  var meta = {
+    lastRunAt: new Date().toISOString(),
+    usersProcessed: processed,
+    status: checkpointed ? 'checkpointed' : 'ok',
+    elapsedMs: Date.now() - startedAt,
+    checkpointed: checkpointed,
+    manual: Boolean(options && options.manual),
+  };
+  tasteWriteMeta_(meta);
+  return Object.assign({ ok: true, success: true, triggerCount: tasteCountTriggers_() }, meta);
+}
+
+function runTasteRefreshNow() {
+  requireAdmin_('runTasteRefreshNow');
+  return runDailyMidnightTasteRefresh({ manual: true });
 }

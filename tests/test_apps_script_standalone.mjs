@@ -7494,6 +7494,219 @@ test('v1.2.9 Discover Watch Now opens player directly without redirecting to Sea
   assert.equal(watchedItem.titleRomaji, 'Ore dake Level Up na Ken');
 });
 
+test('v1.3.0 3-Stage Taste Engine: Day-0 cold start, Dragon Ball Z first-click universe hook, scoring, UserTasteCache isolation, and idempotent 12AM IST trigger', async () => {
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script/Code.gs'), 'utf8');
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+
+  // 1. CSS uses semantic theme tokens & Admin System card is present
+  const cssSlice = html.slice(html.indexOf('.omni-vibe-strip'), html.indexOf('.omni-taste-card-meta') + 120);
+  assert.ok(cssSlice.includes('var(--accent-soft)') && cssSlice.includes('var(--accent-border)') && cssSlice.includes('var(--accent-pair)'));
+  assert.ok(!/#(?:06b6d4|22d3ee|14b8a6|10b981|38bdf8|0ea5e9)/i.test(cssSlice), 'Taste Engine CSS must not hardcode cyan/teal/green');
+  assert.ok(html.includes('adm-taste-run-btn') && html.includes('adm-taste-trigger-btn'));
+  assert.ok(html.includes('Daily Taste Engine (12:00 AM IST)'));
+
+  // 2. Frontend TasteEngine Day-0 cold start & Dragon Ball Z first-click hook
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(sprintMatch);
+  const ls = new Map();
+  const mockWin = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android' },
+    localStorage: {
+      getItem: (k) => ls.has(k) ? ls.get(k) : null,
+      setItem: (k, v) => ls.set(k, String(v)),
+      removeItem: (k) => ls.delete(k),
+    },
+    document: {
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ style: {}, classList: { add() {}, remove() {} }, setAttribute() {}, addEventListener() {}, appendChild() {}, querySelectorAll: () => [] }),
+      head: { appendChild() {} },
+      body: { appendChild() {}, classList: { add() {}, remove() {} } },
+      addEventListener() {},
+    },
+    addEventListener() {},
+    fetch: async () => ({
+      ok: true,
+      json: async () => ({
+        data: {
+          Media: {
+            id: 813,
+            title: { english: 'Dragon Ball Z', romaji: 'Dragon Ball Z' },
+            genres: ['Action', 'Adventure'],
+            tags: [{ name: 'Shounen', rank: 90 }],
+            format: 'TV',
+            episodes: 291,
+            averageScore: 81,
+            relations: {
+              edges: [
+                { relationType: 'SEQUEL', node: { id: 170083, type: 'ANIME', isAdult: false, title: { english: 'Dragon Ball Daima', romaji: 'Dragon Ball Daima' }, format: 'TV', episodes: 20, averageScore: 79, popularity: 80000, seasonYear: 2024, genres: ['Action', 'Adventure'], tags: [{ name: 'Shounen', rank: 85 }], coverImage: { large: 'https://img/daima.jpg' } } },
+                { relationType: 'SEQUEL', node: { id: 21175, type: 'ANIME', isAdult: false, title: { english: 'Dragon Ball Super', romaji: 'Dragon Ball Super' }, format: 'TV', episodes: 131, averageScore: 74, popularity: 350000, seasonYear: 2015, genres: ['Action', 'Adventure'], tags: [{ name: 'Shounen', rank: 88 }], coverImage: { large: 'https://img/dbs.jpg' } } },
+                { relationType: 'MOVIE', node: { id: 1621, type: 'ANIME', isAdult: false, title: { english: 'Dragon Ball Z: Broly', romaji: 'DBZ Broly' }, format: 'MOVIE', episodes: 1, averageScore: 72, popularity: 95000, seasonYear: 1993, genres: ['Action'], tags: [], coverImage: { large: 'https://img/broly.jpg' } } },
+              ],
+            },
+            recommendations: {
+              edges: [
+                { node: { rating: 420, mediaRecommendation: { id: 20, isAdult: false, title: { english: 'Naruto', romaji: 'Naruto' }, format: 'TV', episodes: 220, averageScore: 80, popularity: 700000, seasonYear: 2002, genres: ['Action', 'Adventure'], tags: [{ name: 'Shounen', rank: 90 }], coverImage: { large: 'https://img/naruto.jpg' } } } },
+                { node: { rating: 350, mediaRecommendation: { id: 21, isAdult: false, title: { english: 'One Piece', romaji: 'One Piece' }, format: 'TV', episodes: 1100, averageScore: 87, popularity: 900000, seasonYear: 1999, genres: ['Action', 'Adventure'], tags: [{ name: 'Shounen', rank: 95 }], coverImage: { large: 'https://img/op.jpg' } } } },
+                { node: { rating: 200, mediaRecommendation: { id: 269, isAdult: false, title: { english: 'Bleach', romaji: 'Bleach' }, format: 'TV', episodes: 366, averageScore: 79, popularity: 600000, seasonYear: 2004, genres: ['Action'], tags: [{ name: 'Shounen', rank: 88 }], coverImage: { large: 'https://img/bleach.jpg' } } } },
+              ],
+            },
+          },
+        },
+      }),
+    }),
+  };
+  mockWin.window = mockWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: mockWin, document: mockWin.document, localStorage: mockWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const te = mockWin.OmniverseSprintModules.TasteEngine;
+
+  // Day-0 cold start populates curated shelves + vibe chips
+  const day0Html = te.renderDashboardShelves([], { domain: 'anime' });
+  assert.ok(day0Html.includes('Trending Right Now'));
+  assert.ok(day0Html.includes('Essential Starter Classics'));
+  assert.ok(day0Html.includes('Short 12-Episode Binges'));
+  assert.ok(day0Html.includes('Dark Thriller') && day0Html.includes('Isekai') && day0Html.includes('Sci-Fi') && day0Html.includes('Romance'));
+
+  // Taste vector weighting: >=8.5 (+3), Completed (+2), >=24 eps (+0.5), Ongoing (+1.5), Dropped (-2.5), <=5 (-2)
+  const vec = te.computeVector([
+    { name: 'Fullmetal Alchemist: Brotherhood', status: 'Completed', rating: 9.2, episode_watching_now: 64, genre: 'Action, Adventure' },
+    { name: 'Weak Show', status: 'Dropped', rating: 4.0, episode_watching_now: 3, genre: 'Slice of Life' },
+    { name: 'One Piece', status: 'Ongoing', rating: 8.8, episode_watching_now: 100, genre: 'Action, Adventure' },
+  ], { lastClickedAnime: ['Dragon Ball Z'] });
+  assert.ok(vec.genres.Action > 9, 'Positive genres should accumulate strong weight');
+  assert.ok(vec.genres['Slice of Life'] < 0, 'Dropped + low rating should negatively weight genre');
+  const highMatch = te.scoreCandidate({ genres: ['Action', 'Adventure'], tags: [], format: 'TV', episodes: 50, score: 8.8 }, vec, 2);
+  assert.ok(highMatch >= 80 && highMatch <= 99, `Expected high match %, got ${highMatch}`);
+
+  // Dragon Ball Z first-click hook (with Dragon Ball Super Completed + One Piece on Watchlist)
+  te.renderDashboardShelves([
+    { name: 'Dragon Ball Super', status: 'Completed', rating: 8.0, episode_watching_now: 131, genre: 'Action' },
+    { name: 'One Piece', status: 'Ongoing', rating: 9.0, episode_watching_now: 100, genre: 'Action' },
+  ], { domain: 'anime' });
+  const pack = await te.expandFirstClick({ title: 'Dragon Ball Z' });
+  assert.equal(pack.anchorTitle, 'Dragon Ball Z');
+  assert.ok(pack.universe.some((x) => x.title === 'Dragon Ball Daima'));
+  assert.ok(pack.universe.some((x) => x.title === 'Dragon Ball Z: Broly'));
+  assert.ok(!pack.universe.some((x) => x.title === 'Dragon Ball Super'), 'Completed franchise entry must be filtered out');
+  assert.ok(pack.related.some((x) => x.title === 'Naruto'));
+  assert.ok(!pack.related.some((x) => x.title === 'One Piece'), 'Watchlist entry must be deduplicated');
+  const hookedHtml = te.renderDashboardShelves([
+    { name: 'Dragon Ball Super', status: 'Completed', rating: 8.0, episode_watching_now: 131, genre: 'Action' },
+    { name: 'One Piece', status: 'Ongoing', rating: 9.0, episode_watching_now: 100, genre: 'Action' },
+  ], { domain: 'anime' });
+  assert.ok(hookedHtml.includes('Explore the Dragon Ball Z Universe'));
+  assert.ok(hookedHtml.includes('Because You Checked Out Dragon Ball Z'));
+  assert.ok(/% Match/.test(hookedHtml));
+
+  // 3. Backend Code.gs: UserTasteCache isolation + idempotent Asia/Kolkata 12AM trigger + runDailyMidnightTasteRefresh
+  const sheets = new Map();
+  const makeSheet = (name, initRows = []) => {
+    const data = initRows.map((r) => r.slice());
+    return {
+      name,
+      data,
+      getLastRow: () => data.length,
+      setFrozenRows() {},
+      getRange(row, col, numRows = 1, numCols = 1) {
+        return {
+          getDisplayValues: () => Array.from({ length: numRows }, (_, r) =>
+            Array.from({ length: numCols }, (_, c) => String((data[row - 1 + r] && data[row - 1 + r][col - 1 + c]) ?? ''))
+          ),
+          setValues(vals) {
+            for (let r = 0; r < vals.length; r++) {
+              while (data.length < row + r) data.push([]);
+              for (let c = 0; c < vals[r].length; c++) data[row - 1 + r][col - 1 + c] = vals[r][c];
+            }
+          },
+          setFontWeight() {},
+        };
+      },
+    };
+  };
+  const masterRows = Array.from({ length: 10 }, () => Array(12).fill(''));
+  masterRows[8] = ['Dragon Ball Z', '', 291, 291, 'Completed', '', '', 'Action, Adventure', 9.0, '', '', ''];
+  const masterSheet = makeSheet('Anime Watchlist', masterRows);
+  sheets.set('Anime Watchlist', masterSheet);
+  const props = new Map();
+  const cacheMap = new Map();
+  let triggers = [{ handler: 'runDailyMidnightTasteRefresh' }, { handler: 'runDailyMidnightTasteRefresh' }];
+  let createdTrig = null;
+  const gsSandbox = {
+    console, Date, Math, JSON, Array, Object, String, Number, Boolean, RegExp, Error, parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+    PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => props.get(k) || null, setProperty: (k, v) => props.set(k, String(v)) }) },
+    CacheService: { getScriptCache: () => ({ get: (k) => cacheMap.get(k) || null, put: (k, v) => cacheMap.set(k, String(v)), remove: (k) => cacheMap.delete(k) }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock() {}, releaseLock() {} }) },
+    Utilities: { sleep() {}, formatDate: () => '2026-12-28' },
+    SpreadsheetApp: {
+      getActiveSpreadsheet: () => ({
+        getSheetByName: (n) => sheets.get(n) || null,
+        insertSheet: (n) => { const s = makeSheet(n, []); sheets.set(n, s); return s; },
+      }),
+    },
+    ScriptApp: {
+      getProjectTriggers: () => triggers.map((t) => ({ _t: t, getHandlerFunction: () => t.handler })),
+      deleteTrigger: (obj) => { triggers = triggers.filter((x) => x !== obj._t); },
+      newTrigger: (fn) => {
+        const spec = { handler: fn };
+        const b = {
+          timeBased: () => b,
+          atHour: (h) => { spec.hour = h; return b; },
+          everyDays: (d) => { spec.days = d; return b; },
+          inTimezone: (tz) => { spec.tz = tz; return b; },
+          create: () => { triggers.push(spec); createdTrig = spec; return spec; },
+        };
+        return b;
+      },
+    },
+    UrlFetchApp: {
+      fetch: () => ({
+        getResponseCode: () => 200,
+        getContentText: () => JSON.stringify({
+          data: {
+            Media: {
+              id: 813, title: { english: 'Dragon Ball Z', romaji: 'Dragon Ball Z' }, genres: ['Action'], tags: [{ name: 'Shounen', rank: 90 }],
+              relations: { edges: [{ relationType: 'SEQUEL', node: { id: 170083, type: 'ANIME', isAdult: false, title: { english: 'Dragon Ball Daima' }, format: 'TV', episodes: 20, averageScore: 79, popularity: 80000, genres: ['Action'] } }] },
+              recommendations: { edges: [{ node: { rating: 300, mediaRecommendation: { id: 20, isAdult: false, title: { english: 'Naruto' }, format: 'TV', episodes: 220, averageScore: 80, popularity: 700000, genres: ['Action'] } } }] },
+            },
+            Page: { media: [{ id: 11061, title: { english: 'Hunter x Hunter' }, format: 'TV', episodes: 148, averageScore: 89, popularity: 80000, genres: ['Action', 'Adventure'] }] },
+          },
+        }),
+      }),
+    },
+    AUTH_CONTEXT_: { gmail: 'admin@test.com', role: 'admin', status: 'Active', sheetName: 'Anime Watchlist' },
+  };
+  vm.runInNewContext(codeGs, gsSandbox);
+  gsSandbox.AUTH_CONTEXT_ = { gmail: 'admin@test.com', role: 'admin', status: 'Active', sheetName: 'Anime Watchlist' };
+  gsSandbox.getAdminResolutionInfo_ = () => ({ primary: 'admin@test.com' });
+
+  const trigRes = gsSandbox.installMidnightTasteTrigger();
+  assert.equal(trigRes.deletedCount, 2, 'Duplicate triggers must be removed before creating new one');
+  assert.equal(trigRes.triggerCount, 1);
+  assert.equal(createdTrig.hour, 0);
+  assert.equal(createdTrig.days, 1);
+  assert.equal(createdTrig.tz, 'Asia/Kolkata');
+
+  const sigRes = gsSandbox.recordTasteSignals({ lastClickedAnime: ['Dragon Ball Z'], lastSearchedTitles: ['Daima'] });
+  assert.equal(sigRes.ok, true);
+
+  const runRes = gsSandbox.runDailyMidnightTasteRefresh({ manual: true });
+  assert.equal(runRes.ok, true);
+  assert.equal(runRes.usersProcessed, 1);
+  assert.ok(sheets.has('UserTasteCache'), 'UserTasteCache must be created separately');
+  assert.equal(masterSheet.data[8][0], 'Dragon Ball Z', 'Anime Watchlist must remain completely untouched');
+  const feedRes = gsSandbox.getPersonalizedDashboardFeed(false);
+  assert.equal(feedRes.ok, true);
+  assert.equal(feedRes.cached, true);
+  assert.ok(feedRes.feed.franchiseUniverse.some((x) => x.title === 'Dragon Ball Daima'));
+  assert.ok(feedRes.feed.forYou.some((x) => x.title === 'Naruto' || x.title === 'Hunter x Hunter'));
+});
+
 
 
 

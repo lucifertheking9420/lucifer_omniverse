@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.2.9"; window.__APP_WEB_CODE__ = 16;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.3.0"; window.__APP_WEB_CODE__ = 17;</script>
     <script>
       (function () {
         try {
@@ -5117,6 +5117,58 @@
         min-width: 44px; min-height: 44px; border-radius: 10px; border: 1px solid rgba(var(--accent-rgb), 0.4);
         background: rgba(15, 23, 42, 0.9); color: var(--accent-soft); cursor: pointer; font-size: 16px;
       }
+      .omni-vibe-strip {
+        display: flex; flex-wrap: nowrap; overflow-x: auto; gap: 7px; padding: 4px 0 8px;
+        scrollbar-width: none; -webkit-overflow-scrolling: touch;
+      }
+      .omni-vibe-strip::-webkit-scrollbar { display: none; }
+      .omni-vibe-chip {
+        flex-shrink: 0; padding: 7px 13px; border-radius: 999px; font-size: 11px; font-weight: 800;
+        border: 1px solid rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.05);
+        color: rgba(255, 255, 255, 0.78); cursor: pointer; transition: all 0.16s ease;
+      }
+      .omni-vibe-chip.active {
+        background: var(--accent-soft); border-color: var(--accent-border); color: var(--accent-pair);
+        box-shadow: var(--accent-glow);
+      }
+      .omni-taste-section { margin: 14px 0 8px; }
+      .omni-taste-head {
+        display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px;
+      }
+      .omni-taste-title {
+        margin: 0; font-size: 14px; font-weight: 900; color: #f8fafc; letter-spacing: -0.01em;
+        display: inline-flex; align-items: center; gap: 6px;
+      }
+      .omni-taste-badge {
+        font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em;
+        padding: 2px 7px; border-radius: 999px; background: var(--accent-soft);
+        border: 1px solid var(--accent-border); color: var(--accent-pair);
+      }
+      .omni-taste-sub { font-size: 10px; color: rgba(255, 255, 255, 0.56); font-weight: 600; }
+      .omni-match-pill {
+        position: absolute; top: 6px; left: 6px; z-index: 2; padding: 2px 6px; border-radius: 999px;
+        font-size: 9px; font-weight: 900; letter-spacing: 0.02em;
+        background: rgba(11, 15, 25, 0.86); border: 1px solid var(--accent-border); color: var(--accent-pair);
+        backdrop-filter: blur(6px);
+      }
+      .omni-rel-pill {
+        position: absolute; top: 6px; right: 6px; z-index: 2; padding: 2px 6px; border-radius: 999px;
+        font-size: 8px; font-weight: 800; text-transform: uppercase;
+        background: var(--accent-soft); border: 1px solid var(--accent-border); color: var(--accent-pair);
+      }
+      .omni-taste-card {
+        width: 126px; flex-shrink: 0; cursor: pointer; display: flex; flex-direction: column; gap: 5px;
+      }
+      .omni-taste-poster-box {
+        position: relative; width: 126px; height: 180px; border-radius: 12px; overflow: hidden;
+        background: rgba(255, 255, 255, 0.05); border: 1px solid rgba(255, 255, 255, 0.09);
+      }
+      .omni-taste-poster-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+      .omni-taste-card-name {
+        font-size: 11px; font-weight: 800; color: #f8fafc; line-height: 1.25;
+        display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+      }
+      .omni-taste-card-meta { font-size: 10px; color: rgba(255, 255, 255, 0.58); font-weight: 600; }
       .admin-shield-btn { position: relative; }
       .admin-unread-badge {
         position: absolute; top: -4px; right: -4px; min-width: 16px; height: 16px;
@@ -8217,6 +8269,9 @@
           return (e && e.data && typeof e.data === "object") ? e.data : null;
         };
         OmniDBCache.prefetchAdminBundle = function (callFn) {
+          if (callFn && win.OmniverseSprintModules && win.OmniverseSprintModules.TasteEngine) {
+            void win.OmniverseSprintModules.TasteEngine.hydrateFeed(callFn);
+          }
           if (!callFn || !isAdminUser()) return Promise.resolve(null);
           if (OmniDBCache._admPrefetching) return Promise.resolve(null);
           OmniDBCache._admPrefetching = true;
@@ -8466,6 +8521,14 @@
               '<button id="omni-top10-watch-btn" type="button" class="omni-btn" style="flex:1;">▶ Watch Now</button>' +
               '</div></div>';
             var self = this;
+            if (win.OmniverseSprintModules && win.OmniverseSprintModules.TasteEngine) {
+              void win.OmniverseSprintModules.TasteEngine.expandFirstClick(item, {
+                callBackend: callBackend,
+                onUpdate: function () {
+                  if (typeof win.__omniverseRefreshDashboard === "function") win.__omniverseRefreshDashboard();
+                },
+              });
+            }
             var closeBtn = doc.getElementById("omni-top10-sheet-close");
             if (closeBtn) closeBtn.onclick = function () { self.closeDetail(); };
             sh.onclick = function (ev) { if (ev && ev.target === sh) self.closeDetail(); };
@@ -8491,6 +8554,9 @@
             var watchBtn = doc.getElementById("omni-top10-watch-btn");
             if (watchBtn) watchBtn.onclick = function () {
               self.closeDetail();
+              if (win.OmniverseSprintModules && win.OmniverseSprintModules.TasteEngine) {
+                void win.OmniverseSprintModules.TasteEngine.expandFirstClick(item, { callBackend: callBackend });
+              }
               if (typeof win.__omniverseOpenDiscoverWatch === "function") {
                 win.__omniverseOpenDiscoverWatch(item);
                 return;
@@ -8730,12 +8796,529 @@
           clear: function () { _omniNavStack.length = 0; },
         };
 
+        var TasteEngine = (function () {
+          var SIGNALS_KEY = "omniverse_taste_signals_v1";
+          var FEED_KEY = "taste:daily_feed:v1";
+          var HOOK_KEY_PREFIX = "taste:hook:v1:";
+          var UNIVERSE_KEY = "taste:universe:v1";
+          var VIBE_CHIPS = ["All", "Action", "Dark Thriller", "Isekai", "Sci-Fi", "Romance"];
+          var VIBE_GENRE_MAP = {
+            "All": [],
+            "Action": ["Action", "Adventure"],
+            "Dark Thriller": ["Thriller", "Psychological", "Horror", "Mystery"],
+            "Isekai": ["Fantasy", "Isekai", "Adventure"],
+            "Sci-Fi": ["Sci-Fi", "Mecha"],
+            "Romance": ["Romance", "Drama", "Slice of Life"],
+          };
+          var UNIVERSE_RELS = {
+            SEQUEL: true, PREQUEL: true, SIDE_STORY: true, SPIN_OFF: true, ALTERNATIVE: true, MOVIE: true,
+          };
+          var STARTER_CLASSICS = [
+            { id: 5114, title: "Fullmetal Alchemist: Brotherhood", genres: ["Action", "Adventure", "Fantasy"], tags: ["Alchemy", "Conspiracy"], score: 9.0, episodes: 64, year: 2009, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx5114-KJTQz9AIm6Wk.jpg" },
+            { id: 1535, title: "Death Note", genres: ["Mystery", "Psychological", "Thriller"], tags: ["Anti-Hero", "Detective"], score: 8.4, episodes: 37, year: 2006, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx1535-lawCwhzhi96X.jpg" },
+            { id: 16498, title: "Attack on Titan", genres: ["Action", "Drama", "Fantasy"], tags: ["Survival", "Military"], score: 8.5, episodes: 25, year: 2013, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx16498-73IhOXpJZiMF.jpg" },
+            { id: 11061, title: "Hunter x Hunter (2011)", genres: ["Action", "Adventure", "Fantasy"], tags: ["Shounen", "Super Power"], score: 8.9, episodes: 148, year: 2011, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx11061-sIpBprNRfzCe.png" },
+            { id: 9253, title: "Steins;Gate", genres: ["Drama", "Sci-Fi", "Thriller"], tags: ["Time Manipulation"], score: 8.9, episodes: 24, year: 2011, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx9253-7pdcVzQSkKxT.jpg" },
+            { id: 101922, title: "Demon Slayer", genres: ["Action", "Adventure", "Fantasy"], tags: ["Demons", "Swordplay"], score: 8.2, episodes: 26, year: 2019, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx101922-WBsBl0ClmgYL.jpg" },
+            { id: 113415, title: "Jujutsu Kaisen", genres: ["Action", "Supernatural"], tags: ["Urban Fantasy", "Shounen"], score: 8.5, episodes: 24, year: 2020, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx113415-bbBWj4pEFseh.jpg" },
+            { id: 1, title: "Cowboy Bebop", genres: ["Action", "Adventure", "Sci-Fi"], tags: ["Space", "Noir"], score: 8.6, episodes: 26, year: 1998, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx1-CXtrrkMpJ8Zq.png" },
+          ];
+          var SHORT_BINGES = [
+            { id: 120377, title: "Cyberpunk: Edgerunners", genres: ["Action", "Sci-Fi", "Thriller"], tags: ["Cyberpunk"], score: 8.6, episodes: 10, year: 2022, format: "ONA", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx120377-p8qH3W8v3a9h.jpg" },
+            { id: 21234, title: "ERASED", genres: ["Drama", "Mystery", "Thriller"], tags: ["Time Manipulation"], score: 8.1, episodes: 12, year: 2016, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx21234-b11o80c1K7lP.jpg" },
+            { id: 118547, title: "Odd Taxi", genres: ["Drama", "Mystery", "Psychological"], tags: ["Noir"], score: 8.6, episodes: 13, year: 2021, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx118547-l0C9r6z4x5qQ.jpg" },
+            { id: 130003, title: "Bocchi the Rock!", genres: ["Comedy", "Slice of Life"], tags: ["Music"], score: 8.7, episodes: 12, year: 2022, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx130003-HTDmeL4RGeJ4.png" },
+            { id: 21827, title: "Violet Evergarden", genres: ["Drama", "Fantasy", "Slice of Life"], tags: ["Coming of Age"], score: 8.5, episodes: 13, year: 2018, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx21827-ubzq619ZAUBt.png" },
+            { id: 21087, title: "One-Punch Man", genres: ["Action", "Comedy", "Sci-Fi"], tags: ["Parody", "Superhero"], score: 8.3, episodes: 12, year: 2015, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx21087-2OkwiVSpD4fd.jpg" },
+            { id: 108632, title: "Horimiya", genres: ["Comedy", "Romance", "Slice of Life"], tags: ["School"], score: 8.1, episodes: 13, year: 2021, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx108632-m7Q5c7o2lE2Y.jpg" },
+            { id: 21355, title: "Re:ZERO", genres: ["Action", "Drama", "Fantasy", "Psychological"], tags: ["Isekai", "Time Loop"], score: 8.1, episodes: 25, year: 2016, format: "TV", posterUrl: "https://s4.anilist.co/file/anilistcdn/media/anime/cover/medium/bx21355-wIgslsRESgyp.jpg" },
+          ];
+
+          var state = {
+            selectedVibe: "All",
+            dailyFeed: null,
+            universeRow: null,
+            hydrating: false,
+            activeHookTitle: "",
+            _itemRegistry: {},
+            _lastRecords: [],
+          };
+
+          function normalizeTitle(raw) {
+            return String(raw || "")
+              .toLowerCase()
+              .replace(/\b(season|cour|part|chapter|arc)\s*\d+\b/g, " ")
+              .replace(/\b(\d+)(st|nd|rd|th)\s+season\b/g, " ")
+              .replace(/[^a-z0-9]+/g, " ")
+              .replace(/\s+/g, " ")
+              .trim();
+          }
+
+          function readSignals() {
+            try {
+              var raw = win.localStorage && win.localStorage.getItem(SIGNALS_KEY);
+              var parsed = raw ? JSON.parse(raw) : null;
+              if (parsed && typeof parsed === "object") {
+                return {
+                  lastClickedAnime: Array.isArray(parsed.lastClickedAnime) ? parsed.lastClickedAnime.slice(0, 20) : [],
+                  lastSearchedTitles: Array.isArray(parsed.lastSearchedTitles) ? parsed.lastSearchedTitles.slice(0, 20) : [],
+                  watchHistory: Array.isArray(parsed.watchHistory) ? parsed.watchHistory.slice(0, 20) : [],
+                };
+              }
+            } catch (_e) {}
+            return { lastClickedAnime: [], lastSearchedTitles: [], watchHistory: [] };
+          }
+
+          function writeSignals(next) {
+            try {
+              if (win.localStorage) win.localStorage.setItem(SIGNALS_KEY, JSON.stringify(next));
+            } catch (_e) {}
+          }
+
+          function pushUnique(arr, val, maxN) {
+            var s = String(val || "").trim().slice(0, 120);
+            if (!s) return arr;
+            var k = normalizeTitle(s);
+            var out = [s];
+            for (var i = 0; i < arr.length; i++) {
+              if (normalizeTitle(arr[i]) !== k) out.push(arr[i]);
+            }
+            return out.slice(0, maxN || 20);
+          }
+
+          function syncSignalsBg(sig, callBackend) {
+            if (typeof callBackend !== "function") return;
+            try { Promise.resolve(callBackend("recordTasteSignals", [sig])).catch(function () {}); } catch (_e) {}
+          }
+
+          function recordClick(item, callBackend) {
+            var t = item && (item.title || item.name);
+            if (!t) return;
+            var sig = readSignals();
+            sig.lastClickedAnime = pushUnique(sig.lastClickedAnime, t, 20);
+            sig.watchHistory = pushUnique(sig.watchHistory, t, 20);
+            writeSignals(sig);
+            syncSignalsBg(sig, callBackend);
+          }
+
+          function recordSearch(query, callBackend) {
+            var q = String(query || "").trim();
+            if (q.length < 2) return;
+            var sig = readSignals();
+            sig.lastSearchedTitles = pushUnique(sig.lastSearchedTitles, q, 20);
+            writeSignals(sig);
+            syncSignalsBg(sig, callBackend);
+          }
+
+          function buildWatchlistSets(records) {
+            var watch = {};
+            var completed = {};
+            (Array.isArray(records) ? records : []).forEach(function (r) {
+              if (!r || !r.name) return;
+              var nk = normalizeTitle(r.name);
+              if (!nk) return;
+              watch[nk] = true;
+              if (String(r.status || "").toLowerCase() === "completed") completed[nk] = true;
+            });
+            return { watch: watch, completed: completed };
+          }
+
+          function matchesSet(item, setMap) {
+            var arr = [item && item.title, item && item.name, item && item.titleEnglish, item && item.titleRomaji, item && item.titleNative]
+              .concat(Array.isArray(item && item.aliases) ? item.aliases : []);
+            for (var i = 0; i < arr.length; i++) {
+              var k = normalizeTitle(arr[i]);
+              if (k && setMap[k]) return true;
+            }
+            return false;
+          }
+
+          function computeVector(records, signals) {
+            var genres = {};
+            var tags = {};
+            var fmtCounts = { TV: 0, MOVIE: 0 };
+            var epTotal = 0;
+            var epN = 0;
+            var addW = function (m, k, w) {
+              var s = String(k || "").trim();
+              if (s) m[s] = (m[s] || 0) + w;
+            };
+            (Array.isArray(records) ? records : []).forEach(function (r) {
+              if (!r) return;
+              var st = String(r.status || "").toLowerCase();
+              var rating = (r.rating !== null && r.rating !== undefined && r.rating !== "") ? Number(r.rating) : NaN;
+              var eps = Number(r.episode_watching_now || 0);
+              var w = 0;
+              if (st === "dropped") w -= 2.5;
+              else if (st === "completed") w += 2.0;
+              else if (st === "ongoing" || st === "watching") w += 1.5;
+              if (!isNaN(rating)) {
+                if (rating >= 8.5) w += 3.0;
+                else if (rating > 0 && rating <= 5.0) w -= 2.0;
+              }
+              if (st === "completed" && eps >= 24) w += 0.5;
+              if (w === 0) return;
+              String(r.genre || "").split(/[,/|]+/).forEach(function (g) { addW(genres, g, w); });
+              if (Array.isArray(r.sub_tags)) r.sub_tags.forEach(function (t) { addW(tags, t, w); });
+              if (w > 0) {
+                fmtCounts[eps === 1 ? "MOVIE" : "TV"] += 1;
+                if (eps > 0) { epTotal += eps; epN += 1; }
+              }
+            });
+            var sig = signals || readSignals();
+            (sig.lastClickedAnime || []).slice(0, 10).forEach(function (t) { addW(tags, "signal:" + normalizeTitle(t), 1.0); });
+            var topG = Object.keys(genres).sort(function (a, b) { return genres[b] - genres[a]; });
+            var topT = Object.keys(tags).filter(function (k) { return k.indexOf("signal:") !== 0; }).sort(function (a, b) { return tags[b] - tags[a]; });
+            return {
+              genres: genres,
+              tags: tags,
+              topGenres: topG.filter(function (g) { return genres[g] > 0; }).slice(0, 5),
+              secondaryGenres: topG.filter(function (g) { return genres[g] > 0; }).slice(2, 6),
+              topTags: topT.filter(function (t) { return tags[t] > 0; }).slice(0, 8),
+              avgLength: epN ? Math.round(epTotal / epN) : 12,
+              preferredFormat: fmtCounts.MOVIE > fmtCounts.TV ? "MOVIE" : "TV",
+            };
+          }
+
+          function scoreCandidate(cand, vector, recOverlap) {
+            var vec = vector || { genres: {}, topTags: [], avgLength: 12, preferredFormat: "TV" };
+            var maxG = 1;
+            Object.keys(vec.genres || {}).forEach(function (k) {
+              var v = Math.abs(vec.genres[k] || 0);
+              if (v > maxG) maxG = v;
+            });
+            var cg = Array.isArray(cand && cand.genres) ? cand.genres : [];
+            var gScore = 0.45;
+            if (cg.length) {
+              var sum = 0;
+              cg.forEach(function (g) { sum += ((vec.genres && vec.genres[g]) || 0) / maxG; });
+              gScore = Math.max(0, Math.min(1, 0.4 + (sum / cg.length) * 0.6));
+            }
+            var ct = Array.isArray(cand && cand.tags) ? cand.tags : [];
+            var tScore = 0.35;
+            if (ct.length && vec.topTags && vec.topTags.length) {
+              var m = 0;
+              ct.forEach(function (t) { if (vec.topTags.indexOf(t) >= 0) m += 1; });
+              tScore = Math.min(1, 0.25 + (m / Math.min(4, vec.topTags.length)) * 0.75);
+            }
+            var rScore = Math.max(0, Math.min(1, Number(recOverlap || 0) / 2));
+            var fScore = (cand && cand.format && String(cand.format).toUpperCase() === vec.preferredFormat) ? 0.9 : 0.6;
+            var eps = Number((cand && cand.episodes) || 0);
+            if (eps > 0 && vec.avgLength > 0 && Math.abs(eps - vec.avgLength) <= 14) fScore = Math.min(1, fScore + 0.1);
+            var qRaw = Number((cand && (cand.score || (cand.averageScore ? cand.averageScore / 10 : 0))) || 7.0);
+            var qScore = Math.max(0, Math.min(1, (qRaw - 5) / 5));
+            var total = (gScore * 0.35) + (tScore * 0.25) + (rScore * 0.25) + (fScore * 0.10) + (qScore * 0.05);
+            return Math.max(60, Math.min(99, Math.round(60 + total * 39)));
+          }
+
+          function mapAniListNode(m, extra) {
+            if (!m || !m.title) return null;
+            var title = m.title.english || m.title.romaji || m.title.native || "";
+            if (!title) return null;
+            var score = m.averageScore ? Number((Number(m.averageScore) / 10).toFixed(1)) : null;
+            var aliases = [m.title.english, m.title.romaji, m.title.native].filter(Boolean);
+            var tags = Array.isArray(m.tags)
+              ? m.tags.filter(function (t) { return t && t.name && (t.rank === undefined || t.rank >= 60); }).slice(0, 6).map(function (t) { return t.name; })
+              : [];
+            return Object.assign({
+              id: Number(m.id || 0),
+              title: String(title),
+              name: String(title),
+              titleEnglish: m.title.english || "",
+              titleRomaji: m.title.romaji || "",
+              titleNative: m.title.native || "",
+              aliases: aliases,
+              format: String(m.format || ""),
+              episodes: m.episodes ? Number(m.episodes) : null,
+              year: m.seasonYear ? Number(m.seasonYear) : null,
+              score: score,
+              rating: score,
+              popularity: Number(m.popularity || 0),
+              genres: Array.isArray(m.genres) ? m.genres.slice(0, 4) : [],
+              tags: tags,
+              posterUrl: (m.coverImage && (m.coverImage.large || m.coverImage.medium)) || "",
+              coverUrl: (m.coverImage && (m.coverImage.large || m.coverImage.medium)) || "",
+              synopsis: String(m.description || "").replace(/<[^>]*>/g, "").slice(0, 320),
+              source: "AniList",
+            }, extra || {});
+          }
+
+          function readUniverseCache() {
+            var e = OmniDBCache.getSync(UNIVERSE_KEY);
+            return (e && e.data && typeof e.data === "object") ? e.data : null;
+          }
+
+          function expandFirstClick(item, opts) {
+            var o = opts || {};
+            var title = item && (item.title || item.name);
+            if (!title) return Promise.resolve(null);
+            recordClick(item, o.callBackend);
+            var hk = HOOK_KEY_PREFIX + normalizeTitle(title);
+            var cached = OmniDBCache.getSync(hk);
+            if (cached && cached.data && OmniDBCache.isFresh(cached, 24 * 60 * 60 * 1000)) {
+              state.universeRow = cached.data;
+              OmniDBCache.set(UNIVERSE_KEY, cached.data, 24 * 60 * 60 * 1000);
+              if (typeof o.onUpdate === "function") o.onUpdate(cached.data);
+              return Promise.resolve(cached.data);
+            }
+            if (typeof win.fetch !== "function") return Promise.resolve(null);
+            var query =
+              "query ($search: String) {" +
+              " Media(search: $search, type: ANIME, isAdult: false) {" +
+              "  id title { english romaji native } genres tags { name rank } format episodes averageScore" +
+              "  relations { edges { relationType node { id type isAdult title { english romaji native } format episodes averageScore popularity seasonYear status genres tags { name rank } coverImage { large medium } description(asHtml: false) } } }" +
+              "  recommendations(sort: RATING_DESC, perPage: 15) { edges { node { rating mediaRecommendation { id isAdult title { english romaji native } format episodes averageScore popularity seasonYear status genres tags { name rank } coverImage { large medium } description(asHtml: false) } } } }" +
+              " }" +
+              "}";
+            return win.fetch("https://graphql.anilist.co", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", "Accept": "application/json" },
+              body: JSON.stringify({ query: query, variables: { search: String(title).slice(0, 120) } }),
+            })
+              .then(function (r) { return r && r.ok ? r.json() : null; })
+              .then(function (json) {
+                var media = json && json.data && json.data.Media;
+                if (!media) return null;
+                var sets = buildWatchlistSets(state._lastRecords);
+                var vec = computeVector(state._lastRecords);
+                var anchorTitle = (media.title && (media.title.english || media.title.romaji)) || title;
+                var universe = [];
+                var relEdges = (media.relations && Array.isArray(media.relations.edges)) ? media.relations.edges : [];
+                relEdges.forEach(function (ed) {
+                  if (!ed || !ed.node || ed.node.type !== "ANIME" || ed.node.isAdult) return;
+                  if (!UNIVERSE_RELS[ed.relationType]) return;
+                  var n = mapAniListNode(ed.node, { relationType: ed.relationType });
+                  if (!n || matchesSet(n, sets.completed)) return;
+                  n.matchPercent = scoreCandidate(n, vec, 1);
+                  universe.push(n);
+                });
+                var relRank = { SEQUEL: 0, ALTERNATIVE: 1, PREQUEL: 2, SPIN_OFF: 3, SIDE_STORY: 4, MOVIE: 5 };
+                universe.sort(function (a, b) {
+                  var ra = relRank[a.relationType] !== undefined ? relRank[a.relationType] : 9;
+                  var rb = relRank[b.relationType] !== undefined ? relRank[b.relationType] : 9;
+                  if (ra !== rb) return ra - rb;
+                  return Number(b.year || 0) - Number(a.year || 0);
+                });
+                var related = [];
+                var recEdges = (media.recommendations && Array.isArray(media.recommendations.edges)) ? media.recommendations.edges : [];
+                recEdges.forEach(function (ed) {
+                  var rn = ed && ed.node && ed.node.mediaRecommendation;
+                  if (!rn || rn.isAdult) return;
+                  var n = mapAniListNode(rn, { recVotes: Number((ed.node && ed.node.rating) || 0) });
+                  if (!n || matchesSet(n, sets.watch)) return;
+                  n.matchPercent = scoreCandidate(n, vec, 1.5);
+                  related.push(n);
+                });
+                var pack = {
+                  anchorTitle: anchorTitle,
+                  universe: universe.slice(0, 15),
+                  related: related.slice(0, 12),
+                  updatedAt: Date.now(),
+                };
+                state.universeRow = pack;
+                OmniDBCache.set(hk, pack, 24 * 60 * 60 * 1000);
+                OmniDBCache.set(UNIVERSE_KEY, pack, 24 * 60 * 60 * 1000);
+                if (typeof o.onUpdate === "function") o.onUpdate(pack);
+                return pack;
+              })
+              .catch(function () { return null; });
+          }
+
+          function hydrateFeed(callFn) {
+            var localFeed = OmniDBCache.getSync(FEED_KEY);
+            if (localFeed && localFeed.data) state.dailyFeed = localFeed.data;
+            if (!state.universeRow) state.universeRow = readUniverseCache();
+            if (typeof callFn !== "function" || state.hydrating) return Promise.resolve(state.dailyFeed);
+            state.hydrating = true;
+            return Promise.resolve(callFn("getPersonalizedDashboardFeed", [false], ""))
+              .then(function (res) {
+                if (res && res.ok && res.feed) {
+                  var prevH = OmniDBCache.hash(state.dailyFeed);
+                  var nextH = OmniDBCache.hash(res.feed);
+                  state.dailyFeed = res.feed;
+                  OmniDBCache.set(FEED_KEY, res.feed, 6 * 60 * 60 * 1000);
+                  if (prevH !== nextH && typeof win.__omniverseRefreshDashboard === "function") {
+                    win.__omniverseRefreshDashboard();
+                  }
+                }
+                return state.dailyFeed;
+              })
+              .catch(function () { return state.dailyFeed; })
+              .finally(function () { state.hydrating = false; });
+          }
+
+          function filterByVibe(items, vibe) {
+            var list = Array.isArray(items) ? items.slice() : [];
+            var target = VIBE_GENRE_MAP[vibe] || [];
+            if (!target.length) return list;
+            var scored = list.map(function (it) {
+              var gs = Array.isArray(it.genres) ? it.genres : [];
+              var hits = 0;
+              gs.forEach(function (g) { if (target.indexOf(g) >= 0) hits += 1; });
+              return { it: it, hits: hits };
+            });
+            scored.sort(function (a, b) { return b.hits - a.hits || (b.it.matchPercent || b.it.score || 0) - (a.it.matchPercent || a.it.score || 0); });
+            var matching = scored.filter(function (x) { return x.hits > 0; }).map(function (x) { return x.it; });
+            return matching.length ? matching : scored.map(function (x) { return x.it; });
+          }
+
+          function renderShelfHtml(title, items, opts) {
+            var o = opts || {};
+            var list = Array.isArray(items) ? items.filter(Boolean) : [];
+            if (!list.length) return "";
+            var rowId = o.rowId || title.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+            var cards = list.map(function (it, idx) {
+              var key = rowId + "|" + idx;
+              state._itemRegistry[key] = it;
+              var meta = (it.episodes ? (it.episodes + " ep") : (it.format || "")) + (it.year ? ((it.episodes || it.format ? " • " : "") + it.year) : "");
+              var relTxt = it.relationType ? String(it.relationType).replace(/_/g, " ") : "";
+              return (
+                '<div class="omni-taste-card" data-taste-card="' + esc(key) + '" role="button" tabindex="0">' +
+                '<div class="omni-taste-poster-box">' +
+                (it.posterUrl ? '<img src="' + esc(it.posterUrl) + '" alt="' + esc(it.title) + '" loading="lazy" decoding="async" />' : '') +
+                (it.matchPercent ? '<span class="omni-match-pill">' + esc(it.matchPercent) + '% Match</span>' : '') +
+                (relTxt ? '<span class="omni-rel-pill">' + esc(relTxt) + '</span>' : '') +
+                '</div>' +
+                '<div class="omni-taste-card-name">' + esc(it.title) + '</div>' +
+                (meta ? '<div class="omni-taste-card-meta">' + esc(meta) + (it.score ? (' • ★ ' + esc(it.score)) : '') + '</div>' : '') +
+                '</div>'
+              );
+            }).join("");
+            return (
+              '<section class="omni-taste-section" aria-label="' + esc(title) + '">' +
+              '<div class="omni-taste-head">' +
+              '<h3 class="omni-taste-title">' + esc(title) + (o.badge ? (' <span class="omni-taste-badge">' + esc(o.badge) + '</span>') : '') + '</h3>' +
+              (o.subtitle ? '<span class="omni-taste-sub">' + esc(o.subtitle) + '</span>' : '') +
+              '</div>' +
+              '<div class="ott-carousel">' + cards + '</div>' +
+              '</section>'
+            );
+          }
+
+          function renderVibeChipsHtml() {
+            return (
+              '<div class="omni-vibe-strip" role="tablist" aria-label="Filter vibe">' +
+              VIBE_CHIPS.map(function (v) {
+                return '<button type="button" class="omni-vibe-chip ' + (state.selectedVibe === v ? 'active' : '') + '" data-taste-vibe="' + esc(v) + '">' + esc(v) + '</button>';
+              }).join("") +
+              '</div>'
+            );
+          }
+
+          function renderDashboardShelves(records, opts) {
+            var o = opts || {};
+            if (o.domain === "movies") return "";
+            state._lastRecords = Array.isArray(records) ? records : [];
+            state._itemRegistry = {};
+            if (!state.dailyFeed) {
+              var lf = OmniDBCache.getSync(FEED_KEY);
+              if (lf && lf.data) state.dailyFeed = lf.data;
+            }
+            if (!state.universeRow) state.universeRow = readUniverseCache();
+            var sets = buildWatchlistSets(state._lastRecords);
+            var vec = computeVector(state._lastRecords);
+            var isDayZero = state._lastRecords.length === 0;
+            var html = "";
+            var uni = state.universeRow;
+            var feed = state.dailyFeed;
+            var discSnap = OmniDBCache.getSync("discover:snapshot:v2");
+            var trendingLive = (discSnap && discSnap.data && Array.isArray(discSnap.data.weeklyTrending)) ? discSnap.data.weeklyTrending : [];
+
+            if (isDayZero) {
+              html += renderVibeChipsHtml();
+              var trendingPick = filterByVibe(trendingLive.length ? trendingLive : STARTER_CLASSICS, state.selectedVibe);
+              var classicsPick = filterByVibe(STARTER_CLASSICS, state.selectedVibe);
+              var bingePick = filterByVibe(SHORT_BINGES, state.selectedVibe);
+              html += renderShelfHtml("Trending Right Now", trendingPick, { rowId: "day0_trend", badge: "Live" });
+              html += renderShelfHtml("Essential Starter Classics", classicsPick, { rowId: "day0_classic", badge: "Must-Watch" });
+              html += renderShelfHtml("Short 12-Episode Binges", bingePick, { rowId: "day0_binge", badge: "Quick" });
+            } else {
+              html += renderVibeChipsHtml();
+            }
+
+            if (uni && Array.isArray(uni.universe) && uni.universe.length) {
+              var filteredUni = uni.universe.filter(function (u) { return !matchesSet(u, sets.completed); });
+              html += renderShelfHtml("Explore the " + uni.anchorTitle + " Universe", filteredUni, { rowId: "uni", badge: "Franchise" });
+            } else if (feed && Array.isArray(feed.franchiseUniverse) && feed.franchiseUniverse.length) {
+              var fUni = feed.franchiseUniverse.filter(function (u) { return !matchesSet(u, sets.completed); });
+              html += renderShelfHtml("Explore the " + (feed.franchiseSeed || "Series") + " Universe", fUni, { rowId: "mid_uni", badge: "Franchise" });
+            }
+
+            if (feed && Array.isArray(feed.forYou) && feed.forYou.length) {
+              var fy = filterByVibe(feed.forYou.filter(function (x) { return !matchesSet(x, sets.watch); }), state.selectedVibe);
+              html += renderShelfHtml("Top Picks for You", fy, { rowId: "mid_foryou", badge: "AI Match", subtitle: feed.dayKey ? ("Updated " + feed.dayKey) : "" });
+            } else if (!isDayZero) {
+              var localPool = trendingLive.concat(STARTER_CLASSICS).concat(SHORT_BINGES)
+                .filter(function (x, i, a) { return !matchesSet(x, sets.watch) && a.findIndex(function (y) { return normalizeTitle(y.title) === normalizeTitle(x.title); }) === i; })
+                .map(function (x) { return Object.assign({}, x, { matchPercent: scoreCandidate(x, vec, 0) }); })
+                .sort(function (a, b) { return (b.matchPercent || 0) - (a.matchPercent || 0); });
+              html += renderShelfHtml("Top Picks for You", filterByVibe(localPool, state.selectedVibe).slice(0, 12), { rowId: "local_foryou", badge: "Smart Match" });
+            }
+
+            if (uni && Array.isArray(uni.related) && uni.related.length) {
+              var relFiltered = uni.related.filter(function (x) { return !matchesSet(x, sets.watch); });
+              html += renderShelfHtml("Because You Checked Out " + uni.anchorTitle, relFiltered, { rowId: "uni_rel", badge: "Related" });
+            }
+
+            if (feed && Array.isArray(feed.becauseYouWatched) && feed.becauseYouWatched.length) {
+              var bc = feed.becauseYouWatched.filter(function (x) { return !matchesSet(x, sets.watch); });
+              html += renderShelfHtml("Because You Watched " + (feed.becauseSeed || "Favorites"), bc, { rowId: "mid_because" });
+            }
+            if (feed && Array.isArray(feed.hiddenGems) && feed.hiddenGems.length) {
+              var hg = feed.hiddenGems.filter(function (x) { return !matchesSet(x, sets.watch); });
+              html += renderShelfHtml("Hidden Gems Matching Your Taste", hg, { rowId: "mid_gems", badge: "Gems" });
+            }
+            if (feed && Array.isArray(feed.moodSwitch) && feed.moodSwitch.length) {
+              var ms = feed.moodSwitch.filter(function (x) { return !matchesSet(x, sets.watch); });
+              html += renderShelfHtml("Switch Up Your Vibe", ms, { rowId: "mid_mood", badge: "Explore" });
+            }
+            return html;
+          }
+
+          function bindDashboardEvents(doc, deps) {
+            if (!doc || typeof doc.querySelectorAll !== "function") return;
+            doc.querySelectorAll("[data-taste-vibe]").forEach(function (btn) {
+              btn.onclick = function () {
+                state.selectedVibe = btn.getAttribute("data-taste-vibe") || "All";
+                if (deps && typeof deps.render === "function") deps.render();
+              };
+            });
+            doc.querySelectorAll("[data-taste-card]").forEach(function (card) {
+              card.onclick = function () {
+                var key = card.getAttribute("data-taste-card");
+                var item = state._itemRegistry[key];
+                if (!item) return;
+                if (win.OmniverseSprintModules && win.OmniverseSprintModules.DiscoverTop10) {
+                  win.OmniverseSprintModules.DiscoverTop10.openDetail(item);
+                } else if (typeof win.__omniverseOpenDiscoverWatch === "function") {
+                  win.__omniverseOpenDiscoverWatch(item);
+                }
+              };
+            });
+          }
+
+          return {
+            VIBE_CHIPS: VIBE_CHIPS,
+            normalizeTitle: normalizeTitle,
+            computeVector: computeVector,
+            scoreCandidate: scoreCandidate,
+            recordClick: recordClick,
+            recordSearch: recordSearch,
+            expandFirstClick: expandFirstClick,
+            hydrateFeed: hydrateFeed,
+            renderDashboardShelves: renderDashboardShelves,
+            bindDashboardEvents: bindDashboardEvents,
+            getState: function () { return state; },
+          };
+        })();
+
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
           OfflineManager: OfflineManager,
           AppUpdater: AppUpdater,
           DiscoverTop10: DiscoverTop10,
+          TasteEngine: TasteEngine,
           OmniDBCache: OmniDBCache,
           NavStack: NavStack,
           showExitToast: showExitToast,
@@ -12776,6 +13359,14 @@
             var s = deps.state;
             if ((s.domain !== "anime" && s.domain !== "movies") || s.tab !== "dashboard") return;
             var records = (s.bootstrap && Array.isArray(s.bootstrap.records)) ? s.bootstrap.records : [];
+            if (typeof window !== "undefined" && window.OmniverseSprintModules && window.OmniverseSprintModules.TasteEngine) {
+              window.__omniverseRefreshDashboard = function () {
+                if (deps && deps.state && deps.state.tab === "dashboard" && deps.state.domain === "anime" && typeof deps.render === "function") {
+                  deps.render();
+                }
+              };
+              window.OmniverseSprintModules.TasteEngine.bindDashboardEvents(doc, deps);
+            }
             var candidates = AppConfig.FEATURES.HERO_CAROUSEL ? this.pickSpotlightCandidates(records, 5, s.userWatchState) : [];
             var self = this;
             if (candidates.length > 1) {
@@ -13008,10 +13599,15 @@
                 : "";
             var dom = o.domain || safeBoot.domain || "anime";
             var isMovDom = dom === "movies";
+            var tasteShelvesHtml =
+              !isMovDom && typeof window !== "undefined" && window.OmniverseSprintModules && window.OmniverseSprintModules.TasteEngine
+                ? window.OmniverseSprintModules.TasteEngine.renderDashboardShelves(records, { domain: dom })
+                : "";
             return (
               onboardingHtml +
               this.renderSpotlight(spotlightInput, o.heroIdx || 0, dom) +
               (ongoing.length > 0 ? this.renderCarouselSection("Up Next", ongoing, { actionId: "home-see-continue-btn", actionLabel: "Continue Watching (" + ongoing.length + ") →", showProgress: true, releases: o.releases }) : "") +
+              tasteShelvesHtml +
               becauseHtml +
               this.renderCarouselSection("Plan to Watch", watchLater, { actionId: "home-see-plan-btn", actionLabel: "See all →", emptyHtml: '<div class="empty-box">Your Watch Later queue is empty. Tap <strong>🔍</strong> to discover new ' + (isMovDom ? "movies &amp; shows" : "anime") + ".</div>", releases: o.releases }) +
               (favs.length > 0 ? this.renderCarouselSection("♥ Favorites", favs, { actionId: "home-see-favorites-btn", actionLabel: "View Favorites (" + favs.length + ") →", releases: o.releases }) : "") +
@@ -14999,9 +15595,11 @@
               task = Promise.all([
                 Promise.resolve(callFn("runBackendDiagnostics", [], "")),
                 Promise.resolve(callFn("listAppUsers", [], "")),
+                Promise.resolve(callFn("getTasteRefreshStatus", [], "")).catch(function () { return null; }),
               ]).then(function (pair) {
                 self._diag = pair[0] || null;
                 var ur = pair[1] || {};
+                self._tasteStatus = pair[2] || null;
                 self._users = Array.isArray(ur.users) ? ur.users : [];
                 self._duplicateAdminTabs = Array.isArray(ur.duplicateAdminTabs) ? ur.duplicateAdminTabs : [];
                 self._counts = { total: ur.totalCount || self._users.length, active: ur.activeCount || 0, blocked: ur.blockedCount || 0 };
@@ -15151,7 +15749,19 @@
                 '<div class="peek-row"><span>KPI Cells (A5:J5)</span><strong>' + (k.valid ? 'Valid' : 'Check') + '</strong></div>' +
                 '<div class="admin-actions-row" style="margin-top:14px;">' +
                 '<button id="adm-preview-login" type="button" class="btn-chip status-pill-blocked">Switch / Preview Fresh Login</button>' +
-                '</div></div>';
+                '</div></div>' +
+                (function (ts) {
+                  var lastTxt = ts && ts.lastRunAt ? String(ts.lastRunAt).replace("T", " ").slice(0, 16) + " UTC" : "Not run yet";
+                  var trigTxt = ts && ts.triggerCount === 1 ? "Active (12:00 AM IST)" : (ts && ts.triggerCount > 1 ? ts.triggerCount + " triggers (re-install)" : "Not installed");
+                  return '<div class="admin-card"><h3 style="margin:0 0 8px;">Daily Taste Engine (12:00 AM IST)</h3>' +
+                    '<div class="peek-row"><span>Last Midnight Run</span><strong>' + esc(lastTxt) + '</strong></div>' +
+                    '<div class="peek-row"><span>Trigger Schedule</span><strong>' + esc(trigTxt) + '</strong></div>' +
+                    '<div class="peek-row"><span>Users Processed</span><strong>' + esc((ts && ts.usersProcessed) || 0) + ' • ' + esc((ts && ts.status) || 'idle') + '</strong></div>' +
+                    '<div class="admin-actions-row" style="margin-top:12px;">' +
+                    '<button id="adm-taste-run-btn" type="button" class="btn-chip btn-chip-cyan">Run Taste Refresh Now</button>' +
+                    '<button id="adm-taste-trigger-btn" type="button" class="btn-ghost">Install 12:00 AM IST Trigger</button>' +
+                    '</div></div>';
+                })(this._tasteStatus);
             } else {
               body +=
                 dupBanner +
@@ -15325,6 +15935,43 @@
                 Promise.resolve(callFn("cleanupDuplicateAdminTabs", ["delete", true], "Deleting duplicate tab(s)..."))
                   .then(function (res) { self._duplicateAdminTabs = res.remainingDuplicateTabs || []; if (self._hooks.pushToast) self._hooks.pushToast("success", res.message || "Deleted."); return self.refresh(); })
                   .catch(function (err) { if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Failed."); });
+              };
+            }
+            var tasteRunBtn = win.document.getElementById("adm-taste-run-btn");
+            if (tasteRunBtn) {
+              tasteRunBtn.onclick = function () {
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                tasteRunBtn.disabled = true;
+                tasteRunBtn.textContent = "Running Taste Refresh...";
+                Promise.resolve(callFn("runTasteRefreshNow", [], "Refreshing personalized taste shelves..."))
+                  .then(function (res) {
+                    if (self._hooks.pushToast) self._hooks.pushToast("success", "Taste refresh complete (" + ((res && res.usersProcessed) || 0) + " user(s)).");
+                    if (win.OmniverseSprintModules && win.OmniverseSprintModules.TasteEngine) void win.OmniverseSprintModules.TasteEngine.hydrateFeed(callFn);
+                    return self.refresh();
+                  })
+                  .catch(function (err) {
+                    if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Taste refresh failed.");
+                    tasteRunBtn.disabled = false;
+                    tasteRunBtn.textContent = "Run Taste Refresh Now";
+                  });
+              };
+            }
+            var tasteTrigBtn = win.document.getElementById("adm-taste-trigger-btn");
+            if (tasteTrigBtn) {
+              tasteTrigBtn.onclick = function () {
+                var callFn = self._hooks.gasCall;
+                if (!callFn) return;
+                tasteTrigBtn.disabled = true;
+                Promise.resolve(callFn("installMidnightTasteTrigger", [], "Installing 12:00 AM IST trigger..."))
+                  .then(function (res) {
+                    if (self._hooks.pushToast) self._hooks.pushToast("success", "12:00 AM IST trigger installed (count: " + ((res && res.triggerCount) || 1) + ").");
+                    return self.refresh();
+                  })
+                  .catch(function (err) {
+                    if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Trigger install failed.");
+                    tasteTrigBtn.disabled = false;
+                  });
               };
             }
           },
