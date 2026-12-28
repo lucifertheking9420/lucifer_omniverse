@@ -6932,6 +6932,25 @@
           _normSlug: function (raw) {
             return this.asciiSlug(raw);
           },
+          _isLocalHttpUrl: function (u) {
+            return /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(String(u || "").trim());
+          },
+          _sanitizeRecord: function (rec) {
+            if (!rec || typeof rec !== "object") return rec;
+            var out = Object.assign({}, rec);
+            ["localPlayUrl", "localUrl", "localSubtitleUrl", "localCoverUrl"].forEach(function (k) {
+              if (out[k] && /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/i.test(String(out[k]))) {
+                out[k] = "";
+              }
+            });
+            return out;
+          },
+          _stripLocalPrefix: function (rawUri) {
+            var s = String(rawUri || "").trim().split("?")[0].split("#")[0];
+            s = s.replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/[^/]+\//i, "");
+            s = s.replace(/^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i, "");
+            return s.split("/").pop() || "";
+          },
           canonicalDownloadKey: function (titleOrSlug, episode, audioMode) {
             var slug = this.asciiSlug(titleOrSlug);
             var ep = Math.max(1, Math.floor(Number(episode) || 1));
@@ -6945,14 +6964,17 @@
             return "OfflineAnime/" + slug + "/ep_" + ep + "_" + aud;
           },
           recomputeTotalBytes: function () {
+            var self = this;
             var seen = {};
             var sum = 0;
             var addEntry = function (d) {
               if (!d || typeof d !== "object") return;
               if (d.status !== "completed" && d.status !== "downloading") return;
-              var id = String(d.key || d.id || (d.title + ":" + d.episode));
-              if (seen[id]) return;
-              seen[id] = true;
+              var idKey = d.id ? ("id:" + String(d.id)) : "";
+              var ck = d.key ? ("key:" + String(d.key)) : (d.title ? ("ck:" + self.canonicalDownloadKey(d.slug || d.title, d.episode || 1, d.audioMode || "sub")) : "");
+              if ((idKey && seen[idKey]) || (ck && seen[ck])) return;
+              if (idKey) seen[idKey] = true;
+              if (ck) seen[ck] = true;
               sum += Math.max(0, Number(d.totalBytes || d.bytesDownloaded || 0));
             };
             var idx = this._downloadsIndex || {};
@@ -7000,6 +7022,10 @@
               if (fsPl && typeof fsPl.rmdir === "function" && dirToDel) {
                 tasks.push(Promise.resolve(fsPl.rmdir({ path: dirToDel, directory: "DATA", recursive: true })).catch(function () {}));
               }
+              if (fsPl && typeof fsPl.rmdir === "function" && target && target.id) {
+                tasks.push(Promise.resolve(fsPl.rmdir({ path: "offline_anime/" + target.id, directory: "EXTERNAL", recursive: true })).catch(function () {}));
+                tasks.push(Promise.resolve(fsPl.rmdir({ path: "offline_anime/" + target.id, directory: "DATA", recursive: true })).catch(function () {}));
+              }
               tasks.push(this.writeMasterIndex());
             } catch (_e2) {}
             // Layer 4: Cache API cleanup if available (non-fatal)
@@ -7033,6 +7059,8 @@
               var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
               if (fsPl && typeof fsPl.rmdir === "function") {
                 tasks.push(Promise.resolve(fsPl.rmdir({ path: "OfflineAnime", directory: "DATA", recursive: true })).catch(function () {}));
+                tasks.push(Promise.resolve(fsPl.rmdir({ path: "offline_anime", directory: "EXTERNAL", recursive: true })).catch(function () {}));
+                tasks.push(Promise.resolve(fsPl.rmdir({ path: "offline_anime", directory: "DATA", recursive: true })).catch(function () {}));
               }
               if (fsPl && typeof fsPl.writeFile === "function") {
                 tasks.push(Promise.resolve(fsPl.writeFile({
@@ -7095,21 +7123,6 @@
               })).then(function () { return true; }).catch(function () { return false; });
             } catch (_e) { return Promise.resolve(false); }
           },
-          resolveNativePlayUrl: function (folderPath, playlistName) {
-            try {
-              var cap = win.Capacitor;
-              var fsPl = cap && cap.Plugins && cap.Plugins.Filesystem;
-              if (!fsPl || typeof fsPl.getUri !== "function" || !cap || typeof cap.convertFileSrc !== "function" || !isStrictNativeAndroid()) {
-                return Promise.resolve("");
-              }
-              return Promise.resolve(fsPl.getUri({ path: folderPath + "/" + (playlistName || "m.dat"), directory: "DATA" }))
-                .then(function (res) {
-                  var uri = res && res.uri ? String(res.uri) : "";
-                  return uri ? String(cap.convertFileSrc(uri)) : "";
-                })
-                .catch(function () { return ""; });
-            } catch (_e) { return Promise.resolve(""); }
-          },
           reconcileFromDirectory: function () {
             var self = this;
             var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
@@ -7154,7 +7167,7 @@
                         var eps = (epRes && Array.isArray(epRes.files)) ? epRes.files : [];
                         return eps.reduce(function (ec, eEntry) {
                           var epDir = String((eEntry && eEntry.name) || eEntry || "").trim();
-                          if (!/^Ep-\d+$/i.test(epDir)) return ec;
+                          if (!/^(?:Ep-\d+|ep_\d+_(?:sub|dub))$/i.test(epDir)) return ec;
                           var folderPath = "OfflineAnime/" + slugName + "/" + epDir;
                           return ec.then(function () {
                             return Promise.resolve(fsPl.readFile({ path: folderPath + "/meta.json", directory: "DATA", encoding: "utf8" }))
@@ -7165,22 +7178,26 @@
                                   .then(function (sRes) { return JSON.parse(String((sRes && sRes.data) || "{}")); })
                                   .catch(function () { return {}; })
                                   .then(function (epSt) {
-                                    var epNum = Math.max(1, Number((epSt && epSt.episode) || epDir.replace(/^Ep-/i, "")) || 1);
+                                    var epMatch = epDir.match(/\d+/);
+                                    var epNum = Math.max(1, Number((epSt && epSt.episode) || (epMatch ? epMatch[0] : 1)) || 1);
                                     var title = String((epSt && epSt.title) || meta.title || slugName.replace(/_/g, " "));
-                                    var aud = String((epSt && epSt.audioMode) || meta.audioMode || "sub").toLowerCase() === "dub" ? "dub" : "sub";
+                                    var audFromDir = /_dub$/i.test(epDir) ? "dub" : "sub";
+                                    var aud = String((epSt && epSt.audioMode) || meta.audioMode || audFromDir).toLowerCase() === "dub" ? "dub" : "sub";
                                     var key = self.canonicalDownloadKey(title, epNum, aud);
                                     if (self._downloadsIndex[key] && self._downloadsIndex[key].status === "completed") return;
                                     var rec = {
-                                      id: String(meta.id || ("dl_" + slugName + "_ep" + epNum + "_" + aud)),
+                                      id: String(meta.id || ("dl_" + slugName + "_ep_" + epNum + "_" + aud)),
                                       title: title,
                                       slug: self.normalizeTitleKey(title),
                                       episode: epNum,
                                       audioMode: aud,
                                       rowNumber: Number((epSt && epSt.rowNumber) || meta.rowNumber || 0),
                                       folderPath: folderPath,
+                                      dirPath: folderPath,
                                       storage: "fs_data",
-                                      format: String(meta.format || "hls"),
-                                      obfuscated: meta.obfuscated !== false,
+                                      format: String(meta.format || "hls_dat"),
+                                      formatVersion: Number(meta.formatVersion || 2),
+                                      obfuscated: Boolean(meta.obfuscated),
                                       segmentCount: Number(meta.segmentCount || 0),
                                       totalBytes: Number(meta.totalBytes || 0),
                                       status: "completed",
@@ -7233,11 +7250,13 @@
             var cleanMap = {};
             var seen = {};
             var list = [];
+            var self = this;
             Object.keys(map || {}).forEach(function (k) {
               var d = map[k];
               if (!d || typeof d !== "object") return;
               // Do not resurrect stale broken 0% "downloading" states on cold boot
               if ((d.status === "downloading" || d.status === "queued") && Number(d.percent || 0) === 0) return;
+              d = self._sanitizeRecord(d);
               cleanMap[k] = d;
               var idKey = String(d.id || k);
               if (seen[idKey]) return;
@@ -7290,7 +7309,7 @@
             var slug = this._normSlug(meta.slug || meta.title);
             var key = this.canonicalDownloadKey(slug || meta.title, ep, aud);
             var folderPath = String(meta.folderPath || ("OfflineAnime/" + slug.slice(0, 36) + "/Ep-" + ep));
-            var entry = Object.assign({}, meta, {
+            var entry = this._sanitizeRecord(Object.assign({}, meta, {
               key: key,
               id: String(meta.id || ("dl_" + slug.slice(0, 36) + "_ep_" + ep + "_" + aud)),
               title: String(meta.title),
@@ -7312,7 +7331,7 @@
               percent: 100,
               completedAt: meta.completedAt || new Date().toISOString(),
               downloadedAt: meta.downloadedAt || new Date().toISOString(),
-            });
+            }));
             this._downloadsIndex[key] = entry;
             var updated = false;
             for (var i = 0; i < this._downloads.length; i++) {
@@ -7348,13 +7367,13 @@
             var ep = Math.max(1, Math.floor(Number(episode) || 1));
             var hit = this.findDownloadForEpisode(slugOrTitle, ep, audioMode);
             if (!hit || hit.status !== "completed") return null;
-            var playUrl = hit.localPlayUrl || (hit.folderPath ? "offline://local/index.m3u8" : "");
-            if (!playUrl) return null;
-            var st = this.getEpisodeState(hit.title || slugOrTitle, ep);
-            return Object.assign({}, hit, {
-              localPlayUrl: playUrl,
+            if (!hit.folderPath && !hit.dirPath && !hit.id) return null;
+            var cleanHit = this._sanitizeRecord(hit);
+            var st = this.getEpisodeState(cleanHit.title || slugOrTitle, ep);
+            return Object.assign({}, cleanHit, {
+              localPlayUrl: "",
               resumeTime: st ? Number(st.currentTime || 0) : 0,
-              duration: st ? Number(st.duration || hit.duration || 0) : Number(hit.duration || 0),
+              duration: st ? Number(st.duration || cleanHit.duration || 0) : Number(cleanHit.duration || 0),
             });
           },
           tryOpenLocalFirst: function (playerState, engineObj, forceRemote) {
@@ -7365,6 +7384,7 @@
             var localEp = this.getLocalEpisode(title, ep, aud);
             if (localEp) {
               var plFile = localEp.playlistFile || (localEp.format === "hls_dat" ? "m.dat" : "index.m3u8");
+              var epId = this.asciiSlug(localEp.id || localEp.key || (title + "_ep_" + ep + "_" + aud));
               playerState.loading = false;
               playerState.error = null;
               playerState.isOfflineLocal = true;
@@ -7383,14 +7403,16 @@
                   provider_server_name: "Device",
                   playback_mode: "hls",
                   healthy: true,
-                  stream_url: localEp.localPlayUrl || ("offline://local/" + plFile),
+                  stream_url: "https://offline.lucifer.local/" + epId + "/index.m3u8",
                   is_offline_local: true,
+                  id: String(localEp.id || ""),
                   folderPath: localEp.dirPath || localEp.folderPath || "",
+                  dirPath: localEp.dirPath || localEp.folderPath || "",
                   playlistFile: plFile,
                   format: localEp.format || "hls_dat",
-                  formatVersion: Number(localEp.formatVersion || (localEp.format === "hls_dat" ? 2 : 0)),
+                  formatVersion: Number(localEp.formatVersion || 0),
                   obfuscated: Boolean(localEp.obfuscated),
-                  localPlayUrl: localEp.localPlayUrl || "",
+                  localPlayUrl: "",
                   rowNumber: Number(localEp.rowNumber || 0),
                   episode: ep,
                   totalEpisodes: Number(localEp.totalEpisodes || ep),
@@ -7707,14 +7729,15 @@
             var self = this;
             return Promise.resolve(p.listDownloads())
               .then(function (res) {
-                var nativeList = (res && Array.isArray(res.downloads)) ? res.downloads : [];
+                var nativeList = (res && Array.isArray(res.downloads)) ? res.downloads.map(function (d) { return self._sanitizeRecord(d); }) : [];
                 var byId = {};
                 nativeList.forEach(function (d) {
                   if (!d) return;
                   byId[String(d.id || "")] = d;
                   if (d.status === "completed" && d.title) {
                     var k = self.canonicalDownloadKey(d.slug || d.title, d.episode || 1, d.audioMode || "sub");
-                    self._downloadsIndex[k] = Object.assign({}, self._downloadsIndex[k] || {}, d);
+                    d.key = k;
+                    self._downloadsIndex[k] = self._sanitizeRecord(Object.assign({}, self._downloadsIndex[k] || {}, d));
                   }
                 });
                 // Preserve FS-backed completed entries that native plugin list doesn't know about
@@ -7772,11 +7795,15 @@
           _DL_RETRIES: 3,
           captureHls: function (hls, manifestUrl, playerObj, activeSrv) {
             try {
-              if (!manifestUrl || /^blob:/i.test(manifestUrl)) return;
-              win.__ACTIVE_HLS_MANIFEST_URL__ = String(manifestUrl);
+              if (!manifestUrl || /^blob:/i.test(manifestUrl) || this._isLocalHttpUrl(manifestUrl)) return;
               var p = playerObj || {};
               var srv = activeSrv || {};
-              var slug = String(p.slug || p.title || "episode").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
+              var slug = this.asciiSlug(p.title || p.slug || "episode");
+              var prevMeta = win.__ACTIVE_STREAM_META__ || {};
+              if (this.asciiSlug(prevMeta.title || prevMeta.animeSlug || "") !== slug || Number(prevMeta.episode || 0) !== Math.max(1, Number(p.episode) || 1)) {
+                win.__ACTIVE_HLS_LEVEL_URL__ = "";
+              }
+              win.__ACTIVE_HLS_MANIFEST_URL__ = String(manifestUrl);
               var proxyBase = "";
               try {
                 if (/\/proxy\b|\?url=/i.test(manifestUrl)) {
@@ -7948,13 +7975,13 @@
             var pureB64 = String(this._bytesToBase64(u8)).replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
             return Promise.resolve(fsPl.writeFile({ path: path, directory: "DATA", data: pureB64 }));
           },
-          readOfflineBinary: function (path) {
+          readOfflineBinary: function (path, directory) {
             var self = this;
             var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
             if (!fsPl || typeof fsPl.readFile !== "function") {
               return Promise.reject(new Error("Filesystem plugin unavailable for binary read."));
             }
-            return Promise.resolve(fsPl.readFile({ path: path, directory: "DATA" }))
+            return Promise.resolve(fsPl.readFile({ path: path, directory: directory || "DATA" }))
               .then(function (res) {
                 var val = res ? res.data : null;
                 if (val && typeof val === "object" && typeof val.arrayBuffer === "function") {
@@ -8013,12 +8040,14 @@
                   }
                   var relName = url.indexOf(prefix) === 0
                     ? url.slice(prefix.length).split("?")[0]
-                    : url.split("?")[0].split("/").pop();
-                  var diskPath = (fileMap && typeof fileMap.get === "function") ? fileMap.get(relName) : "";
-                  if (!diskPath) {
+                    : self._stripLocalPrefix(url);
+                  var mapped = (fileMap && typeof fileMap.get === "function") ? fileMap.get(relName) : null;
+                  if (!mapped) {
                     throw new Error("Offline asset not mapped: " + relName);
                   }
-                  return self.readOfflineBinary(diskPath).then(function (buf) {
+                  var diskPath = typeof mapped === "string" ? mapped : mapped.path;
+                  var diskDir = (typeof mapped === "object" && mapped.directory) ? mapped.directory : "DATA";
+                  return self.readOfflineBinary(diskPath, diskDir).then(function (buf) {
                     if (ldr.stats.aborted) return;
                     var now1 = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
                     ldr.stats.loaded = buf.byteLength;
@@ -8068,23 +8097,25 @@
           resolveStreamForDownload: function (title, episode, audioMode) {
             var self = this;
             var meta = win.__ACTIVE_STREAM_META__ || {};
+            var curSlug = self.asciiSlug(title || "");
+            var metaMatches = Boolean(meta && meta.title && self.asciiSlug(meta.title) === curSlug);
             var candidates = [];
             var pushCand = function (url, mode, srv) {
-              if (!url || /^blob:/i.test(url) || !/^https?:\/\//i.test(url)) return;
+              if (!url || /^blob:/i.test(url) || !/^https?:\/\//i.test(url) || self._isLocalHttpUrl(url)) return;
               if (candidates.some(function (c) { return c.url === url; })) return;
-              candidates.push({ url: url, mode: mode || "hls", referer: (srv && srv.referer) || meta.referer || "", origin: (srv && srv.origin) || meta.origin || "" });
+              candidates.push({ url: url, mode: mode || "hls", referer: (srv && srv.referer) || (metaMatches ? meta.referer : "") || "", origin: (srv && srv.origin) || (metaMatches ? meta.origin : "") || "" });
             };
-            // Layer 1 & 2: Live captured hls.js manifest / level URL (accepting Cloudflare Worker proxy URLs!)
-            pushCand(win.__ACTIVE_HLS_LEVEL_URL__, "hls");
-            pushCand(win.__ACTIVE_HLS_MANIFEST_URL__, "hls");
-            // Active video element direct MP4 (never blob:)
-            var vid = doc && doc.querySelector && doc.querySelector("#watch-video, video");
-            var vSrc = vid && (vid.currentSrc || vid.getAttribute && vid.getAttribute("src")) || "";
-            if (vSrc && /^https?:\/\//i.test(vSrc)) pushCand(vSrc, /\.mp4(\?|$)/i.test(vSrc) ? "mp4" : "hls");
-            // Layer 3a: Known servers from active episode metadata
-            var srvs = Array.isArray(meta.servers) ? meta.servers : [];
-            srvs.filter(function (s) { return s && s.stream_url && s.playback_mode === "hls"; }).forEach(function (s) { pushCand(s.stream_url, "hls", s); });
-            srvs.filter(function (s) { return s && s.stream_url && s.playback_mode === "mp4"; }).forEach(function (s) { pushCand(s.stream_url, "mp4", s); });
+            // Layer 1 & 2: Live captured hls.js manifest / level URL ONLY if it matches the current anime title
+            if (metaMatches) {
+              pushCand(win.__ACTIVE_HLS_LEVEL_URL__, "hls");
+              pushCand(win.__ACTIVE_HLS_MANIFEST_URL__, "hls");
+              var vid = doc && doc.querySelector && doc.querySelector("#watch-video, video");
+              var vSrc = vid && (vid.currentSrc || vid.getAttribute && vid.getAttribute("src")) || "";
+              if (vSrc && /^https?:\/\//i.test(vSrc)) pushCand(vSrc, /\.mp4(\?|$)/i.test(vSrc) ? "mp4" : "hls");
+              var srvs = Array.isArray(meta.servers) ? meta.servers : [];
+              srvs.filter(function (s) { return s && s.stream_url && s.playback_mode === "hls"; }).forEach(function (s) { pushCand(s.stream_url, "hls", s); });
+              srvs.filter(function (s) { return s && s.stream_url && s.playback_mode === "mp4"; }).forEach(function (s) { pushCand(s.stream_url, "mp4", s); });
+            }
 
             var testCandidates = function (list) {
               var i = 0;
@@ -8109,7 +8140,7 @@
               if (hit) return hit;
               // Layer 3b: Silent multi-server background resolve (never interrupts active playback)
               if (typeof callBackend !== "function") return null;
-              return Promise.resolve(callBackend("watchResolveEpisode", [meta.animeSlug || "", episode, audioMode || "sub", title, {}]))
+              return Promise.resolve(callBackend("watchResolveEpisode", [metaMatches ? (meta.animeSlug || curSlug) : curSlug, episode, audioMode || "sub", title, {}]))
                 .then(function (res) {
                   var extra = [];
                   var rSrvs = (res && Array.isArray(res.servers)) ? res.servers : [];
@@ -8360,6 +8391,23 @@
               : null;
             if (mo) mo.observe(doc.body, { childList: true, subtree: true });
           },
+          buildDownloadSpec: function (opts) {
+            var o = opts || {};
+            var title = String(o.title || "Episode").trim();
+            var episode = Math.max(1, Math.floor(Number(o.episode) || 1));
+            var aud = String(o.audioMode || "sub").toLowerCase().trim() === "dub" ? "dub" : "sub";
+            // Always derive slug strictly from the current player/button title — NEVER from stale global __ACTIVE_STREAM_META__
+            var slug = this.asciiSlug(title).slice(0, 36);
+            return {
+              slug: slug,
+              title: title,
+              episode: episode,
+              audioMode: aud,
+              id: "dl_" + slug + "_ep_" + episode + "_" + aud,
+              folderPath: this.canonicalDirPath(title, episode, aud),
+              rowNumber: Number(o.rowNumber || 0),
+            };
+          },
           mountPlayerDownloadButton: function () {
             var self = this;
             if (!isStrictNativeAndroid() || typeof MutationObserver === "undefined" || !doc.body) return;
@@ -8373,57 +8421,73 @@
                 return;
               }
               btn.onclick = function () {
-                var title = btn.getAttribute("data-dl-title") || "Episode";
-                var episode = Math.max(1, Number(btn.getAttribute("data-dl-ep") || 1));
-                var ex = self.findDownloadForEpisode(title, episode);
+                var pState = win.OmniverseModules && win.OmniverseModules.Player && win.OmniverseModules.Player.State;
+                var title = String(btn.getAttribute("data-dl-title") || (pState && pState.title) || "Episode").trim();
+                var episode = Math.max(1, Number(btn.getAttribute("data-dl-ep") || (pState && pState.episode) || 1));
+                var curMeta = win.__ACTIVE_STREAM_META__ || {};
+                var metaMatches = Boolean(curMeta && curMeta.title && self.asciiSlug(curMeta.title) === self.asciiSlug(title));
+                var audioMode = String((pState && pState.audioType) || (metaMatches && curMeta.audioMode) || "sub").toLowerCase() === "dub" ? "dub" : "sub";
+                var rowNumber = Number((pState && pState.rowNumber) || (metaMatches && curMeta.rowNumber) || 0);
+                var spec = self.buildDownloadSpec({ title: title, episode: episode, audioMode: audioMode, rowNumber: rowNumber });
+                var ex = self.findDownloadForEpisode(title, episode, audioMode);
                 var pl = getOfflinePlugin();
                 if (ex && ex.status === "completed") {
-                  if (pl && typeof win.confirm === "function" && win.confirm("Delete downloaded " + title + " Ep " + episode + " to free space?")) {
-                    Promise.resolve(pl.deleteDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
+                  if (btn._omniDelArmed) {
+                    btn._omniDelArmed = false;
+                    void self.deleteEpisode(ex.key || ex.id).then(function () { self.updatePlayerDlButton(); });
+                    return;
                   }
+                  btn._omniDelArmed = true;
+                  btn.textContent = "Tap again to delete";
+                  var _armT = setTimeout(function () {
+                    btn._omniDelArmed = false;
+                    self.updatePlayerDlButton();
+                  }, 3000);
+                  if (_armT && typeof _armT.unref === "function") _armT.unref();
                   return;
                 }
                 if (ex && (ex.status === "downloading" || ex.status === "queued")) {
-                  if (pl) Promise.resolve(pl.cancelDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
+                  if (pl && typeof pl.cancelDownload === "function") {
+                    Promise.resolve(pl.cancelDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
+                  }
                   return;
                 }
                 self.promptConsentAndRun(function () {
                   btn.textContent = "Resolving stream...";
-                  var meta = win.__ACTIVE_STREAM_META__ || {};
-                  var slug = String(meta.animeSlug || title).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 36);
-                  var id = "dl_" + slug + "_ep" + episode;
-                  var folderPath = "OfflineAnime/" + slug + "/Ep-" + episode;
-                  self.resolveStreamForDownload(title, episode, meta.audioMode || "sub").then(function (resolved) {
+                  self.resolveStreamForDownload(spec.title, spec.episode, spec.audioMode).then(function (resolved) {
                     if (!resolved) {
                       btn.textContent = "↻ Retry Download";
-                      if (typeof win.alert === "function") win.alert("No downloadable stream found across available servers. Tap Retry.");
                       return;
                     }
                     var vid = doc.querySelector("#watch-video, video");
                     self.saveEpisodeState({
-                      title: title, slug: slug, episode: episode,
+                      title: spec.title, slug: spec.slug, episode: spec.episode,
+                      rowNumber: spec.rowNumber, audioMode: spec.audioMode,
                       currentTime: 0, duration: (vid && isFinite(vid.duration) ? vid.duration : 0),
-                      completed: false, synced: true,
+                      completed: false, synced: true, folderPath: spec.folderPath,
                     });
-                    // Prefer native OfflineDownloaderPlugin when present (bypasses WebView CORS & runs in background)
                     if (pl && typeof pl.startDownload === "function") {
                       btn.textContent = "Downloading 0%";
                       return Promise.resolve(pl.startDownload({
-                        id: id, title: title, episode: episode,
-                        audioMode: meta.audioMode || "sub", mediaType: "anime",
+                        id: spec.id, title: spec.title, episode: spec.episode,
+                        audioMode: spec.audioMode, mediaType: "anime",
+                        rowNumber: spec.rowNumber,
                         streamUrl: resolved.url,
                         referer: resolved.referer || "",
                         origin: resolved.origin || "",
                       })).then(function () { void self.refresh(); });
                     }
                     if (resolved.format === "hls") {
-                      return self.downloadHlsToFs(resolved, folderPath, function (pct, d, tot) {
+                      return self.downloadHlsToFs(resolved, spec.folderPath, function (pct, d, tot) {
                         btn.textContent = "Downloading " + pct + "% • " + d + "/" + tot;
-                      }).then(function () {
+                      }).then(function (metaObj) {
                         return self.registerCompletedDownload({
-                          id: id, title: title, slug: slug, episode: episode,
-                          audioMode: meta.audioMode || "sub", rowNumber: meta.rowNumber || 0,
-                          storage: "fs_data", folderPath: folderPath, format: "hls",
+                          id: spec.id, title: spec.title, slug: spec.slug, episode: spec.episode,
+                          audioMode: spec.audioMode, rowNumber: spec.rowNumber,
+                          storage: "fs_data", folderPath: spec.folderPath, dirPath: spec.folderPath,
+                          format: "hls_dat", formatVersion: 2, playlistFile: "m.dat", obfuscated: false,
+                          totalBytes: Number((metaObj && metaObj.totalBytes) || 0),
+                          bytesDownloaded: Number((metaObj && metaObj.totalBytes) || 0),
                           duration: (vid && isFinite(vid.duration) ? vid.duration : 0),
                         });
                       }).then(function () {
@@ -8431,9 +8495,8 @@
                       });
                     }
                     btn.textContent = "✓ Queued";
-                  }).catch(function (err) {
+                  }).catch(function () {
                     btn.textContent = "↻ Retry Download";
-                    if (typeof win.alert === "function") win.alert((err && err.message) || "Download failed — tap Retry.");
                   });
                 });
               };
@@ -8442,141 +8505,56 @@
             mo.observe(doc.body, { childList: true, subtree: true });
             bindInlineBtn();
           },
-          _activeBlobUrl: "",
-          _revokeActiveBlob: function () {
-            if (this._activeBlobUrl && win.URL && typeof win.URL.revokeObjectURL === "function") {
-              try { win.URL.revokeObjectURL(this._activeBlobUrl); } catch (_e) {}
+          resolveOfflineEpisodeSource: function (srv) {
+            var self = this;
+            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            if (!fsPl || typeof fsPl.readFile !== "function") {
+              return Promise.reject(new Error("Offline storage plugin unavailable [stage=fs_init]."));
             }
-            this._activeBlobUrl = "";
-          },
-          buildOfflineBlobManifest: function (manifestText, folderPath) {
-            var self = this;
-            var cap = win.Capacitor;
-            var fsPl = cap && cap.Plugins && cap.Plugins.Filesystem;
-            var lines = String(manifestText || "").split(/\r?\n/);
-            var fileNames = {};
-            var collect = function (name) {
-              var clean = String(name || "").split("?")[0].split("/").pop();
-              if (clean && !/^https?:/i.test(clean)) fileNames[clean] = true;
+            var candidates = [];
+            var pushCand = function (directory, folderPath, playlistFile) {
+              var fp = String(folderPath || "").replace(/\/+$/, "");
+              var pf = String(playlistFile || "").trim();
+              if (!fp || !pf) return;
+              if (candidates.some(function (c) { return c.directory === directory && c.folderPath === fp && c.playlistFile === pf; })) return;
+              candidates.push({ directory: directory, folderPath: fp, playlistFile: pf });
             };
-            lines.forEach(function (ln) {
-              var t = ln.trim();
-              if (!t) return;
-              var m = t.match(/URI="([^"]+)"/i);
-              if (m && m[1]) collect(m[1]);
-              else if (t.charAt(0) !== "#") collect(t);
-            });
-            var names = Object.keys(fileNames);
-            var urlMap = {};
-            var reverseMap = {};
-            var resolveAll = (fsPl && typeof fsPl.getUri === "function" && cap && typeof cap.convertFileSrc === "function")
-              ? Promise.all(names.map(function (nm) {
-                  return Promise.resolve(fsPl.getUri({ path: folderPath + "/" + nm, directory: "DATA" }))
-                    .then(function (res) {
-                      var u = res && res.uri ? String(res.uri) : "";
-                      if (u) {
-                        var conv = String(cap.convertFileSrc(u));
-                        urlMap[nm] = conv;
-                        reverseMap[conv] = nm;
-                        reverseMap[conv.split("?")[0]] = nm;
-                      }
-                    })
-                    .catch(function () {});
-                }))
-              : Promise.resolve();
-            return resolveAll.then(function () {
-              var out = lines.map(function (ln) {
-                var t = ln.trim();
-                if (!t) return "";
-                if (t.indexOf("#EXT-X-KEY:") === 0 || t.indexOf("#EXT-X-MAP:") === 0) {
-                  return t.replace(/URI="([^"]+)"/i, function (_all, uri) {
-                    var nm = String(uri || "").split("?")[0].split("/").pop();
-                    return 'URI="' + (urlMap[nm] || ("offline://local/" + nm)) + '"';
-                  });
-                }
-                if (t.charAt(0) !== "#") {
-                  var nm = t.split("?")[0].split("/").pop();
-                  return urlMap[nm] || ("offline://local/" + nm);
-                }
-                return ln;
-              }).join("\n");
-              return { manifest: out, urlMap: urlMap, reverseMap: reverseMap, hasNativeUrls: Object.keys(urlMap).length > 0 };
-            });
-          },
-          createOfflineFallbackLoader: function (folderPath, fsPlugin, reverseMap) {
-            var self = this;
-            var fs = fsPlugin || (win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem);
-            var rev = reverseMap || {};
-            return function OfflineFallbackLoader() {
-              this.stats = { aborted: false, loaded: 0, retry: 0, total: 0, chunkCount: 0, bwEstimate: 0, loading: { start: 0, first: 0, end: 0 }, parsing: { start: 0, end: 0 }, buffering: { start: 0, first: 0, end: 0 } };
-              this.context = null;
-              this.destroy = function () {};
-              this.abort = function () { this.stats.aborted = true; };
-              this.getResponseHeader = function () { return null; };
-              this.load = function (ctx, _cfg, callbacks) {
-                var ldr = this;
-                ldr.context = ctx;
-                var now0 = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
-                ldr.stats.loading.start = now0;
-                var rawUrl = String((ctx && ctx.url) || "");
-                var isBlob = rawUrl.indexOf("blob:") === 0;
-                var clean = rawUrl.split("?")[0];
-                var file = isBlob ? "m.dat" : (rev[rawUrl] || rev[clean] || clean.split("/").pop() || "m.dat");
-                var isText = isBlob || /\.m3u8$/i.test(file) || file === "m.dat";
-                var doneOk = function (data) {
-                  var len = isText ? data.length : data.byteLength;
-                  var now1 = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
-                  ldr.stats.loaded = len;
-                  ldr.stats.total = len;
-                  ldr.stats.loading.first = now1;
-                  ldr.stats.loading.end = now1;
-                  if (callbacks && callbacks.onSuccess) {
-                    callbacks.onSuccess({ url: ctx.url, data: data }, ldr.stats, ctx, null);
-                  }
-                };
-                var readFromFs = function () {
-                  if (!fs || typeof fs.readFile !== "function") {
-                    if (callbacks && callbacks.onError) callbacks.onError({ code: 404, text: "Filesystem unavailable" }, ctx, null);
-                    return;
-                  }
-                  Promise.resolve(fs.readFile({
-                    path: folderPath + "/" + file,
-                    directory: "DATA",
-                    encoding: isText ? "utf8" : undefined,
-                  })).then(function (res) {
-                    var data = isText ? String(res.data || "") : self._base64ToBytes(String(res.data || "").replace(/^data:[^,]+,/, "")).buffer;
-                    var len = isText ? data.length : data.byteLength;
-                    if (!len) throw new Error("Empty offline file: " + file);
-                    doneOk(data);
-                  }).catch(function (err) {
-                    if (callbacks && callbacks.onError) callbacks.onError({ code: 404, text: (err && err.message) || "Offline read failed" }, ctx, null);
-                  });
-                };
-                if (/^(blob:|https?:\/\/)/i.test(rawUrl) && typeof win.fetch === "function") {
-                  win.fetch(rawUrl).then(function (r) {
-                    if (!r || !r.ok) throw new Error("HTTP " + (r ? r.status : 0));
-                    return isText ? r.text() : r.arrayBuffer();
-                  }).then(function (data) {
-                    var len = isText ? data.length : data.byteLength;
-                    if (!len) throw new Error("Empty body");
-                    doneOk(data);
-                  }).catch(function () {
-                    if (isBlob) {
-                      if (callbacks && callbacks.onError) callbacks.onError({ code: 500, text: "Blob manifest fetch failed" }, ctx, null);
-                      return;
-                    }
-                    readFromFs();
-                  });
-                  return;
-                }
-                readFromFs();
-              };
+            var fpRaw = String((srv && (srv.dirPath || srv.folderPath)) || "");
+            var plPref = String((srv && srv.playlistFile) || "m.dat");
+            if (fpRaw) {
+              pushCand(srv.directory || "DATA", fpRaw, plPref);
+              pushCand(srv.directory || "DATA", fpRaw, plPref === "m.dat" ? "index.m3u8" : "m.dat");
+            }
+            var slug = self.asciiSlug((srv && (srv.title || srv.slug)) || "");
+            var ep = Math.max(1, Math.floor(Number((srv && srv.episode) || 1)));
+            var aud = String((srv && srv.audioMode) || "sub").toLowerCase() === "dub" ? "dub" : "sub";
+            if (slug) {
+              pushCand("DATA", "OfflineAnime/" + slug + "/ep_" + ep + "_" + aud, "m.dat");
+              pushCand("DATA", "OfflineAnime/" + slug + "/Ep-" + ep, "m.dat");
+              pushCand("DATA", "OfflineAnime/" + slug + "/ep_" + ep + "_" + aud, "index.m3u8");
+            }
+            if (srv && srv.id) {
+              pushCand("EXTERNAL", "offline_anime/" + srv.id, "index.m3u8");
+              pushCand("DATA", "offline_anime/" + srv.id, "index.m3u8");
+            }
+            var idx = 0;
+            var tryNext = function () {
+              if (idx >= candidates.length) {
+                return Promise.reject(new Error("Offline files missing [stage=read_manifest, tried=" + candidates.length + "]. Tap Delete & Re-download."));
+              }
+              var c = candidates[idx++];
+              return Promise.resolve(fsPl.readFile({ path: c.folderPath + "/" + c.playlistFile, directory: c.directory, encoding: "utf8" }))
+                .then(function (pRes) {
+                  var raw = String((pRes && pRes.data) || "").trim();
+                  if (raw.indexOf("#EXTM3U") !== 0) return tryNext();
+                  return { directory: c.directory, folderPath: c.folderPath, playlistFile: c.playlistFile, rawM3u8: raw };
+                })
+                .catch(tryNext);
             };
+            return tryNext();
           },
           mountOfflineIntoOriginalPlayer: function (srv, video, playerState, engineObj, applySeekAndPlay) {
             var self = this;
-            var folderPath = String((srv && (srv.dirPath || srv.folderPath)) || "");
-            var playlistFile = String((srv && srv.playlistFile) || "m.dat");
             var showErr = function (msg) {
               if (playerState) {
                 playerState.loading = false;
@@ -8602,7 +8580,7 @@
                 duration: durT,
                 completed: Boolean(completedFlag || (durT > 0 && curT / durT >= 0.85)),
                 synced: false,
-                folderPath: folderPath,
+                folderPath: String((srv && (srv.dirPath || srv.folderPath)) || ""),
               });
             };
             video.addEventListener("timeupdate", function () {
@@ -8651,63 +8629,52 @@
                 hls.on(win.Hls.Events.ERROR, function (_ev, errData) {
                   if (!errData || !errData.fatal) return;
                   var code = (errData.response && errData.response.code) ? errData.response.code : 0;
+                  var respTxt = (errData.response && errData.response.text) ? (", resp=" + String(errData.response.text).slice(0, 120)) : "";
+                  var errMsg = (errData.err && errData.err.message) ? (", err=" + String(errData.err.message).slice(0, 120)) : "";
                   var reason = errData.reason ? (", reason=" + errData.reason) : "";
                   var eUrl = (errData.context && errData.context.url) ? (", url=" + errData.context.url) : "";
-                  showErr("Offline playback error [stage=hls, details=" + (errData.details || "unknown") + reason + (code ? (", status=" + code) : "") + eUrl + "].");
+                  showErr("Offline playback error [stage=hls, details=" + (errData.details || "unknown") + reason + (code ? (", status=" + code) : "") + respTxt + errMsg + eUrl + "].");
                 });
               }
             };
 
-            // Path A: Native Java plugin download serving local HTTP URL directly
-            if (srv.localPlayUrl && /^https?:\/\//i.test(srv.localPlayUrl) && !folderPath) {
-              attachHlsWithErrors(srv.localPlayUrl, {});
-              return true;
-            }
-            if (!folderPath) {
-              showErr("Legacy offline format — tap Delete & Re-download to refresh this episode.");
-              return true;
-            }
-            if (srv.obfuscated || (srv.formatVersion && Number(srv.formatVersion) !== 2)) {
+            // Reject legacy XOR-obfuscated v1 bundles explicitly (never block native offline_anime/index.m3u8)
+            if (srv.obfuscated || (srv.formatVersion && Number(srv.formatVersion) === 1 && srv.format === "hls_bin")) {
               showErr("Legacy offline format (v" + (srv.formatVersion || 1) + ") — tap Delete & Re-download.");
               return true;
             }
-            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
-            if (!fsPl || typeof fsPl.readFile !== "function") {
-              showErr("Offline storage plugin unavailable [stage=fs_init].");
-              return true;
-            }
-            // Path B: 100% Zero-Network Virtual-Origin OfflineHlsLoader (ZERO XHR, fetch, blob:, or _capacitor_file_)
-            void Promise.resolve(fsPl.readFile({ path: folderPath + "/" + playlistFile, directory: "DATA", encoding: "utf8" }))
-              .then(function (pRes) {
-                var rawM3u8 = String((pRes && pRes.data) || "");
-                var trimmed = rawM3u8.trim();
-                if (trimmed.indexOf("#EXTM3U") !== 0) {
-                  throw new Error("Playlist invalid or missing [stage=read_manifest, file=" + playlistFile + "].");
-                }
-                var lines = trimmed.split(/\r?\n/);
+            // SINGLE Zero-Network Virtual-Origin OfflineHlsLoader path (ZERO 127.0.0.1, XHR, fetch, blob:, or _capacitor_file_)
+            void self.resolveOfflineEpisodeSource(srv)
+              .then(function (resolved) {
+                var lines = resolved.rawM3u8.split(/\r?\n/);
                 var fileMap = new Map();
                 var segCount = 0;
-                lines.forEach(function (ln) {
+                var rewrittenLines = lines.map(function (ln) {
                   var t = ln.trim();
-                  if (!t) return;
-                  var m = t.match(/URI="([^"]+)"/i);
-                  if (m && m[1]) {
-                    var uriName = String(m[1]).split("?")[0].split("/").pop();
-                    if (uriName) fileMap.set(uriName, folderPath + "/" + uriName);
-                  } else if (t.charAt(0) !== "#") {
-                    var segName = t.split("?")[0].split("/").pop();
+                  if (!t) return "";
+                  if (t.indexOf("#EXT-X-KEY:") === 0 || t.indexOf("#EXT-X-MAP:") === 0) {
+                    return t.replace(/URI="([^"]+)"/i, function (_all, uri) {
+                      var uriName = self._stripLocalPrefix(uri);
+                      if (uriName) fileMap.set(uriName, { directory: resolved.directory, path: resolved.folderPath + "/" + uriName });
+                      return 'URI="' + (uriName || uri) + '"';
+                    });
+                  }
+                  if (t.charAt(0) !== "#") {
+                    var segName = self._stripLocalPrefix(t);
                     if (segName) {
-                      fileMap.set(segName, folderPath + "/" + segName);
+                      fileMap.set(segName, { directory: resolved.directory, path: resolved.folderPath + "/" + segName });
                       segCount += 1;
+                      return segName;
                     }
                   }
+                  return ln;
                 });
                 if (segCount < 1) {
-                  throw new Error("Playlist contains zero segments [stage=read_manifest, file=" + playlistFile + "].");
+                  throw new Error("Playlist contains zero segments [stage=read_manifest, file=" + resolved.playlistFile + "].");
                 }
-                var epId = self.asciiSlug(srv.key || (folderPath.replace(/[^a-z0-9]+/gi, "_")));
+                var epId = self.asciiSlug(srv.id || srv.key || resolved.folderPath.replace(/[^a-z0-9]+/gi, "_"));
                 var virtualUrl = "https://offline.lucifer.local/" + epId + "/index.m3u8";
-                var LoaderCls = self.createZeroNetOfflineHlsLoader(epId, trimmed, fileMap);
+                var LoaderCls = self.createZeroNetOfflineHlsLoader(epId, rewrittenLines.join("\n"), fileMap);
                 attachHlsWithErrors(virtualUrl, {
                   loader: LoaderCls,
                   pLoader: LoaderCls,
@@ -8721,7 +8688,7 @@
           },
           playOffline: function (item) {
             if (!item) return;
-            this._playing = item;
+            this._playing = this._sanitizeRecord(item);
             var eng = win.OmniverseModules && win.OmniverseModules.Player && win.OmniverseModules.Player.Engine;
             if (eng && typeof eng.open === "function") {
               void eng.open({
@@ -8740,7 +8707,6 @@
           },
           closePlayer: function () {
             this._playing = null;
-            this._revokeActiveBlob();
           },
         };
 
@@ -12235,10 +12201,11 @@
             var ep = Math.max(1, Number(p.episode) || 1);
             var slug = String(p.slug || title || "episode").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
             var existing = win.__ACTIVE_STREAM_META__ || {};
-            win.__ACTIVE_STREAM_META__ = Object.assign({}, existing, {
-              animeSlug: slug || existing.animeSlug || "",
-              title: title || existing.title || "",
-              episode: ep || existing.episode || 1,
+            var sameAnime = Boolean(title && existing.title && OfflineManager.asciiSlug(existing.title) === OfflineManager.asciiSlug(title));
+            win.__ACTIVE_STREAM_META__ = Object.assign(sameAnime ? existing : {}, {
+              animeSlug: slug || (sameAnime ? existing.animeSlug : "") || "",
+              title: title || (sameAnime ? existing.title : "") || "",
+              episode: ep || (sameAnime ? existing.episode : 1) || 1,
             });
             var mKey = skipKey(title || slug, ep);
             if (_lastMetaKey !== mKey && title) {

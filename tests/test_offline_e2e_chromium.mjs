@@ -133,7 +133,7 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
         if (isStaticLocal) {
           void cdp('Fetch.continueRequest', { requestId: msg.params.requestId }, sessionId).catch(() => {});
         } else {
-          // Abort 100% of external, _capacitor_file_, and offline.lucifer.local requests at network layer!
+          // Abort 100% of external, other 127.0.0.1 ports (46807!), _capacitor_file_, and offline.lucifer.local requests!
           void cdp('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'InternetDisconnected' }, sessionId).catch(() => {});
         }
       }
@@ -155,14 +155,14 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
       window.__FORBIDDEN_NET_CALLS__ = [];
       window.__WATCH_RESOLVE_CALLS__ = 0;
 
-      // POISON XMLHttpRequest for ALL offline playback URLs (external, blob:, _capacitor_file_, offline.lucifer.local)
+      // POISON XMLHttpRequest for ALL offline playback URLs (external, 127.0.0.1:46807, blob:, _capacitor_file_, offline.lucifer.local)
       const OrigXHR = window.XMLHttpRequest;
       window.XMLHttpRequest = function() {
         const x = new OrigXHR();
         const origOpen = x.open;
         x.open = function(method, url) {
           const s = String(url || '');
-          if (/^blob:|_capacitor_file_|offline\\.lucifer\\.local|script\\.google\\.com|anikoto|hianime/i.test(s)) {
+          if (/127\\.0\\.0\\.1:46807|^blob:|_capacitor_file_|offline\\.lucifer\\.local|script\\.google\\.com|anikoto|hianime/i.test(s)) {
             window.__FORBIDDEN_NET_CALLS__.push('XHR:' + s);
             throw new Error('FORBIDDEN_OFFLINE_XHR: ' + s);
           }
@@ -178,7 +178,7 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
         if (s.includes('watchResolveEpisode') || (opts && String(opts.body || '').includes('watchResolveEpisode'))) {
           window.__WATCH_RESOLVE_CALLS__ += 1;
         }
-        if (/^blob:|_capacitor_file_|offline\\.lucifer\\.local|script\\.google\\.com/i.test(s)) {
+        if (/127\\.0\\.0\\.1:46807|^blob:|_capacitor_file_|offline\\.lucifer\\.local|script\\.google\\.com|stale-dr-stone/i.test(s)) {
           window.__FORBIDDEN_NET_CALLS__.push('FETCH:' + s);
           return Promise.reject(new Error('FORBIDDEN_OFFLINE_FETCH: ' + s));
         }
@@ -200,6 +200,8 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
           key: 'my_hero_academia:ep_89_dub', id: 'dl_mha_89', title: 'My Hero Academia', animeTitle: 'My Hero Academia',
           slug: 'my_hero_academia', asciiSlug: 'my_hero_academia', episode: 89, totalEpisodes: 116, audioMode: 'dub',
           rowNumber: 10, dirPath: 'OfflineAnime/my_hero_academia/ep_89_dub', folderPath: 'OfflineAnime/my_hero_academia/ep_89_dub',
+          localPlayUrl: 'http://127.0.0.1:46807/dl_mha_89/index.m3u8',
+          localUrl: 'http://127.0.0.1:46807/dl_mha_89/index.m3u8',
           storage: 'fs_data', format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', obfuscated: false,
           totalBytes: ${mhaBytes}, bytesDownloaded: ${mhaBytes}, status: 'completed', percent: 100,
         },
@@ -210,17 +212,30 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
           storage: 'fs_data', format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', obfuscated: false,
           totalBytes: ${drsBytes}, bytesDownloaded: ${drsBytes}, status: 'completed', percent: 100,
         },
+        'frieren:ep_5_sub': {
+          key: 'frieren:ep_5_sub', id: 'dl_legacy_frieren_ep5', title: 'Frieren', animeTitle: 'Frieren',
+          slug: 'frieren', asciiSlug: 'frieren', episode: 5, totalEpisodes: 28, audioMode: 'sub',
+          rowNumber: 15,
+          // Trap: native Java plugin record with NO folderPath and poisoned 127.0.0.1:46807 localPlayUrl!
+          localPlayUrl: 'http://127.0.0.1:46807/dl_legacy_frieren_ep5/index.m3u8',
+          localUrl: 'http://127.0.0.1:46807/dl_legacy_frieren_ep5/index.m3u8',
+          totalBytes: 104857600, bytesDownloaded: 104857600, status: 'completed', percent: 100,
+        },
       };
 
-      // Native-accurate Capacitor Filesystem enforcing exact Android Base64 binary vs UTF-8 text semantics
+      // Native-accurate Capacitor Filesystem enforcing exact Android DATA vs EXTERNAL & Base64 binary vs UTF-8 text semantics
       const fsStore = new Map([
-        ['OfflineAnime/my_hero_academia/ep_89_dub/m.dat', { isText: true, data: '#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-PLAYLIST-TYPE:VOD\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:0\\n#EXT-X-KEY:METHOD=AES-128,URI="k_0.dat"\\n#EXTINF:1.0,\\ns0000.dat\\n#EXTINF:1.0,\\ns0001.dat\\n#EXT-X-ENDLIST' }],
-        ['OfflineAnime/my_hero_academia/ep_89_dub/k_0.dat', { isText: false, data: ${JSON.stringify(keyB64)} }],
-        ['OfflineAnime/my_hero_academia/ep_89_dub/s0000.dat', { isText: false, data: ${JSON.stringify(enc0)} }],
-        ['OfflineAnime/my_hero_academia/ep_89_dub/s0001.dat', { isText: false, data: ${JSON.stringify(enc1)} }],
-        ['OfflineAnime/dr_stone/ep_77_dub/m.dat', { isText: true, data: '#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-PLAYLIST-TYPE:VOD\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:1.0,\\ns0000.dat\\n#EXTINF:1.0,\\ns0001.dat\\n#EXT-X-ENDLIST' }],
-        ['OfflineAnime/dr_stone/ep_77_dub/s0000.dat', { isText: false, data: ${JSON.stringify(ts0B64)} }],
-        ['OfflineAnime/dr_stone/ep_77_dub/s0001.dat', { isText: false, data: ${JSON.stringify(ts1B64)} }],
+        ['DATA:OfflineAnime/my_hero_academia/ep_89_dub/m.dat', { isText: true, data: '#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-PLAYLIST-TYPE:VOD\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-MEDIA-SEQUENCE:0\\n#EXT-X-KEY:METHOD=AES-128,URI="k_0.dat"\\n#EXTINF:1.0,\\ns0000.dat\\n#EXTINF:1.0,\\ns0001.dat\\n#EXT-X-ENDLIST' }],
+        ['DATA:OfflineAnime/my_hero_academia/ep_89_dub/k_0.dat', { isText: false, data: ${JSON.stringify(keyB64)} }],
+        ['DATA:OfflineAnime/my_hero_academia/ep_89_dub/s0000.dat', { isText: false, data: ${JSON.stringify(enc0)} }],
+        ['DATA:OfflineAnime/my_hero_academia/ep_89_dub/s0001.dat', { isText: false, data: ${JSON.stringify(enc1)} }],
+        ['DATA:OfflineAnime/dr_stone/ep_77_dub/m.dat', { isText: true, data: '#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-PLAYLIST-TYPE:VOD\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:1.0,\\ns0000.dat\\n#EXTINF:1.0,\\ns0001.dat\\n#EXT-X-ENDLIST' }],
+        ['DATA:OfflineAnime/dr_stone/ep_77_dub/s0000.dat', { isText: false, data: ${JSON.stringify(ts0B64)} }],
+        ['DATA:OfflineAnime/dr_stone/ep_77_dub/s0001.dat', { isText: false, data: ${JSON.stringify(ts1B64)} }],
+        // Legacy native plugin EXTERNAL folder with poisoned 127.0.0.1:46807 URLs inside index.m3u8!
+        ['EXTERNAL:offline_anime/dl_legacy_frieren_ep5/index.m3u8', { isText: true, data: '#EXTM3U\\n#EXT-X-VERSION:3\\n#EXT-X-PLAYLIST-TYPE:VOD\\n#EXT-X-TARGETDURATION:2\\n#EXTINF:1.0,\\nhttp://127.0.0.1:46807/dl_legacy_frieren_ep5/seg_00000.ts\\n#EXTINF:1.0,\\nhttp://127.0.0.1:46807/dl_legacy_frieren_ep5/seg_00001.ts\\n#EXT-X-ENDLIST' }],
+        ['EXTERNAL:offline_anime/dl_legacy_frieren_ep5/seg_00000.ts', { isText: false, data: ${JSON.stringify(ts0B64)} }],
+        ['EXTERNAL:offline_anime/dl_legacy_frieren_ep5/seg_00001.ts', { isText: false, data: ${JSON.stringify(ts1B64)} }],
       ]);
 
       if (!localStorage.getItem('omniverse_bootstrap_cache_v1')) {
@@ -233,29 +248,47 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
         }));
       }
 
+      window.__DELETED_NATIVE_IDS__ = [];
+      window.__CLEARED_NATIVE__ = false;
       window.Capacitor = {
         isNativePlatform: () => true,
         getPlatform: () => 'android',
         convertFileSrc: () => { throw new Error('convertFileSrc must NOT be called during offline playback!'); },
         Plugins: {
+          OfflineDownloader: {
+            listDownloads: () => Promise.resolve({
+              ok: true,
+              downloads: [{
+                id: 'dl_legacy_frieren_ep5', title: 'Frieren', episode: 5, audioMode: 'sub',
+                status: 'completed', percent: 100, totalBytes: 104857600, bytesDownloaded: 104857600,
+                localPlayUrl: 'http://127.0.0.1:46807/dl_legacy_frieren_ep5/index.m3u8',
+              }],
+            }),
+            deleteDownload: ({ id }) => { window.__DELETED_NATIVE_IDS__.push(id); return Promise.resolve({ ok: true }); },
+            clearAllDownloads: () => { window.__CLEARED_NATIVE__ = true; return Promise.resolve({ ok: true }); },
+            addListener: () => Promise.resolve({ remove: () => {} }),
+          },
           Filesystem: {
-            writeFile: ({ path, data, encoding }) => {
-              const isTxt = /\\.(json)$/.test(path) || path.endsWith('m.dat');
+            writeFile: ({ path, data, encoding, directory }) => {
+              const dir = directory || 'DATA';
+              const isTxt = /\\.(json)$/.test(path) || path.endsWith('m.dat') || path.endsWith('.m3u8');
               if (isTxt && encoding !== 'utf8') return Promise.reject(new Error('Text file must use encoding: utf8 -> ' + path));
               if (!isTxt && encoding) return Promise.reject(new Error('Binary file must NOT specify encoding -> ' + path));
               if (!isTxt && /^data:/i.test(String(data))) return Promise.reject(new Error('Binary file must NOT include data: prefix -> ' + path));
-              fsStore.set(path, { isText: isTxt, data: String(data) });
-              return Promise.resolve({ uri: 'file:///data/' + path });
+              fsStore.set(dir + ':' + path, { isText: isTxt, data: String(data) });
+              return Promise.resolve({ uri: 'file:///data/' + dir + '/' + path });
             },
-            readFile: ({ path, encoding }) => {
-              const ent = fsStore.get(path);
-              if (!ent) return Promise.reject(new Error('File not found: ' + path));
+            readFile: ({ path, encoding, directory }) => {
+              const dir = directory || 'DATA';
+              const ent = fsStore.get(dir + ':' + path);
+              if (!ent) return Promise.reject(new Error('File not found: ' + dir + ':' + path));
               if (ent.isText && encoding !== 'utf8') return Promise.reject(new Error('Text read must pass encoding: utf8 -> ' + path));
               if (!ent.isText && encoding) return Promise.reject(new Error('Binary read must NOT pass encoding -> ' + path));
               return Promise.resolve({ data: ent.data });
             },
-            rmdir: ({ path }) => {
-              for (const k of [...fsStore.keys()]) { if (k.startsWith(path)) fsStore.delete(k); }
+            rmdir: ({ path, directory }) => {
+              const prefix = (directory || 'DATA') + ':' + path;
+              for (const k of [...fsStore.keys()]) { if (k.startsWith(prefix)) fsStore.delete(k); }
               return Promise.resolve();
             },
             readdir: () => Promise.resolve({ files: [] }),
@@ -273,10 +306,12 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     const runPlayback = async (title, ep, aud) => {
       const ev = await cdp('Runtime.evaluate', {
         expression: `(async () => {
-          const evs = { parsed: false, fragLoaded: false, fragBuffered: false, fatalErrs: [] };
+          const evs = { parsed: false, fragLoaded: false, fragBuffered: false, fatalErrs: [], loadSrcs: [] };
           const OrigHls = window.Hls;
           window.Hls = function(cfg) {
             const inst = new OrigHls(cfg);
+            const origLoad = inst.loadSource.bind(inst);
+            inst.loadSource = (u) => { evs.loadSrcs.push(String(u)); return origLoad(u); };
             inst.on(OrigHls.Events.MANIFEST_PARSED, () => { evs.parsed = true; });
             inst.on(OrigHls.Events.FRAG_LOADED, () => { evs.fragLoaded = true; });
             inst.on(OrigHls.Events.FRAG_BUFFERED, () => { evs.fragBuffered = true; });
@@ -336,6 +371,7 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     assert.equal(aesRes.evs.fragLoaded, true, 'FRAG_LOADED must fire');
     assert.equal(aesRes.evs.fragBuffered, true, 'FRAG_BUFFERED must fire');
     assert.deepEqual(aesRes.evs.fatalErrs, [], 'Zero fatal hls.js errors');
+    assert.ok(aesRes.evs.loadSrcs.length === 1 && aesRes.evs.loadSrcs[0].startsWith('https://offline.lucifer.local/'), `Expected virtual-origin URL, got: ${aesRes.evs.loadSrcs}`);
     assert.equal(aesRes.hasErrText, false);
     assert.deepEqual(aesRes.forbiddenCalls, [], 'Zero XHR/fetch/blob/_capacitor_file_ calls allowed');
     assert.equal(aesRes.resolveCalls, 0);
@@ -348,10 +384,45 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     assert.equal(plainRes.evs.fragLoaded, true);
     assert.equal(plainRes.evs.fragBuffered, true);
     assert.deepEqual(plainRes.evs.fatalErrs, []);
+    assert.ok(plainRes.evs.loadSrcs.length === 1 && plainRes.evs.loadSrcs[0].startsWith('https://offline.lucifer.local/'));
     assert.ok(plainRes.header.includes('Dr. Stone') && plainRes.header.includes('77'));
     assert.deepEqual(plainRes.forbiddenCalls, []);
 
-    // 4. Hub -> Downloads totals (730.8 MB), Delete (X), and Clear All
+    // 4. Legacy native Java plugin record (NO folderPath, poisoned 127.0.0.1:46807 localPlayUrl + 127.0.0.1 segment URIs inside index.m3u8!)
+    const legacyRes = await runPlayback('Frieren', 5, 'sub');
+    console.log('Legacy native EXTERNAL Zero-Net playback:', legacyRes);
+    assert.ok(legacyRes.ready >= 2, `Legacy EXTERNAL readyState must be >= 2, got ${legacyRes.ready}`);
+    assert.ok(legacyRes.dur > 0, `Legacy EXTERNAL duration must be > 0, got ${legacyRes.dur}`);
+    assert.equal(legacyRes.evs.fragLoaded, true);
+    assert.equal(legacyRes.evs.fragBuffered, true);
+    assert.deepEqual(legacyRes.evs.fatalErrs, []);
+    assert.ok(legacyRes.evs.loadSrcs.length === 1 && legacyRes.evs.loadSrcs[0].startsWith('https://offline.lucifer.local/'), `Legacy must use virtual origin, got: ${legacyRes.evs.loadSrcs}`);
+    assert.equal(legacyRes.hasErrText, false);
+    assert.deepEqual(legacyRes.forbiddenCalls, [], 'ZERO 127.0.0.1:46807 calls allowed!');
+
+    // 5. Stale __ACTIVE_STREAM_META__ isolation check (Dr. Stone -> My Hero Academia Ep 89)
+    const specCheck = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        window.__ACTIVE_STREAM_META__ = {
+          animeSlug: 'dr_stone_uenxt', title: 'Dr. Stone', episode: 77, audioMode: 'dub',
+          servers: [{ stream_url: 'http://stale-dr-stone.invalid/master.m3u8', playback_mode: 'hls' }],
+        };
+        window.__ACTIVE_HLS_MANIFEST_URL__ = 'http://stale-dr-stone.invalid/master.m3u8';
+        window.__ACTIVE_HLS_LEVEL_URL__ = 'http://stale-dr-stone.invalid/720p.m3u8';
+        const om = window.OmniverseSprintModules.OfflineManager;
+        const spec = om.buildDownloadSpec({ title: 'My Hero Academia', episode: 89, audioMode: 'dub' });
+        const staleResolved = await om.resolveStreamForDownload('My Hero Academia', 89, 'dub');
+        return JSON.stringify({ spec, staleResolved, forbidden: window.__FORBIDDEN_NET_CALLS__.slice() });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('Stale slug isolation check:', specCheck);
+    assert.ok(specCheck.spec.id.includes('my_hero_academia') && !specCheck.spec.id.includes('dr_stone'), `Download ID must never inherit stale slug: ${specCheck.spec.id}`);
+    assert.ok(specCheck.spec.folderPath.includes('my_hero_academia') && !specCheck.spec.folderPath.includes('dr_stone'));
+    assert.equal(specCheck.staleResolved, null, 'Must NOT pick stale Dr. Stone HLS URL for My Hero Academia!');
+    assert.deepEqual(specCheck.forbidden, []);
+
+    // 6. Hub -> Downloads totals (830.8 MB = 295.7 + 435.1 + 100.0), Delete (X), and Clear All
     const delRes = JSON.parse((await cdp('Runtime.evaluate', {
       expression: `(async () => {
         window.OmniverseSprintModules.SelfServiceHub.open('downloads');
@@ -364,6 +435,7 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
         const afterOne = {
           used: document.getElementById('omni-dl-used-badge')?.innerText || '',
           saved: document.getElementById('omni-dl-saved-count')?.innerText || '',
+          deletedNative: window.__DELETED_NATIVE_IDS__.slice(),
         };
         document.getElementById('omni-dl-clear')?.click();
         document.getElementById('omni-dl-clear-confirm')?.click();
@@ -372,15 +444,16 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
           used: document.getElementById('omni-dl-used-badge')?.innerText || '',
           saved: document.getElementById('omni-dl-saved-count')?.innerText || '',
           cnt: window.OmniverseSprintModules.OfflineManager.getCompletedDownloads().length,
+          clearedNative: window.__CLEARED_NATIVE__,
         };
         return JSON.stringify({ before, afterOne, afterAll });
       })()`,
       awaitPromise: true, returnByValue: true,
     }, sessionId)).result.value);
     console.log('Delete / Clear All totals:', delRes);
-    assert.ok(delRes.before.used.includes('730.8 MB') && delRes.before.saved.includes('2 saved'));
-    assert.ok(delRes.afterOne.used.includes('435.1 MB') && delRes.afterOne.saved.includes('1 saved'));
-    assert.ok(delRes.afterAll.used.includes('0 B') && delRes.afterAll.saved.includes('0 saved') && delRes.afterAll.cnt === 0);
+    assert.ok(delRes.before.used.includes('830.8 MB') && delRes.before.saved.includes('3 saved'));
+    assert.ok(delRes.afterOne.used.includes('535.1 MB') && delRes.afterOne.saved.includes('2 saved') && delRes.afterOne.deletedNative.includes('dl_mha_89'));
+    assert.ok(delRes.afterAll.used.includes('0 B') && delRes.afterAll.saved.includes('0 saved') && delRes.afterAll.cnt === 0 && delRes.afterAll.clearedNative === true);
     assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
   } finally {
     try { ws?.close(); } catch {}
