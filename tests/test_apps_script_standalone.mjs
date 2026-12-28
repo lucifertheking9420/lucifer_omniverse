@@ -3550,9 +3550,9 @@ test('STEP 4 Feature 2: Auto-Watch marks episodes watched on open & finish behin
 test('STEP 4 Feature 3: Smart Search, Genre/Status/Rating/Year filters, multi-sort, clear No Results state, and SMART_SEARCH flag', () => {
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   assert.ok(html.includes('smart-empty-card'));
-  assert.ok(html.includes('watchlist-genre-select'));
-  assert.ok(html.includes('watchlist-year-select'));
-  assert.ok(html.includes('watchlist-rating-select'));
+  assert.ok(!html.includes('id="watchlist-genre-select"'));
+  assert.ok(!html.includes('id="watchlist-year-select"'));
+  assert.ok(!html.includes('id="watchlist-rating-select"'));
 
   const records = [
     { row_number: 9, name: 'Frieren: Beyond Journey\'s End', status: 'Ongoing', genre: 'Adventure, Fantasy', platform: 'Crunchyroll', franchise: 'Frieren', notes: 'Aura arc', rating: 9.2, progress_percent: 42.8, episode_watching_now: 12, episodes_in_season: 28, catalogue_release_year: 2023 },
@@ -8088,6 +8088,85 @@ test('v1.3.6 strict one-step NavStack back across Hub->Settings/Updates/Leaderbo
   assert.equal(bridgeSandbox.window.MobileNativeUX.handleHardwareBack(), 'player');
   assert.equal(playerClosed, 1);
   void hubBackCalled;
+});
+
+test('v1.4.0 Watchlist removes Genre/Year/Rating, adds Downloaded pill, Android Download beside SUB/DUB with consent, episode_state resume & auto-sync', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  const manifest = fs.readFileSync(path.join(ROOT, 'mobile/android/app/src/main/AndroidManifest.xml'), 'utf8');
+
+  // 1. Google Play compliance: NO MANAGE_EXTERNAL_STORAGE
+  assert.ok(!manifest.includes('MANAGE_EXTERNAL_STORAGE'), 'Must never add MANAGE_EXTERNAL_STORAGE');
+
+  // 2. Removed Genre/Year/Rating row & added Downloaded pill
+  assert.ok(!html.includes('id="watchlist-genre-select"'));
+  assert.ok(!html.includes('id="watchlist-year-select"'));
+  assert.ok(!html.includes('id="watchlist-rating-select"'));
+  assert.ok(html.includes('data-list-tag-pill="Downloaded"'));
+  assert.ok(html.includes('OfflineManager?.renderPlayerAudioDlButtonHtml(p.title, curEp)'));
+
+  // 3. OfflineManager consent modal, Android-only button, episode_state resume & background auto-sync
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  const syncedPayloads = [];
+  const makeWin = (isAndroid) => {
+    const w = {
+      location: { href: 'https://localhost/', search: '', hash: '' },
+      navigator: { userAgent: isAndroid ? 'Android' : 'iPhone', onLine: true },
+      Capacitor: isAndroid ? { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: {} } : undefined,
+      MobileApiClient: {
+        invoke: (action, args) => { syncedPayloads.push({ action, args }); return Promise.resolve({ ok: true }); },
+      },
+      localStorage: {
+        getItem: (k) => ls.has(k) ? ls.get(k) : null,
+        setItem: (k, v) => ls.set(k, String(v)),
+        removeItem: (k) => ls.delete(k),
+      },
+      document: {
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({ id: '', style: {}, innerHTML: '', parentNode: null, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, appendChild() {}, removeChild() {} }),
+        body: { classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {} },
+        addEventListener() {},
+      },
+      addEventListener() {},
+    };
+    w.window = w;
+    return w;
+  };
+  const androidWin = makeWin(true);
+  vm.runInNewContext(sprintMatch[1], {
+    window: androidWin, document: androidWin.document, localStorage: androidWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const om = androidWin.OmniverseSprintModules.OfflineManager;
+  om._downloads = [{ id: 'dl_solo_ep2', title: 'Solo Leveling', episode: 2, rowNumber: 9, status: 'completed', percent: 100 }];
+  const btnHtml = om.renderPlayerAudioDlButtonHtml('Solo Leveling', 2);
+  assert.ok(btnHtml.includes('watch-offline-dl-btn'));
+  assert.ok(btnHtml.includes('✓ Downloaded'));
+  const dlProgressHtml = om.renderPlayerAudioDlButtonHtml('Naruto', 5);
+  assert.ok(dlProgressHtml.includes('⬇ Download'));
+  assert.equal(om.isRecordDownloaded({ name: 'Solo Leveling', row_number: 9 }), true);
+  assert.equal(om.isRecordDownloaded({ name: 'Bleach', row_number: 12 }), false);
+
+  // Save un-synced episode_state and verify background sync marks synced=true
+  om.saveEpisodeState({ rowNumber: 9, title: 'Solo Leveling', episode: 2, totalEpisodes: 12, currentTime: 342.5, duration: 1420, completed: false, synced: false });
+  const saved = om.getEpisodeState('Solo Leveling', 2);
+  assert.equal(saved.currentTime, 342.5);
+  assert.equal(saved.synced, false);
+  await om.syncAllOffline();
+  assert.equal(om.getEpisodeState('Solo Leveling', 2).synced, true);
+  assert.ok(syncedPayloads.some((p) => p.action === 'updateAnime' && p.args[0].expectedName === 'Solo Leveling'));
+
+  // Hidden on iOS Safari/PWA
+  const iosWin = makeWin(false);
+  vm.runInNewContext(sprintMatch[1], {
+    window: iosWin, document: iosWin.document, localStorage: iosWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  assert.equal(iosWin.OmniverseSprintModules.OfflineManager.renderPlayerAudioDlButtonHtml('Solo Leveling', 2), '');
 });
 
 

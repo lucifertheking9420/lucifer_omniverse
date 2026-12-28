@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.3.6"; window.__APP_WEB_CODE__ = 23;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.0"; window.__APP_WEB_CODE__ = 24;</script>
     <script>
       (function () {
         try {
@@ -6673,9 +6673,156 @@
           _downloads: [],
           _totalBytes: 0,
           _listenerAttached: false,
+          _netListenersAttached: false,
           _playing: null,
+          _CONSENT_KEY: "omniverse_offline_storage_consent_v1",
+          _EP_STATE_KEY: "omniverse_offline_episodes_state_v1",
           isAvailable: function () { return Boolean(getOfflinePlugin()); },
+          hasConsent: function () {
+            try { return win.localStorage && win.localStorage.getItem(this._CONSENT_KEY) === "true"; } catch (_e) { return false; }
+          },
+          setConsent: function (v) {
+            try { if (win.localStorage) win.localStorage.setItem(this._CONSENT_KEY, v ? "true" : "false"); } catch (_e) {}
+          },
+          _epKey: function (title, episode) {
+            var slug = String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+            return slug + "/Ep-" + Math.max(1, Number(episode) || 1);
+          },
+          readAllEpisodeStates: function () {
+            try {
+              var raw = win.localStorage && win.localStorage.getItem(this._EP_STATE_KEY);
+              var parsed = raw ? JSON.parse(raw) : null;
+              return (parsed && typeof parsed === "object") ? parsed : {};
+            } catch (_e) { return {}; }
+          },
+          writeAllEpisodeStates: function (map) {
+            try { if (win.localStorage) win.localStorage.setItem(this._EP_STATE_KEY, JSON.stringify(map || {})); } catch (_e) {}
+          },
+          saveEpisodeState: function (entry) {
+            if (!entry || !entry.title) return null;
+            var key = this._epKey(entry.title, entry.episode);
+            var all = this.readAllEpisodeStates();
+            var prev = all[key] || {};
+            var next = {
+              rowNumber: Number(entry.rowNumber != null ? entry.rowNumber : (prev.rowNumber || 0)),
+              title: String(entry.title || prev.title || ""),
+              slug: String(entry.slug || prev.slug || "").trim(),
+              episode: Math.max(1, Number(entry.episode || prev.episode || 1)),
+              totalEpisodes: Number(entry.totalEpisodes != null ? entry.totalEpisodes : (prev.totalEpisodes || 0)),
+              audioMode: String(entry.audioMode || prev.audioMode || "sub"),
+              currentTime: Math.max(0, Number(entry.currentTime != null ? entry.currentTime : (prev.currentTime || 0))),
+              duration: Math.max(0, Number(entry.duration != null ? entry.duration : (prev.duration || 0))),
+              completed: Boolean(entry.completed != null ? entry.completed : prev.completed),
+              updatedAt: new Date().toISOString(),
+              synced: entry.synced === true,
+              mediaType: String(entry.mediaType || prev.mediaType || "anime"),
+            };
+            all[key] = next;
+            this.writeAllEpisodeStates(all);
+            return next;
+          },
+          getEpisodeState: function (title, episode) {
+            return this.readAllEpisodeStates()[this._epKey(title, episode)] || null;
+          },
+          getCompletedDownloads: function () {
+            return (this._downloads || []).filter(function (d) { return d && d.status === "completed"; });
+          },
+          isRecordDownloaded: function (rec) {
+            if (!rec) return false;
+            var rName = String(rec.name || rec.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            var rRow = Number(rec.row_number || 0);
+            var done = this.getCompletedDownloads();
+            for (var i = 0; i < done.length; i++) {
+              var d = done[i];
+              if (rRow > 0 && Number(d.rowNumber || 0) === rRow) return true;
+              var dName = String(d.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+              if (rName && dName && dName === rName) return true;
+            }
+            return false;
+          },
+          findDownloadForEpisode: function (title, episode) {
+            var norm = String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            var ep = Math.max(1, Number(episode) || 1);
+            var arr = this._downloads || [];
+            for (var i = 0; i < arr.length; i++) {
+              var d = arr[i];
+              if (!d) continue;
+              var dn = String(d.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+              if (dn === norm && Math.max(1, Number(d.episode) || 1) === ep) return d;
+            }
+            return null;
+          },
+          promptConsentAndRun: function (onApproved) {
+            if (this.hasConsent()) { onApproved(); return; }
+            var existing = doc.getElementById("omni-dl-consent-modal");
+            if (existing && existing.parentNode) existing.parentNode.removeChild(existing);
+            var ov = doc.createElement("div");
+            ov.id = "omni-dl-consent-modal";
+            ov.style.cssText = "position:fixed;inset:0;z-index:10050;background:rgba(0,0,0,0.78);display:flex;align-items:center;justify-content:center;padding:20px;backdrop-filter:blur(8px);";
+            ov.innerHTML =
+              '<div class="omni-sprint-card" style="max-width:360px;width:100%;border-color:var(--accent-border);padding:18px;">' +
+              '<h3 style="margin:0 0 8px;font-size:16px;color:#f8fafc;">Offline Episode Storage</h3>' +
+              '<p style="margin:0 0 14px;font-size:13px;line-height:1.5;color:#cbd5e1;">Lucifer Omniverse saves downloaded episodes and your local resume progress file into a private offline folder on your device so you can watch without internet. Your account and watchlist data stay encrypted and secure.</p>' +
+              '<div style="display:flex;gap:8px;justify-content:flex-end;">' +
+              '<button id="omni-dl-consent-cancel" type="button" class="omni-btn">Cancel</button>' +
+              '<button id="omni-dl-consent-allow" type="button" class="omni-btn omni-btn-primary">Allow &amp; Download</button>' +
+              '</div></div>';
+            doc.body.appendChild(ov);
+            var self = this;
+            var close = function () { if (ov.parentNode) ov.parentNode.removeChild(ov); };
+            var cancelBtn = doc.getElementById("omni-dl-consent-cancel");
+            if (cancelBtn) cancelBtn.onclick = close;
+            var allowBtn = doc.getElementById("omni-dl-consent-allow");
+            if (allowBtn) allowBtn.onclick = function () {
+              self.setConsent(true);
+              close();
+              onApproved();
+            };
+          },
+          renderPlayerAudioDlButtonHtml: function (title, episode) {
+            if (!isStrictNativeAndroid()) return "";
+            var existing = this.findDownloadForEpisode(title, episode);
+            var label = "⬇ Download";
+            var cls = "pill-btn";
+            if (existing) {
+              if (existing.status === "completed") { label = "✓ Downloaded"; cls = "pill-btn active"; }
+              else if (existing.status === "downloading" || existing.status === "queued") {
+                label = "Downloading " + (Number(existing.percent) || 0) + "%";
+                cls = "pill-btn active";
+              }
+            }
+            return '<button id="watch-offline-dl-btn" type="button" class="' + cls + '" data-dl-title="' + esc(title || "") + '" data-dl-ep="' + esc(episode || 1) + '">' + esc(label) + '</button>';
+          },
+          updatePlayerDlButton: function () {
+            var btn = doc.getElementById("watch-offline-dl-btn");
+            if (!btn) return;
+            var t = btn.getAttribute("data-dl-title") || "";
+            var ep = Number(btn.getAttribute("data-dl-ep") || 1);
+            var ex = this.findDownloadForEpisode(t, ep);
+            if (!ex) { btn.textContent = "⬇ Download"; btn.classList && btn.classList.remove("active"); return; }
+            if (ex.status === "completed") { btn.textContent = "✓ Downloaded"; btn.classList && btn.classList.add("active"); }
+            else if (ex.status === "downloading" || ex.status === "queued") {
+              btn.textContent = "Downloading " + (Number(ex.percent) || 0) + "%";
+              btn.classList && btn.classList.add("active");
+            }
+          },
           attachListener: function () {
+            if (!this._netListenersAttached) {
+              this._netListenersAttached = true;
+              var selfN = this;
+              var syncNow = function () { void selfN.syncAllOffline(); };
+              if (typeof win.addEventListener === "function") win.addEventListener("online", syncNow);
+              try {
+                var netPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Network;
+                if (netPl && typeof netPl.addListener === "function") {
+                  netPl.addListener("networkStatusChange", function (st) { if (st && st.connected) syncNow(); });
+                }
+                var appPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.App;
+                if (appPl && typeof appPl.addListener === "function") {
+                  appPl.addListener("appStateChange", function (st) { if (st && st.isActive) syncNow(); });
+                }
+              } catch (_nErr) {}
+            }
             if (this._listenerAttached) return;
             var p = getOfflinePlugin();
             if (!p || typeof p.addListener !== "function") return;
@@ -6692,8 +6839,37 @@
                 }
               }
               if (!found) self._downloads.unshift(Object.assign({}, ev));
+              self.updatePlayerDlButton();
               if (ev.status === "completed") void self.refresh();
               else if (SelfServiceHub._open && SelfServiceHub._tab === "downloads") SelfServiceHub.render();
+            });
+          },
+          syncAllOffline: function () {
+            if (win.navigator && win.navigator.onLine === false) return Promise.resolve(0);
+            var self = this;
+            var all = this.readAllEpisodeStates();
+            var unsynced = Object.keys(all).filter(function (k) { return all[k] && !all[k].synced; });
+            var stateSynced = 0;
+            return unsynced.reduce(function (chain, key) {
+              var st = all[key];
+              return chain.then(function () {
+                var action = st.mediaType === "movie" ? "updateMovie" : "updateAnime";
+                return Promise.resolve(callBackend(action, [{
+                  rowNumber: st.rowNumber || 0,
+                  expectedName: st.title,
+                  episode_watching_now: st.episode,
+                  status: st.completed && st.totalEpisodes && st.episode >= st.totalEpisodes ? "Completed" : "Ongoing",
+                  durationMinutes: st.duration >= 60 ? Math.round(st.duration / 60) : 24,
+                  source: "offline_sync",
+                  liveWatch: true,
+                }])).then(function () {
+                  all[key].synced = true;
+                  stateSynced += 1;
+                }).catch(function () {});
+              });
+            }, Promise.resolve()).then(function () {
+              if (stateSynced > 0) self.writeAllEpisodeStates(all);
+              return self.flushQueue().then(function (qn) { return stateSynced + qn; });
             });
           },
           refresh: function () {
@@ -6747,46 +6923,60 @@
           },
           mountPlayerDownloadButton: function () {
             var self = this;
-            if (typeof MutationObserver === "undefined" || !doc.body) return;
-            var tryMount = function () {
-              var ctrl = doc.getElementById("watch-player-controls") || doc.querySelector(".player-topbar-actions");
-              if (!ctrl || doc.getElementById("omni-player-dl-btn")) return;
-              var btn = doc.createElement("button");
-              btn.id = "omni-player-dl-btn";
-              btn.type = "button";
-              btn.className = "omni-btn";
-              btn.style.cssText = "min-height:32px;padding:3px 10px;font-size:11px;";
-              btn.textContent = "⬇ Save";
+            if (!isStrictNativeAndroid() || typeof MutationObserver === "undefined" || !doc.body) return;
+            var bindInlineBtn = function () {
+              var btn = doc.getElementById("watch-offline-dl-btn");
+              if (!btn || btn._omniDlBound) return;
+              btn._omniDlBound = true;
+              self.updatePlayerDlButton();
               btn.onclick = function () {
                 var pl = getOfflinePlugin();
                 if (!pl) { win.alert("Offline downloads require the Android APK."); return; }
-                var vid = doc.querySelector("#watch-player-overlay video, video");
-                var src = (vid && (vid.currentSrc || vid.getAttribute("src"))) || "";
-                if (!src || !/^https?:\/\//i.test(src) || !/\.(m3u8|mp4)(\?|$)/i.test(src)) {
-                  win.alert("Iframe stream — offline download unavailable for this server.");
+                var title = btn.getAttribute("data-dl-title") || "Episode";
+                var episode = Math.max(1, Number(btn.getAttribute("data-dl-ep") || 1));
+                var ex = self.findDownloadForEpisode(title, episode);
+                if (ex && ex.status === "completed") {
+                  if (typeof win.confirm === "function" && win.confirm("Delete downloaded " + title + " Ep " + episode + " to free space?")) {
+                    Promise.resolve(pl.deleteDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
+                  }
                   return;
                 }
-                var tEl = doc.querySelector("#watch-player-title, .player-title");
-                var title = (tEl && tEl.textContent ? tEl.textContent.trim() : "Episode");
-                var id = "dl_" + title.replace(/[^A-Za-z0-9]/g, "_").slice(0, 32) + "_" + Date.now();
-                Promise.resolve(pl.startDownload({
-                  id: id,
-                  title: title,
-                  episode: 1,
-                  audioMode: "sub",
-                  mediaType: "anime",
-                  streamUrl: src,
-                  referer: "https://megaplay.buzz/",
-                  origin: "https://megaplay.buzz",
-                })).then(function () {
-                  btn.textContent = "✓ Saved Q";
-                  void self.refresh();
-                }).catch(function (e) { win.alert(e && e.message ? e.message : "Download failed."); });
+                if (ex && (ex.status === "downloading" || ex.status === "queued")) {
+                  Promise.resolve(pl.cancelDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
+                  return;
+                }
+                var vid = doc.querySelector("#watch-video, #watch-player-overlay video, video");
+                var src = (vid && (vid.currentSrc || vid.getAttribute("src"))) || "";
+                if (!src || !/^https?:\/\//i.test(src) || !/\.(m3u8|mp4)(\?|$)/i.test(src)) {
+                  win.alert("Direct stream unavailable on this server — switch to Server 1 HLS to download offline.");
+                  return;
+                }
+                self.promptConsentAndRun(function () {
+                  var slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
+                  var id = "dl_" + slug + "_ep" + episode;
+                  self.saveEpisodeState({ title: title, slug: slug, episode: episode, currentTime: 0, duration: (vid && isFinite(vid.duration) ? vid.duration : 0), completed: false, synced: true });
+                  btn.textContent = "Downloading 0%";
+                  Promise.resolve(pl.startDownload({
+                    id: id,
+                    title: title,
+                    episode: episode,
+                    audioMode: "sub",
+                    mediaType: "anime",
+                    streamUrl: src,
+                    referer: "https://megaplay.buzz/",
+                    origin: "https://megaplay.buzz",
+                  })).then(function () {
+                    void self.refresh();
+                  }).catch(function (e) {
+                    btn.textContent = "⬇ Download";
+                    win.alert(e && e.message ? e.message : "Download failed.");
+                  });
+                });
               };
-              ctrl.appendChild(btn);
             };
-            var mo = new MutationObserver(tryMount);
+            var mo = new MutationObserver(bindInlineBtn);
             mo.observe(doc.body, { childList: true, subtree: true });
+            bindInlineBtn();
           },
           playOffline: function (item) {
             if (!item || !item.localPlayUrl) return;
@@ -6807,7 +6997,25 @@
               '<video id="omni-off-video" controls autoplay playsinline>' + subTrack + '</video>';
             var vid = doc.getElementById("omni-off-video");
             var self = this;
+            var savedSt = self.getEpisodeState(item.title, item.episode || 1);
+            var lastSavedAt = 0;
+            var persistLocal = function (completedFlag) {
+              var curT = (vid && isFinite(vid.currentTime)) ? vid.currentTime : 0;
+              var durT = (vid && isFinite(vid.duration)) ? vid.duration : 0;
+              self.saveEpisodeState({
+                rowNumber: item.rowNumber || 0,
+                title: item.title,
+                episode: item.episode || 1,
+                audioMode: item.audioMode || "sub",
+                currentTime: curT,
+                duration: durT,
+                completed: Boolean(completedFlag || (durT > 0 && curT / durT >= 0.85)),
+                synced: false,
+                mediaType: item.mediaType || "anime",
+              });
+            };
             var recordDone = function () {
+              persistLocal(true);
               var mins = (vid && isFinite(vid.duration) && vid.duration >= 60) ? Math.round(vid.duration / 60) : (item.durationMinutes || 24);
               self.enqueueProgress({
                 title: item.title,
@@ -6817,7 +7025,7 @@
                 status: item.mediaType === "movie" ? "Completed" : undefined,
                 durationMinutes: mins,
               });
-              void self.flushQueue();
+              void self.syncAllOffline();
             };
             if (vid) {
               var url = item.localPlayUrl;
@@ -6831,6 +7039,16 @@
               } else {
                 vid.src = url;
               }
+              vid.onloadedmetadata = function () {
+                if (savedSt && savedSt.currentTime > 2 && (!vid.duration || savedSt.currentTime < vid.duration - 5)) {
+                  try { vid.currentTime = savedSt.currentTime; } catch (_se) {}
+                }
+              };
+              vid.ontimeupdate = function () {
+                var now = Date.now();
+                if (now - lastSavedAt > 3000) { lastSavedAt = now; persistLocal(false); }
+              };
+              vid.onpause = function () { persistLocal(false); };
               vid.onended = function () { recordDone(); };
             }
             doc.getElementById("omni-off-mark").onclick = function () { recordDone(); win.alert("Progress queued! Syncs to Sheet & Leaderboard automatically when online."); };
@@ -7309,9 +7527,12 @@
                     (!done.length
                       ? '<div class="omni-sprint-card" style="text-align:center;color:#94a3b8;">No offline episodes saved yet. Tap <strong>⬇ Save</strong> in the Episode Player when a direct .m3u8/.mp4 stream is active.</div>'
                       : done.map(function (d) {
+                          var epSt = OfflineManager.getEpisodeState(d.title, d.episode || 1);
+                          var rSec = epSt && epSt.currentTime > 3 ? Math.floor(epSt.currentTime) : 0;
+                          var rTxt = rSec ? (' · Resume ' + Math.floor(rSec / 60) + ':' + String(rSec % 60).padStart(2, '0')) : '';
                           return '<div class="omni-sprint-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
                             '<div style="min-width:0;"><div style="font-weight:800;font-size:13px;">' + esc(d.title) + '</div>' +
-                            '<div style="font-size:11px;color:#94a3b8;">Ep ' + esc(d.episode || 1) + ' · ' + esc(fmtBytes(d.totalBytes || d.bytesDownloaded || 0)) + ' · ' + esc(String(d.audioMode || "sub").toUpperCase()) + '</div></div>' +
+                            '<div style="font-size:11px;color:#94a3b8;">Ep ' + esc(d.episode || 1) + ' · ' + esc(fmtBytes(d.totalBytes || d.bytesDownloaded || 0)) + ' · ' + esc(String(d.audioMode || "sub").toUpperCase()) + esc(rTxt) + '</div></div>' +
                             '<div style="display:flex;gap:6px;">' +
                             '<button type="button" class="omni-btn omni-btn-primary" style="min-height:36px;padding:4px 10px;" data-dl-play="' + esc(d.id) + '">▶ Play</button>' +
                             '<button type="button" class="omni-btn omni-btn-danger" style="min-height:36px;padding:4px 10px;" data-dl-del="' + esc(d.id) + '">✕</button>' +
@@ -11718,29 +11939,7 @@
               '<option value="name" ' + (o.sortBy === "name" ? "selected" : "") + ">Sort: Title A–Z</option>" +
               (smart ? '<option value="genre" ' + (o.sortBy === "genre" ? "selected" : "") + ">Sort: Genre</option>" : "") +
               (smart ? '<option value="status" ' + (o.sortBy === "status" ? "selected" : "") + ">Sort: Status</option>" : "");
-            var extraBar = smart
-              ? '<div class="smart-filter-bar" aria-label="Smart Library Filters">' +
-                '<select id="watchlist-genre-select" class="smart-filter-select" aria-label="Filter by Genre"><option value="All" ' +
-                (o.genre === "All" ? "selected" : "") +
-                ">Genre: All</option>" +
-                genres.map(function (g) {
-                  return '<option value="' + esc(g) + '" ' + (String(o.genre || "").toLowerCase() === g.toLowerCase() ? "selected" : "") + ">" + esc(g) + "</option>";
-                }).join("") +
-                '</select><select id="watchlist-year-select" class="smart-filter-select" aria-label="Filter by Year"><option value="All" ' +
-                (o.year === "All" ? "selected" : "") +
-                ">Year: All</option>" +
-                years.map(function (y) {
-                  return '<option value="' + y + '" ' + (String(o.year) === String(y) ? "selected" : "") + ">" + y + "</option>";
-                }).join("") +
-                '</select><select id="watchlist-rating-select" class="smart-filter-select" aria-label="Minimum Rating">' +
-                '<option value="0" ' + (Number(o.minRating) === 0 ? "selected" : "") + ">Rating: Any</option>" +
-                '<option value="7" ' + (Number(o.minRating) === 7 ? "selected" : "") + ">Rating: ★7.0+</option>" +
-                '<option value="8" ' + (Number(o.minRating) === 8 ? "selected" : "") + ">Rating: ★8.0+</option>" +
-                '<option value="9" ' + (Number(o.minRating) === 9 ? "selected" : "") + ">Rating: ★9.0+</option>" +
-                "</select>" +
-                (hasExtra ? '<button id="watchlist-clear-filters-btn" type="button" class="link-btn" style="font-size:11px;">Reset Filters</button>' : "") +
-                "</div>"
-              : "";
+            var extraBar = "";
             var viewModeBtn = AppConfig.FEATURES.WATCHLIST_PREFS
               ? '<button id="watchlist-view-mode-btn" type="button" class="btn-ghost" title="Toggle Grid or Compact List view">' +
                 (o.viewMode === "list" ? "☰ List" : "⊞ Grid") +
@@ -12234,6 +12433,10 @@
           hasTag: function (rec, tag, customListsMap) {
             if (!AppConfig.FEATURES.CUSTOM_LISTS || !rec || !tag || tag === "All") return true;
             var target = String(tag).trim().toLowerCase();
+            if (target === "downloaded") {
+              var om = win.OmniverseSprintModules && win.OmniverseSprintModules.OfflineManager;
+              return Boolean(om && typeof om.isRecordDownloaded === "function" && om.isRecordDownloaded(rec));
+            }
             var tags = this.getTagsForName(rec.name || rec.title, customListsMap);
             return tags.some(function (t) { return String(t).trim().toLowerCase() === target; });
           },
@@ -12282,8 +12485,13 @@
             var counts = this.countByTag(records, customListsMap);
             var self = this;
             var active = activeTag || "All";
+            var omDl = win.OmniverseSprintModules && win.OmniverseSprintModules.OfflineManager;
+            var dlCount = (Array.isArray(records) && omDl && typeof omDl.isRecordDownloaded === "function")
+              ? records.filter(function (r) { return omDl.isRecordDownloaded(r); }).length
+              : 0;
             var chips = [
               '<button type="button" class="pill-btn ' + (active === "All" ? "active" : "") + '" data-list-tag-pill="All">All Lists</button>',
+              '<button type="button" class="pill-btn ' + (active === "Downloaded" ? "active" : "") + '" data-list-tag-pill="Downloaded">⬇ Downloaded (' + dlCount + ')</button>',
             ].concat(
               counts.map(function (item) {
                 var meta = self.tagMeta(item.tag);
@@ -22527,13 +22735,8 @@
 
                   <div class="audio-pills" role="group" aria-label="Audio Language">
                     ${(data?.available_audio_types || ["sub"])
-                      .map(
-                        (lang) => `
-                      <button type="button" class="pill-btn ${p.audioType === lang ? "active" : ""}" data-audio-lang="${lang}">
-                        ${lang.toUpperCase()}
-                      </button>`
-                      )
-                      .join("")}
+                      .map((lang) => `<button type="button" class="pill-btn ${p.audioType === lang ? "active" : ""}" data-audio-lang="${lang}">${lang.toUpperCase()}</button>`)
+                      .join("")}${window.OmniverseSprintModules?.OfflineManager?.renderPlayerAudioDlButtonHtml(p.title, curEp) || ""}
                   </div>
                 </div>
 
