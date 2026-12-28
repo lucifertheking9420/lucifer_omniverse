@@ -12243,32 +12243,124 @@ function pushReleaseHistory_(history, entry, channel) {
   return filtered.slice(0, ANDROID_RELEASE_MAX_HISTORY_);
 }
 
-var GITHUB_RELEASES_API_URL_ = 'https://api.github.com/repos/lucifertheking9420/lucifer_omniverse/releases?per_page=20';
+var GITHUB_RELEASES_API_URL_ = 'https://api.github.com/repos/lucifertheking9420/lucifer_omniverse/releases?per_page=15';
+var GITHUB_LATEST_VERSION_JSON_URL_ = 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/latest/download/version.json';
 var GITHUB_RELEASES_CACHE_KEY_ = 'omniverse_gh_releases_v1';
 var GITHUB_RELEASES_CACHE_TTL_SEC_ = 300;
+var GITHUB_MANIFEST_ENRICH_LIMIT_ = 6;
 
-function fetchGitHubReleasesList_(forceRefresh) {
+function extractGitHubApiError_(code, bodyText) {
+  var detail = '';
   try {
-    var cache = (typeof CacheService !== 'undefined') ? CacheService.getScriptCache() : null;
-    if (cache && !forceRefresh) {
+    var parsed = JSON.parse(String(bodyText || '{}'));
+    if (parsed && parsed.message) detail = String(parsed.message).trim();
+  } catch (_e) {}
+  if (!detail && bodyText) detail = String(bodyText).trim().slice(0, 140);
+  if (code === 403 && /rate limit/i.test(detail)) {
+    return 'GitHub API rate limit exceeded (HTTP 403).';
+  }
+  return 'GitHub API HTTP ' + code + (detail ? ': ' + detail : '');
+}
+
+function getGitHubRequestHeaders_(includeAccept) {
+  var headers = {
+    'User-Agent': 'LuciferOmniverseUpdater/1.0',
+  };
+  if (includeAccept) {
+    headers.Accept = 'application/vnd.github+json';
+    headers['X-GitHub-Api-Version'] = '2022-11-28';
+  }
+  try {
+    var props = (typeof PropertiesService !== 'undefined' && PropertiesService.getScriptProperties)
+      ? PropertiesService.getScriptProperties()
+      : null;
+    var tok = props ? String(props.getProperty('GITHUB_TOKEN') || '').trim() : '';
+    if (tok) headers.Authorization = 'Bearer ' + tok;
+  } catch (_tErr) {}
+  return headers;
+}
+
+function fetchGitHubVersionJsonFallback_(forceRefresh) {
+  try {
+    if (typeof UrlFetchApp === 'undefined' || typeof UrlFetchApp.fetch !== 'function') return [];
+    var url = GITHUB_LATEST_VERSION_JSON_URL_ + (forceRefresh ? ('?_t=' + Date.now()) : '');
+    var resp = UrlFetchApp.fetch(url, {
+      muteHttpExceptions: true,
+      followRedirects: true,
+      headers: getGitHubRequestHeaders_(false),
+    });
+    if (resp.getResponseCode() !== 200) return [];
+    var text = String(resp.getContentText() || '');
+    if (!text || text.length > 8192) return [];
+    var mJson = JSON.parse(text);
+    if (!mJson || !mJson.apkUrl || !isAllowedAndroidReleaseUrl_(mJson.apkUrl)) return [];
+    var vCode = Number(mJson.versionCode || 0);
+    if (!isFinite(vCode) || vCode < 1) return [];
+    var vName = String(mJson.versionName || vCode).replace(/^v/i, '').trim() || String(vCode);
+    var bundleUrl = (mJson.bundleUrl && isAllowedAndroidReleaseUrl_(mJson.bundleUrl)) ? String(mJson.bundleUrl) : '';
+    return [{
+      versionCode: Math.floor(vCode),
+      versionName: vName,
+      tag: 'v' + vName,
+      apkUrl: String(mJson.apkUrl),
+      sha256: /^[0-9a-f]{64}$/i.test(String(mJson.sha256 || '').trim()) ? String(mJson.sha256).trim().toLowerCase() : '',
+      bundleUrl: bundleUrl,
+      bundleSha256: /^[0-9a-f]{64}$/i.test(String(mJson.bundleSha256 || '').trim()) ? String(mJson.bundleSha256).trim().toLowerCase() : '',
+      minNativeVersionCode: Number(mJson.minNativeVersionCode || 0) >= 1 ? Math.floor(Number(mJson.minNativeVersionCode)) : 0,
+      changelog: String(mJson.changelog || '').trim().slice(0, 500),
+      publishedAt: new Date().toISOString(),
+      source: 'version_json',
+    }];
+  } catch (_fbErr) {
+    return [];
+  }
+}
+
+function fetchGitHubReleasesListDetailed_(forceRefresh) {
+  var cache = (typeof CacheService !== 'undefined') ? CacheService.getScriptCache() : null;
+  if (cache && !forceRefresh) {
+    try {
       var cached = cache.get(GITHUB_RELEASES_CACHE_KEY_);
       if (cached) {
         var parsed = JSON.parse(cached);
-        if (Array.isArray(parsed)) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return { releases: parsed, source: 'cache', httpStatus: 200, diagnostic: '' };
+        }
       }
-    }
-    if (typeof UrlFetchApp === 'undefined' || typeof UrlFetchApp.fetch !== 'function') return [];
-    var resp = UrlFetchApp.fetch(GITHUB_RELEASES_API_URL_, {
+    } catch (_cpErr) {}
+  }
+  if (typeof UrlFetchApp === 'undefined' || typeof UrlFetchApp.fetch !== 'function') {
+    return { releases: [], source: 'none', httpStatus: 0, diagnostic: 'UrlFetchApp unavailable.' };
+  }
+  var apiUrl = GITHUB_RELEASES_API_URL_ + (forceRefresh ? ('&_t=' + Date.now()) : '');
+  var statusCode = 0;
+  var diagnostic = '';
+  try {
+    var resp = UrlFetchApp.fetch(apiUrl, {
       muteHttpExceptions: true,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': 'LuciferOmniverseUpdater/1.0',
-      },
+      headers: getGitHubRequestHeaders_(true),
     });
-    if (resp.getResponseCode() !== 200) return [];
-    var rawList = JSON.parse(resp.getContentText() || '[]');
-    if (!Array.isArray(rawList)) return [];
+    statusCode = Number(resp.getResponseCode() || 0);
+    var bodyText = String(resp.getContentText() || '');
+    if (statusCode !== 200) {
+      diagnostic = extractGitHubApiError_(statusCode, bodyText);
+      var fbOnErr = fetchGitHubVersionJsonFallback_(forceRefresh);
+      if (fbOnErr.length > 0) {
+        return { releases: fbOnErr, source: 'version_json', httpStatus: statusCode, diagnostic: diagnostic };
+      }
+      return { releases: [], source: 'none', httpStatus: statusCode, diagnostic: diagnostic };
+    }
+    var rawList = JSON.parse(bodyText || '[]');
+    if (!Array.isArray(rawList)) {
+      diagnostic = 'GitHub API returned an unexpected non-list response.';
+      var fbBad = fetchGitHubVersionJsonFallback_(forceRefresh);
+      if (fbBad.length > 0) {
+        return { releases: fbBad, source: 'version_json', httpStatus: statusCode, diagnostic: diagnostic };
+      }
+      return { releases: [], source: 'none', httpStatus: statusCode, diagnostic: diagnostic };
+    }
     var out = [];
+    var enrichedCount = 0;
     for (var i = 0; i < rawList.length; i++) {
       var rel = rawList[i];
       if (!rel || rel.draft) continue;
@@ -12299,11 +12391,16 @@ function fetchGitHubReleasesList_(forceRefresh) {
       var bundleSha256 = '';
       var minNativeVersionCode = 0;
       var changelog = String(rel.body || '').trim().slice(0, 500);
-      if (manifestAsset) {
+      var codeMatchEarly = String(rel.body || '').match(/versionCode\s*[:=]\s*(\d+)/i);
+      if (codeMatchEarly) vCode = Number(codeMatchEarly[1]);
+      var shouldFetchManifest = Boolean(manifestAsset && (enrichedCount < GITHUB_MANIFEST_ENRICH_LIMIT_ || !vCode));
+      if (shouldFetchManifest) {
+        enrichedCount++;
         try {
-          var mResp = UrlFetchApp.fetch(manifestAsset.browser_download_url, {
+          var mUrl = manifestAsset.browser_download_url + (forceRefresh ? ('?_t=' + Date.now()) : '');
+          var mResp = UrlFetchApp.fetch(mUrl, {
             muteHttpExceptions: true,
-            headers: { 'User-Agent': 'LuciferOmniverseUpdater/1.0' },
+            headers: getGitHubRequestHeaders_(false),
           });
           if (mResp.getResponseCode() === 200) {
             var mText = String(mResp.getContentText() || '');
@@ -12326,8 +12423,7 @@ function fetchGitHubReleasesList_(forceRefresh) {
         } catch (_mErr) {}
       }
       if (!vCode) {
-        var codeMatch = String(rel.body || '').match(/versionCode\s*[:=]\s*(\d+)/i);
-        vCode = codeMatch ? Number(codeMatch[1]) : Math.max(1, rawList.length - i);
+        vCode = Math.max(1, rawList.length - i);
       }
       if (!sha256) {
         var shaMatch = String(rel.body || '').match(/\b([0-9a-f]{64})\b/i);
@@ -12347,13 +12443,29 @@ function fetchGitHubReleasesList_(forceRefresh) {
         source: 'github',
       });
     }
+    if (out.length === 0) {
+      var fbEmpty = fetchGitHubVersionJsonFallback_(forceRefresh);
+      if (fbEmpty.length > 0) {
+        return { releases: fbEmpty, source: 'version_json', httpStatus: 200, diagnostic: 'GitHub API returned 0 matching APK releases; loaded live version.json.' };
+      }
+      return { releases: [], source: 'none', httpStatus: 200, diagnostic: 'GitHub API returned 0 published APK releases.' };
+    }
     if (cache) {
       try { cache.put(GITHUB_RELEASES_CACHE_KEY_, JSON.stringify(out), GITHUB_RELEASES_CACHE_TTL_SEC_); } catch (_cErr) {}
     }
-    return out;
-  } catch (_err) {
-    return [];
+    return { releases: out, source: 'github', httpStatus: 200, diagnostic: '' };
+  } catch (err) {
+    diagnostic = 'GitHub Releases fetch error: ' + String((err && err.message) || err);
+    var fbCatch = fetchGitHubVersionJsonFallback_(forceRefresh);
+    if (fbCatch.length > 0) {
+      return { releases: fbCatch, source: 'version_json', httpStatus: statusCode, diagnostic: diagnostic };
+    }
+    return { releases: [], source: 'none', httpStatus: statusCode, diagnostic: diagnostic };
   }
+}
+
+function fetchGitHubReleasesList_(forceRefresh) {
+  return fetchGitHubReleasesListDetailed_(forceRefresh).releases;
 }
 
 function mergeAndroidReleases_(ghList, historyList) {
@@ -12404,16 +12516,33 @@ function sortAndroidReleases_(list) {
 function syncGitHubReleases() {
   var admin = requireAdmin_('syncGitHubReleases');
   var st = readAndroidReleaseState_();
-  var gh = sortAndroidReleases_(fetchGitHubReleasesList_(true));
+  var detail = fetchGitHubReleasesListDetailed_(true);
+  var gh = sortAndroidReleases_(detail.releases);
   var cleanup = autoClearDeadCanary_(st, gh, admin);
   st = cleanup.state;
-  appendAuditLog_('syncGitHubReleases', 'android_release', 'ok', 'github=' + gh.length, admin);
+  appendAuditLog_(
+    'syncGitHubReleases',
+    'android_release',
+    detail.source === 'none' && detail.diagnostic ? 'warn' : 'ok',
+    'github=' + gh.length + ' source=' + detail.source + (detail.diagnostic ? (' diag=' + detail.diagnostic.slice(0, 120)) : ''),
+    admin
+  );
+  var msg = cleanup.clearedNotice || (
+    detail.source === 'github'
+      ? ('Synced ' + gh.length + ' published GitHub release(s).')
+      : detail.source === 'version_json'
+        ? ('Loaded live release from version.json fallback' + (detail.diagnostic ? (' (' + detail.diagnostic + ')') : '') + '.')
+        : (detail.diagnostic || ('Synced ' + gh.length + ' published GitHub release(s).'))
+  );
   return {
     ok: true,
     success: true,
     isAdmin: true,
     channel: 'admin',
-    message: cleanup.clearedNotice || ('Synced ' + gh.length + ' published GitHub release(s).'),
+    source: detail.source,
+    httpStatus: detail.httpStatus,
+    diagnostic: detail.diagnostic,
+    message: msg,
     canaryClearedNotice: cleanup.clearedNotice,
     stable: st.stable,
     canary: st.canary,
@@ -12464,7 +12593,8 @@ function getAndroidReleaseState() {
       stable: st.stable,
     };
   }
-  var gh = sortAndroidReleases_(fetchGitHubReleasesList_(false));
+  var detail = fetchGitHubReleasesListDetailed_(false);
+  var gh = sortAndroidReleases_(detail.releases);
   var cleanup = autoClearDeadCanary_(st, gh, user);
   st = cleanup.state;
   return {
@@ -12472,6 +12602,8 @@ function getAndroidReleaseState() {
     success: true,
     isAdmin: true,
     channel: 'admin',
+    releasesSource: detail.source,
+    releasesDiagnostic: detail.diagnostic,
     canaryClearedNotice: cleanup.clearedNotice,
     stable: st.stable,
     canary: st.canary,

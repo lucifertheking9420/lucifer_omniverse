@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.5"; window.__APP_WEB_CODE__ = 29;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.6"; window.__APP_WEB_CODE__ = 30;</script>
     <script>
       (function () {
         try {
@@ -246,6 +246,10 @@
         to {
           transform: rotate(360deg);
         }
+      }
+      .omni-rel-spin {
+        display: inline-block;
+        animation: spin 0.75s linear infinite;
       }
 
       .swipe-back-indicator {
@@ -5920,6 +5924,7 @@
           return (win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.AppUpdater) || null;
         }
         var UPDATE_MANIFEST_URL = "https://github.com/lucifertheking9420/lucifer_omniverse/releases/latest/download/version.json";
+        var GITHUB_RELEASES_API_URL = "https://api.github.com/repos/lucifertheking9420/lucifer_omniverse/releases?per_page=15";
         var UPDATE_TICKER_TEXT = "A new update is available for a better experience • Tap to update";
         var AppUpdater = {
           _initialized: false,
@@ -5949,6 +5954,10 @@
           _sourceLabel: "stable",
           _checkedOnce: false,
           _busyAdmin: false,
+          _syncingReleases: false,
+          _promoteInFlight: false,
+          _lastSyncSource: "",
+          _lastSyncDiagnostic: "",
           _compareSemver: function (a, b) {
             var pa = String(a || "").replace(/^v/i, "").split(".").map(function (n) { return parseInt(n, 10) || 0; });
             var pb = String(b || "").replace(/^v/i, "").split(".").map(function (n) { return parseInt(n, 10) || 0; });
@@ -6444,13 +6453,44 @@
           promoteVersionToStable: function (entryOrCode) {
             if (!this.isAdminReleaseControlVisible()) return Promise.resolve(null);
             var self = this;
-            this._busyAdmin = true;
+            var prevStable = this._stable ? Object.assign({}, this._stable) : null;
+            var prevMsg = this._message;
+            var prevErr = this._error;
+            var prevMismatch = this._versionMismatch;
+            var prevDowngrade = this._isDowngradeTarget;
+
+            var optEntry = null;
+            if (entryOrCode && typeof entryOrCode === "object" && entryOrCode.apkUrl) {
+              optEntry = Object.assign({}, entryOrCode);
+            } else {
+              var codeNum = (entryOrCode && typeof entryOrCode === "object") ? Number(entryOrCode.versionCode) : Number(entryOrCode);
+              var pool = (Array.isArray(this._releases) ? this._releases : []).concat(Array.isArray(this._history) ? this._history : []);
+              for (var pi = 0; pi < pool.length; pi++) {
+                if (pool[pi] && Number(pool[pi].versionCode) === codeNum) {
+                  optEntry = Object.assign({}, pool[pi]);
+                  break;
+                }
+              }
+            }
+
+            if (optEntry && optEntry.versionCode) {
+              this._stable = optEntry;
+              var optVer = String(optEntry.versionName || optEntry.versionCode).replace(/^v/i, "");
+              var activeVer = String((this._getActiveWebVersion() || {}).versionName || "").replace(/^v/i, "");
+              this._versionMismatch = Boolean(activeVer && activeVer !== "—" && optVer !== activeVer);
+              this._isDowngradeTarget = Boolean(activeVer && activeVer !== "—" && this._compareSemver(optVer, activeVer) < 0);
+              this._message = "Promoting v" + optVer + " to Live...";
+            } else {
+              this._message = "Promoting version to Live...";
+            }
+
+            this._promoteInFlight = true;
             this._error = "";
-            this._message = "Promoting version to stable...";
             this._rerenderViews();
+
             return callBackend("setStableVersion", [entryOrCode])
               .then(function (res) {
-                self._busyAdmin = false;
+                self._promoteInFlight = false;
                 self._applyStatePayload(Object.assign({ isAdmin: true }, res), self._installed);
                 self._message = (res && res.message) || "Stable version updated.";
                 if (res && res.downgradeWarning) self._message += " " + res.downgradeWarning;
@@ -6458,11 +6498,205 @@
                 return res;
               })
               .catch(function (err) {
-                self._busyAdmin = false;
+                self._promoteInFlight = false;
+                self._stable = prevStable;
+                self._versionMismatch = prevMismatch;
+                self._isDowngradeTarget = prevDowngrade;
                 self._error = (err && err.message) ? err.message : "Failed to update stable version.";
-                self._message = "";
+                self._message = prevMsg === "Promoting version to Live..." ? "" : prevMsg;
                 self._rerenderViews();
+                if (typeof showToast === "function") {
+                  try { showToast("Promote failed: " + self._error); } catch (_tErr) {}
+                }
                 return null;
+              });
+          },
+          _isAllowedReleaseUrl: function (rawUrl) {
+            var u = String(rawUrl || "").trim();
+            if (!u || !/^https:\/\//i.test(u)) return false;
+            var m = u.match(/^https:\/\/([^\/:?#]+)(?:[\/:?#]|$)/i);
+            if (!m) return false;
+            var host = String(m[1] || "").toLowerCase();
+            return (
+              host === "github.com" ||
+              host === "raw.githubusercontent.com" ||
+              host === "objects.githubusercontent.com" ||
+              host === "release-assets.githubusercontent.com" ||
+              /\.githubusercontent\.com$/.test(host)
+            );
+          },
+          _parseClientGitHubReleases: function (rawList) {
+            if (!Array.isArray(rawList)) return [];
+            var out = [];
+            for (var i = 0; i < rawList.length; i++) {
+              var rel = rawList[i];
+              if (!rel || rel.draft) continue;
+              var assets = Array.isArray(rel.assets) ? rel.assets : [];
+              var apkAsset = null;
+              var fallbackApk = null;
+              var bundleAsset = null;
+              var manifestAsset = null;
+              for (var a = 0; a < assets.length; a++) {
+                var as = assets[a];
+                var nm = String((as && as.name) || "").toLowerCase();
+                if (!apkAsset && nm === "lucifer-omniverse.apk" && this._isAllowedReleaseUrl(as.browser_download_url)) {
+                  apkAsset = as;
+                } else if (!fallbackApk && nm.slice(-4) === ".apk" && this._isAllowedReleaseUrl(as.browser_download_url)) {
+                  fallbackApk = as;
+                } else if (!bundleAsset && nm === "web-bundle.zip" && this._isAllowedReleaseUrl(as.browser_download_url)) {
+                  bundleAsset = as;
+                } else if (!manifestAsset && nm === "version.json" && this._isAllowedReleaseUrl(as.browser_download_url)) {
+                  manifestAsset = as;
+                }
+              }
+              if (!apkAsset) apkAsset = fallbackApk;
+              if (!apkAsset) continue;
+              var tag = String(rel.tag_name || "").trim();
+              var vName = tag.replace(/^v/i, "") || "1.0.0";
+              var body = String(rel.body || "");
+              var codeMatch = body.match(/versionCode\s*[:=]\s*(\d+)/i);
+              var shaMatch = body.match(/\b([0-9a-f]{64})\b/i);
+              out.push({
+                versionCode: codeMatch ? Number(codeMatch[1]) : Math.max(1, rawList.length - i),
+                versionName: vName,
+                tag: tag || ("v" + vName),
+                apkUrl: String(apkAsset.browser_download_url),
+                sha256: shaMatch ? shaMatch[1].toLowerCase() : "",
+                bundleUrl: bundleAsset ? String(bundleAsset.browser_download_url) : "",
+                bundleSha256: "",
+                minNativeVersionCode: 0,
+                changelog: body.trim().slice(0, 500),
+                publishedAt: String(rel.published_at || rel.created_at || ""),
+                source: "github",
+                _manifestUrl: manifestAsset ? String(manifestAsset.browser_download_url) : "",
+              });
+            }
+            out.sort(function (a, b) {
+              if (Number(b.versionCode || 0) !== Number(a.versionCode || 0)) {
+                return Number(b.versionCode || 0) - Number(a.versionCode || 0);
+              }
+              return String(b.publishedAt || "").localeCompare(String(a.publishedAt || ""));
+            });
+            return out;
+          },
+          _fetchClientVersionJsonFallback: function (forceRefresh) {
+            var self = this;
+            if (typeof fetch !== "function") return Promise.resolve({ releases: [], source: "none", diagnostic: "fetch unavailable" });
+            var url = UPDATE_MANIFEST_URL + (forceRefresh ? ("?_t=" + Date.now()) : "");
+            return Promise.resolve(fetch(url, { cache: "no-store" }))
+              .then(function (resp) {
+                if (!resp || !resp.ok) {
+                  return { releases: [], source: "none", diagnostic: "version.json HTTP " + (resp ? resp.status : 0) };
+                }
+                return resp.json().then(function (mJson) {
+                  if (!mJson || !mJson.apkUrl || !self._isAllowedReleaseUrl(mJson.apkUrl)) {
+                    return { releases: [], source: "none", diagnostic: "version.json missing valid apkUrl" };
+                  }
+                  var vCode = Math.floor(Number(mJson.versionCode || 0));
+                  if (!isFinite(vCode) || vCode < 1) {
+                    return { releases: [], source: "none", diagnostic: "version.json missing versionCode" };
+                  }
+                  var vName = String(mJson.versionName || vCode).replace(/^v/i, "").trim() || String(vCode);
+                  var bundleUrl = (mJson.bundleUrl && self._isAllowedReleaseUrl(mJson.bundleUrl)) ? String(mJson.bundleUrl) : "";
+                  return {
+                    releases: [{
+                      versionCode: vCode,
+                      versionName: vName,
+                      tag: "v" + vName,
+                      apkUrl: String(mJson.apkUrl),
+                      sha256: /^[0-9a-f]{64}$/i.test(String(mJson.sha256 || "").trim()) ? String(mJson.sha256).trim().toLowerCase() : "",
+                      bundleUrl: bundleUrl,
+                      bundleSha256: /^[0-9a-f]{64}$/i.test(String(mJson.bundleSha256 || "").trim()) ? String(mJson.bundleSha256).trim().toLowerCase() : "",
+                      minNativeVersionCode: Number(mJson.minNativeVersionCode || 0) >= 1 ? Math.floor(Number(mJson.minNativeVersionCode)) : 0,
+                      changelog: String(mJson.changelog || "").trim().slice(0, 500),
+                      publishedAt: new Date().toISOString(),
+                      source: "version_json",
+                    }],
+                    source: "version_json",
+                    diagnostic: "",
+                  };
+                });
+              })
+              .catch(function (err) {
+                return { releases: [], source: "none", diagnostic: "version.json error: " + String((err && err.message) || err) };
+              });
+          },
+          _fetchClientGitHubReleases: function (forceRefresh) {
+            var self = this;
+            if (typeof fetch !== "function") {
+              return Promise.resolve({ releases: [], source: "none", httpStatus: 0, diagnostic: "Client fetch unavailable." });
+            }
+            var apiUrl = GITHUB_RELEASES_API_URL + (forceRefresh ? ("&_t=" + Date.now()) : "");
+            return Promise.resolve(fetch(apiUrl, {
+              headers: { Accept: "application/vnd.github+json" },
+              cache: "no-store",
+            }))
+              .then(function (resp) {
+                var status = Number((resp && resp.status) || 0);
+                if (!resp || !resp.ok) {
+                  return Promise.resolve(resp && resp.text ? resp.text() : "").catch(function () { return ""; }).then(function (txt) {
+                    var msg = "";
+                    try { var j = JSON.parse(txt || "{}"); msg = j && j.message ? String(j.message) : ""; } catch (_e) {}
+                    var diag = "GitHub API HTTP " + status + (msg ? (": " + msg) : "");
+                    return self._fetchClientVersionJsonFallback(forceRefresh).then(function (fb) {
+                      if (fb.releases.length > 0) {
+                        return { releases: fb.releases, source: "version_json", httpStatus: status, diagnostic: diag };
+                      }
+                      return { releases: [], source: "none", httpStatus: status, diagnostic: diag };
+                    });
+                  });
+                }
+                return resp.json().then(function (rawList) {
+                  var parsed = self._parseClientGitHubReleases(rawList);
+                  if (parsed.length === 0) {
+                    return self._fetchClientVersionJsonFallback(forceRefresh).then(function (fb) {
+                      if (fb.releases.length > 0) {
+                        return { releases: fb.releases, source: "version_json", httpStatus: status, diagnostic: "GitHub API returned 0 matching APK releases." };
+                      }
+                      return { releases: [], source: "none", httpStatus: status, diagnostic: "GitHub API returned 0 published APK releases." };
+                    });
+                  }
+                  // Best-effort enrich top 5 releases from version.json (non-fatal)
+                  var enrich = parsed.slice(0, 5).map(function (item) {
+                    if (!item._manifestUrl) return Promise.resolve(item);
+                    var mUrl = item._manifestUrl + (forceRefresh ? ("?_t=" + Date.now()) : "");
+                    return Promise.resolve(fetch(mUrl, { cache: "no-store" }))
+                      .then(function (mr) { return (mr && mr.ok) ? mr.json() : null; })
+                      .then(function (mj) {
+                        if (mj && Number(mj.versionCode) >= 1) item.versionCode = Math.floor(Number(mj.versionCode));
+                        if (mj && mj.versionName) item.versionName = String(mj.versionName).replace(/^v/i, "").slice(0, 32);
+                        if (mj && /^[0-9a-f]{64}$/i.test(String(mj.sha256 || "").trim())) item.sha256 = String(mj.sha256).trim().toLowerCase();
+                        if (mj && /^[0-9a-f]{64}$/i.test(String(mj.bundleSha256 || "").trim())) item.bundleSha256 = String(mj.bundleSha256).trim().toLowerCase();
+                        if (mj && Number(mj.minNativeVersionCode) >= 1) item.minNativeVersionCode = Math.floor(Number(mj.minNativeVersionCode));
+                        if (mj && mj.changelog) item.changelog = String(mj.changelog).trim().slice(0, 500);
+                        delete item._manifestUrl;
+                        return item;
+                      })
+                      .catch(function () {
+                        delete item._manifestUrl;
+                        return item;
+                      });
+                  });
+                  return Promise.all(enrich).then(function () {
+                    for (var ri = 5; ri < parsed.length; ri++) delete parsed[ri]._manifestUrl;
+                    parsed.sort(function (a, b) {
+                      if (Number(b.versionCode || 0) !== Number(a.versionCode || 0)) {
+                        return Number(b.versionCode || 0) - Number(a.versionCode || 0);
+                      }
+                      return String(b.publishedAt || "").localeCompare(String(a.publishedAt || ""));
+                    });
+                    return { releases: parsed, source: "github", httpStatus: status, diagnostic: "" };
+                  });
+                });
+              })
+              .catch(function (err) {
+                var diag = "Direct GitHub fetch error: " + String((err && err.message) || err);
+                return self._fetchClientVersionJsonFallback(forceRefresh).then(function (fb) {
+                  if (fb.releases.length > 0) {
+                    return { releases: fb.releases, source: "version_json", httpStatus: 0, diagnostic: diag };
+                  }
+                  return { releases: [], source: "none", httpStatus: 0, diagnostic: diag };
+                });
               });
           },
           _releases: [],
@@ -6471,23 +6705,64 @@
             if (!this.isAdminReleaseControlVisible()) return Promise.resolve(null);
             var self = this;
             this._busyAdmin = true;
+            this._syncingReleases = true;
             this._error = "";
             this._message = "Syncing GitHub Releases...";
             this._rerenderViews();
+
+            var applyClientFallback = function (backendRes, backendErrMsg) {
+              return self._fetchClientGitHubReleases(true).then(function (cliRes) {
+                self._busyAdmin = false;
+                self._syncingReleases = false;
+                var bRels = (backendRes && Array.isArray(backendRes.releases)) ? backendRes.releases : [];
+                var useCli = cliRes.releases.length > 0 && (
+                  cliRes.source === "github" ||
+                  bRels.length === 0 ||
+                  (backendRes && backendRes.source !== "github")
+                );
+                var chosenRels = useCli ? cliRes.releases : bRels;
+                var chosenSrc = useCli ? cliRes.source : ((backendRes && backendRes.source) || (bRels.length ? "github" : "none"));
+                var diag = cliRes.diagnostic || (backendRes && backendRes.diagnostic) || backendErrMsg || "";
+                self._lastSyncSource = chosenSrc;
+                self._lastSyncDiagnostic = diag;
+
+                var mergedPayload = Object.assign({ isAdmin: true, stable: self._stable, canary: self._canary, history: self._history }, backendRes || {}, { releases: chosenRels });
+                self._applyStatePayload(mergedPayload, self._installed);
+
+                if (chosenRels.length > 0 && chosenSrc === "github") {
+                  self._error = "";
+                  self._message = "Synced " + chosenRels.length + " published GitHub release(s).";
+                } else if (chosenRels.length > 0 && chosenSrc === "version_json") {
+                  self._error = diag ? ("Note: " + diag) : "";
+                  self._message = "Loaded live release v" + (chosenRels[0].versionName || chosenRels[0].versionCode) + " from version.json fallback.";
+                } else {
+                  self._message = "";
+                  self._error = diag || "Could not sync GitHub Releases (0 releases returned).";
+                }
+                self._rerenderViews();
+                return Object.assign({}, mergedPayload, { source: chosenSrc, diagnostic: diag });
+              });
+            };
+
             return callBackend("syncGitHubReleases", [])
               .then(function (res) {
-                self._busyAdmin = false;
-                self._applyStatePayload(Object.assign({ isAdmin: true }, res), self._installed);
-                self._message = (res && res.message) || "Releases synced.";
-                self._rerenderViews();
-                return res;
+                var bRels = (res && Array.isArray(res.releases)) ? res.releases : [];
+                if (res && bRels.length > 0 && (!res.source || res.source === "github")) {
+                  self._busyAdmin = false;
+                  self._syncingReleases = false;
+                  self._lastSyncSource = "github";
+                  self._lastSyncDiagnostic = "";
+                  self._applyStatePayload(Object.assign({ isAdmin: true }, res), self._installed);
+                  self._message = (res && res.message) || ("Synced " + bRels.length + " published GitHub release(s).");
+                  self._error = "";
+                  self._rerenderViews();
+                  return res;
+                }
+                return applyClientFallback(res, (res && res.diagnostic) || "");
               })
               .catch(function (err) {
-                self._busyAdmin = false;
-                self._error = (err && err.message) ? err.message : "Could not sync GitHub Releases.";
-                self._message = "";
-                self._rerenderViews();
-                return null;
+                var errMsg = (err && err.message) ? err.message : "Backend sync failed.";
+                return applyClientFallback(null, errMsg);
               });
           },
           clearCanary: function () {
@@ -6567,23 +6842,24 @@
               return '<option value="' + esc(k) + '"' + (k === selKey ? ' selected' : '') + '>' + esc(self._formatReleaseOption(r, stable, canary)) + '</option>';
             }).join("");
 
+            var syncIconHtml = this._syncingReleases ? '<span class="omni-rel-spin">↻</span>' : '↻';
             var controlsHtml = rels.length
               ? (
                 '<label for="adm-rel-select" style="display:block;font-size:11px;color:#94a3b8;margin-bottom:4px;">Select Version</label>' +
                 '<div style="display:flex;gap:8px;align-items:center;margin-bottom:10px;">' +
                 '<select id="adm-rel-select" class="omni-select" style="flex:1;min-width:0;">' + histOptionsHtml + '</select>' +
-                '<button id="adm-rel-sync-btn" type="button" class="omni-btn" aria-label="Refresh from GitHub" title="Refresh from GitHub" style="min-height:42px;min-width:42px;padding:0;flex-shrink:0;"' + (this._busyAdmin ? ' disabled' : '') + '>↻</button>' +
+                '<button id="adm-rel-sync-btn" type="button" class="omni-btn" aria-label="Refresh from GitHub" title="Refresh from GitHub" style="min-height:42px;min-width:42px;padding:0;flex-shrink:0;"' + (this._busyAdmin || this._syncingReleases ? ' disabled' : '') + '>' + syncIconHtml + '</button>' +
                 '</div>' +
                 (this._downloading ? '<div class="omni-dl-bar" style="margin-bottom:10px;"><div class="omni-dl-fill" style="width:' + esc(this._progressPct || 0) + '%;"></div></div>' : '') +
                 '<div style="display:grid;gap:8px;margin-bottom:10px;">' +
                 '<button id="adm-rel-install-sel" type="button" class="omni-btn omni-btn-primary" style="width:100%;"' + (this._downloading ? ' disabled' : '') + '>Install on My Phone</button>' +
-                '<button id="adm-rel-release-btn" type="button" class="omni-btn" style="width:100%;"' + (this._busyAdmin ? ' disabled' : '') + '>Mark as Working (Release to Everyone)</button>' +
+                '<button id="adm-rel-release-btn" type="button" class="omni-btn" style="width:100%;"' + (this._busyAdmin || this._promoteInFlight ? ' disabled' : '') + '>Mark as Working (Release to Everyone)</button>' +
                 '</div>'
               )
               : (
                 '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:#fde68a;background:rgba(120,53,15,0.22);border:1px solid rgba(251,191,36,0.35);padding:10px;border-radius:10px;margin-bottom:10px;">' +
                 '<span>No published GitHub Releases found yet.</span>' +
-                '<button id="adm-rel-sync-btn" type="button" class="omni-btn" aria-label="Refresh from GitHub" style="min-height:36px;min-width:36px;padding:0;flex-shrink:0;"' + (this._busyAdmin ? ' disabled' : '') + '>↻</button>' +
+                '<button id="adm-rel-sync-btn" type="button" class="omni-btn" aria-label="Refresh from GitHub" style="min-height:36px;min-width:36px;padding:0;flex-shrink:0;"' + (this._busyAdmin || this._syncingReleases ? ' disabled' : '') + '>' + syncIconHtml + '</button>' +
                 '</div>'
               );
 
@@ -6642,17 +6918,30 @@
                 if (awVer && rVer === awVer) { match = rels[j]; break; }
               }
               if (!match) match = getSelected();
-              if (!match) return;
-              if (typeof win.confirm === "function" && !win.confirm("Promote v" + (match.versionName || match.versionCode) + " to Live for Everyone?")) return;
-              void self.promoteVersionToStable({
-                versionCode: Number(match.versionCode),
-                versionName: String(match.versionName || "").replace(/^v/i, ""),
-                apkUrl: String(match.apkUrl || ""),
-                sha256: String(match.sha256 || ""),
-                bundleUrl: String(match.bundleUrl || ""),
-                bundleSha256: String(match.bundleSha256 || ""),
-                minNativeVersionCode: Number(match.minNativeVersionCode || 0),
-                changelog: String(match.changelog || ""),
+              var doPromote = function (m) {
+                if (!m) return;
+                void self.promoteVersionToStable({
+                  versionCode: Number(m.versionCode),
+                  versionName: String(m.versionName || "").replace(/^v/i, ""),
+                  apkUrl: String(m.apkUrl || ""),
+                  sha256: String(m.sha256 || ""),
+                  bundleUrl: String(m.bundleUrl || ""),
+                  bundleSha256: String(m.bundleSha256 || ""),
+                  minNativeVersionCode: Number(m.minNativeVersionCode || 0),
+                  changelog: String(m.changelog || ""),
+                });
+              };
+              if (match) {
+                doPromote(match);
+                return;
+              }
+              void self._fetchClientVersionJsonFallback(true).then(function (fb) {
+                if (fb && fb.releases && fb.releases.length > 0) {
+                  doPromote(fb.releases[0]);
+                } else {
+                  self._error = "Could not locate release metadata for v" + (awVer || "installed") + ". Tap Refresh (↻) first.";
+                  self._rerenderViews();
+                }
               });
             };
             var releaseBtn = doc.getElementById("adm-rel-release-btn");

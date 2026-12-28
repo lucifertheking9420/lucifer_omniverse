@@ -8604,6 +8604,176 @@ test('v1.4.5 PlayerPro: enforced HLS Quality Cap (autoLevelCapping/current/load/
   assert.equal(fakeVid.currentTime, 1410);
 });
 
+test('v1.4.6 Admin Releases: cache-busted GitHub sync, rate-limit diagnostics + version.json fallback, and optimistic Promote with rollback', async () => {
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script', 'Code.gs'), 'utf8');
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(codeGs.includes('releases?per_page=15'), 'Code.gs should use per_page=15');
+  assert.ok(codeGs.includes('fetchGitHubReleasesListDetailed_'), 'Code.gs should expose detailed release fetcher');
+  assert.ok(html.includes('releases?per_page=15'), 'Client fallback should use per_page=15');
+  assert.ok(html.includes('omni-rel-spin'), 'Refresh button should spin while syncing');
+
+  // 1. Code.gs HTTP 403 rate limit -> records diagnostic + falls back to version.json
+  const gsCalls = [];
+  const start = codeGs.indexOf('function isAllowedAndroidReleaseUrl_(');
+  const end = codeGs.indexOf('function mergeAndroidReleases_(');
+  assert.ok(start > 0 && end > start);
+  const gsSb = {
+    Date, Math, JSON, Number, String, Array, Object, RegExp, Boolean, isFinite,
+    ANDROID_RELEASE_STATE_PROP_KEY_: 'ANDROID_RELEASE_STATE_JSON',
+    ANDROID_RELEASE_MAX_HISTORY_: 15,
+    CacheService: { getScriptCache: () => ({ get: () => null, put: () => {} }) },
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => '' }) },
+    UrlFetchApp: {
+      fetch: (url, opts) => {
+        gsCalls.push({ url, opts });
+        if (url.includes('api.github.com')) {
+          return {
+            getResponseCode: () => 403,
+            getContentText: () => JSON.stringify({ message: 'API rate limit exceeded for IP' }),
+          };
+        }
+        return {
+          getResponseCode: () => 200,
+          getContentText: () => JSON.stringify({
+            versionCode: 30,
+            versionName: '1.4.6',
+            apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.6/lucifer-omniverse.apk',
+            bundleUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.6/web-bundle.zip',
+            sha256: 'a'.repeat(64),
+            bundleSha256: 'b'.repeat(64),
+            minNativeVersionCode: 7,
+          }),
+        };
+      },
+    },
+  };
+  vm.runInNewContext(codeGs.slice(start, end), gsSb);
+  const det = gsSb.fetchGitHubReleasesListDetailed_(true);
+  assert.equal(gsCalls[0].url.includes('per_page=15'), true);
+  assert.equal(gsCalls[0].url.includes('&_t='), true);
+  assert.equal(gsCalls[0].opts.headers.Accept, 'application/vnd.github+json');
+  assert.ok(gsCalls[0].opts.headers['User-Agent']);
+  assert.equal(det.source, 'version_json');
+  assert.equal(det.httpStatus, 403);
+  assert.ok(det.diagnostic.includes('rate limit'));
+  assert.equal(det.releases.length, 1);
+  assert.equal(det.releases[0].versionName, '1.4.6');
+
+  // 2. Client AppUpdater dual-path sync + version.json fallback + optimistic promote rollback
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  const fetchCalls = [];
+  let fetchMode = 'github_ok';
+  let backendBehavior = {
+    syncGitHubReleases: () => Promise.resolve({ ok: true, isAdmin: true, source: 'none', diagnostic: 'GitHub API rate limit exceeded (HTTP 403).', releases: [] }),
+    setStableVersion: () => new Promise(() => {}),
+  };
+  const w = {
+    __APP_WEB_VERSION__: '1.4.6',
+    __APP_WEB_CODE__: 30,
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android', onLine: true },
+    Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: {} },
+    localStorage: { getItem: (k) => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: (k) => ls.delete(k) },
+    OmniverseCore: { isAdmin: () => true },
+    MobileApiClient: {
+      invoke(name, args) {
+        const fn = backendBehavior[name];
+        if (!fn) return Promise.resolve({ ok: true });
+        return Promise.resolve(fn(args));
+      },
+    },
+    document: {
+      visibilityState: 'visible',
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {} },
+      addEventListener() {},
+    },
+    addEventListener() {},
+  };
+  w.window = w;
+  vm.runInNewContext(sprintMatch[1], {
+    window: w, document: w.document, localStorage: w.localStorage,
+    fetch: (url) => {
+      fetchCalls.push(url);
+      if (url.includes('api.github.com')) {
+        if (fetchMode === 'rate_limit') {
+          return Promise.resolve({ ok: false, status: 403, text: () => Promise.resolve('{"message":"API rate limit exceeded"}') });
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve([
+            {
+              tag_name: 'v1.4.6',
+              draft: false,
+              published_at: '2026-12-28T03:00:00Z',
+              body: 'versionCode: 30',
+              assets: [
+                { name: 'lucifer-omniverse.apk', browser_download_url: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.6/lucifer-omniverse.apk' },
+                { name: 'web-bundle.zip', browser_download_url: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.6/web-bundle.zip' },
+              ],
+            },
+          ]),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({
+          versionCode: 30,
+          versionName: '1.4.6',
+          apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.6/lucifer-omniverse.apk',
+          bundleUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.6/web-bundle.zip',
+          minNativeVersionCode: 7,
+        }),
+      });
+    },
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+
+  const upd = w.OmniverseSprintModules.AppUpdater;
+  upd._serverIsAdmin = true;
+  upd._installed = { versionCode: 29, versionName: '1.4.5' };
+  upd._stable = { versionCode: 29, versionName: '1.4.5', apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.5/lucifer-omniverse.apk' };
+
+  // Dual-path fallback: backend returns 0/403 -> client hits api.github.com?per_page=15&_t=
+  const r1 = await upd.syncReleases();
+  assert.equal(r1.source, 'github');
+  assert.equal(upd._releases.length, 1);
+  assert.equal(upd._releases[0].versionName, '1.4.6');
+  assert.ok(fetchCalls.some((u) => u.includes('api.github.com') && u.includes('&_t=')));
+  assert.ok(upd._message.includes('Synced 1 published GitHub release'));
+
+  // Rate-limited fallback: both backend & client api.github.com return 403 -> falls back to version.json
+  fetchMode = 'rate_limit';
+  const r2 = await upd.syncReleases();
+  assert.equal(r2.source, 'version_json');
+  assert.equal(upd._releases.length, 1);
+  assert.ok(upd._message.includes('version.json fallback'));
+  assert.ok(upd._error.includes('HTTP 403'));
+
+  // Optimistic Promote + rollback on server rejection
+  let rejectPromote;
+  backendBehavior.setStableVersion = () => new Promise((_res, rej) => { rejectPromote = rej; });
+  const promotePromise = upd.promoteVersionToStable({
+    versionCode: 30,
+    versionName: '1.4.6',
+    apkUrl: 'https://github.com/lucifertheking9420/lucifer_omniverse/releases/download/v1.4.6/lucifer-omniverse.apk',
+  });
+  // Before backend replies, UI pill is ALREADY updated to v1.4.6
+  assert.equal(upd._stable.versionName, '1.4.6');
+  assert.ok(upd.renderAdminReleaseHtml().includes('Live for Everyone: v1.4.6'));
+  rejectPromote(new Error('Permission denied'));
+  await promotePromise;
+  // After explicit backend rejection, rolls back cleanly to v1.4.5
+  assert.equal(upd._stable.versionName, '1.4.5');
+  assert.ok(upd._error.includes('Permission denied'));
+});
+
 
 
 
