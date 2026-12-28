@@ -9109,16 +9109,17 @@ test('v1.4.11 Offline launch with rejected fetch & short-circuit local episode o
   await w.OmniDBCache.prefetchAdminBundle(() => { fetchRejectCount += 1; return Promise.reject(new Error('offline')); });
   assert.equal(fetchRejectCount, 0, 'Offline cold boot must not fire failing fetches');
 
-  // (b) Opening a downloaded episode offline short-circuits cleanly and bypasses watchResolveEpisode
-  await om.registerCompletedDownload({ title: 'Dr. Stone', slug: 'dr_stone', episode: 77, audioMode: 'sub', folderPath: 'OfflineAnime/dr_stone/Ep-77', format: 'hls' });
-  om.playOffline = (ep) => { playedOffline = ep; };
-  const pState = { title: 'Dr. Stone', slug: 'dr_stone', episode: 77, audioType: 'sub', loading: true, error: null, data: null };
-  const handled = om.tryOpenLocalFirst(pState, { render: () => { renderedOffline += 1; } }, false);
+  // (b) Opening a downloaded episode offline short-circuits cleanly into ORIGINAL custom player and bypasses watchResolveEpisode
+  await om.registerCompletedDownload({ title: 'Dr. Stone', slug: 'dr_stone', episode: 77, audioMode: 'sub', folderPath: 'OfflineAnime/dr_stone/Ep-77', format: 'hls_dat' });
+  let mountedOriginal = false;
+  const pState = { title: 'Dr. Stone', slug: 'dr_stone', episode: 77, audioType: 'sub', loading: true, error: null, data: null, pendingSeekTime: null };
+  const handled = om.tryOpenLocalFirst(pState, { render: () => { renderedOffline += 1; }, mountMedia: () => { mountedOriginal = true; } }, false);
   assert.equal(handled, true, 'Local episode must short-circuit before remote watchResolveEpisode');
   assert.equal(pState.loading, false);
   assert.equal(pState.error, null);
   assert.equal(pState.data.servers[0].server_label, 'Offline Storage');
-  assert.equal(playedOffline.episode, 77);
+  assert.equal(pState.data.servers[0].is_offline_local, true);
+  assert.equal(mountedOriginal, true, 'Must mount directly into original custom player');
   assert.ok(renderedOffline >= 1);
 
   // Non-downloaded episode while offline shows clean offline message instead of CORS error
