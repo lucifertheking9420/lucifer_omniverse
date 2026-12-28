@@ -8439,9 +8439,9 @@ test('v1.4.3 Offline 4-layer resolver: proxied blob hls.js capture, EMBED server
   assert.equal(dlInfo.hasKey, true);
   assert.ok(fetched.every((u) => u.startsWith(proxyBase)), 'All variant/key/segment fetches must stay on proxy URL');
   const rewritten = files.get('DATA:OfflineAnime/frieren/Ep-3/m.dat');
-  assert.ok(rewritten.includes('URI="k.dat"'));
+  assert.ok(rewritten.includes('URI="k_0.dat"'));
   assert.ok(rewritten.includes('s0000.dat') && rewritten.includes('s0001.dat'));
-  assert.ok(files.has('DATA:OfflineAnime/frieren/Ep-3/k.dat'));
+  assert.ok(files.has('DATA:OfflineAnime/frieren/Ep-3/k_0.dat'));
   assert.ok(files.has('DATA:OfflineAnime/frieren/Ep-3/meta.json'));
   assert.equal(progress.at(-1), '100:2/2');
 
@@ -8482,6 +8482,7 @@ test('v1.4.4 Fast parallel offline downloads (8 JS / 6 Java workers), download_m
   const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
   const files = new Map();
   files.set('DATA:OfflineAnime/drstone/Ep-77/download_manifest.json', JSON.stringify({ completedSegments: [0], totalSegments: 2 }));
+  files.set('DATA:OfflineAnime/drstone/Ep-77/s0000.dat', Buffer.from([0x47, 0x40, 0x11, 0x22]).toString('base64'));
   const fetchedSegs = [];
   const w = {
     location: { href: 'https://localhost/', search: '', hash: '' },
