@@ -8299,6 +8299,60 @@ test('v1.4.1 Split Verified Watch-Health: non-scrubbed >=80% or >=15m, Android D
   assert.equal(lbRes.myRank.hoursWatched, 1);
 });
 
+test('v1.4.2 WatchHealth content-aware 60% / chapter OP-ED-recap-preview / short-ep 65% / speed clamp / seek rejection', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  const w = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android', onLine: true },
+    localStorage: { getItem: (k) => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: (k) => ls.delete(k) },
+    document: { visibilityState: 'visible', getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, body: { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {} } },
+    addEventListener() {},
+  };
+  w.window = w;
+  vm.runInNewContext(sprintMatch[1], {
+    window: w, document: w.document, localStorage: w.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const wh = w.OmniverseSprintModules.WatchHealth;
+  assert.equal(wh.VERIFIED_RATIO, 0.60);
+  assert.equal(wh.SHORT_EP_RATIO, 0.65);
+
+  // 1. 24-min (1440s) episode without chapters: 60% (864s) verifies, 55% (792s) does not
+  assert.equal(wh.isEpisodeVerified(792, 1440, null), false);
+  assert.equal(wh.isEpisodeVerified(864, 1440, null), true);
+
+  // 2. Chapter/skip metadata (intro 90 + outro 90 + recap 60 + preview 30 = 270s -> story 1170s)
+  const ch = { introSec: 90, outroSec: 90, recapSec: 60, previewSec: 30 };
+  assert.equal(wh.computeEffectiveStorySec(1440, ch), 1170);
+  assert.equal(wh.isEpisodeVerified(702, 1440, ch), true); // 60% of 1170s story
+  assert.equal(wh.isEpisodeVerified(650, 1440, ch), false);
+  // Spoofed giant skip metadata is safely floored at 45% of duration
+  assert.equal(wh.computeEffectiveStorySec(1440, { introSec: 1200 }), 648);
+
+  // 3. Short episode (<600s) requires 65%
+  assert.equal(wh.isEpisodeVerified(180, 300, null), false);
+  assert.equal(wh.isEpisodeVerified(195, 300, null), true);
+
+  // 4. Playback-speed farming clamp (3x tick of 60s credited at <= 1.5x => 30s)
+  const rSpeed = wh.recordHeartbeat({ title: 'Speed Test', episode: 1, duration: 1440, deltaSeconds: 60, playbackRate: 3.0, paused: false, visible: true, source: 'online' });
+  assert.equal(rSpeed.entry.watchedSeconds, 30);
+
+  // 5. Seek-to-end jump awards 0 credit
+  assert.equal(wh.onVideoTick({ title: 'Seek Test', episode: 1, currentTime: 0, duration: 1440, paused: false, source: 'offline' }), null);
+  assert.equal(wh.onVideoTick({ title: 'Seek Test', episode: 1, currentTime: 1380, duration: 1440, paused: false, source: 'offline' }), null);
+
+  // 6. Backlog stays strictly isolated from verified counts
+  const before = wh.readLedger();
+  wh.recordBacklog(15);
+  const after = wh.readLedger();
+  assert.equal(after.verifiedEpisodes, before.verifiedEpisodes);
+  assert.equal(after.verifiedSeconds, before.verifiedSeconds);
+  assert.equal(after.backlogEpisodes, before.backlogEpisodes + 15);
+});
+
 
 
 

@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.1"; window.__APP_WEB_CODE__ = 25;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.2"; window.__APP_WEB_CODE__ = 26;</script>
     <script>
       (function () {
         try {
@@ -9833,7 +9833,10 @@
           var LEDGER_KEY = "omniverse_watch_health_ledger_v1";
           var HEARTBEAT_SEC = 30;
           var MAX_TICK_SEC = 45;
-          var VERIFIED_RATIO = 0.80;
+          var MAX_SPEED_CLAMP = 1.5;
+          var VERIFIED_RATIO = 0.60;
+          var SHORT_EP_SEC = 600;
+          var SHORT_EP_RATIO = 0.65;
           var VERIFIED_MIN_SEC = 900;
           var _anchor = {};
           var _lastDiskWrite = 0;
@@ -10000,6 +10003,40 @@
               .catch(function () { return false; });
           }
 
+          function computeEffectiveStorySec(duration, chapters) {
+            var dur = Math.max(0, Number(duration) || 0);
+            if (!dur) return 0;
+            var ch = chapters && typeof chapters === "object" ? chapters : null;
+            if (!ch) return dur;
+            var spanLen = function (v, flat) {
+              if (typeof flat === "number" && isFinite(flat) && flat > 0) return flat;
+              if (v && typeof v === "object") {
+                var a = Number(v.start);
+                var b = Number(v.end);
+                if (isFinite(a) && isFinite(b) && b > a) return b - a;
+              }
+              return 0;
+            };
+            var skipSec =
+              spanLen(ch.intro, ch.introSec) +
+              spanLen(ch.outro, ch.outroSec) +
+              spanLen(ch.recap, ch.recapSec) +
+              spanLen(ch.preview, ch.previewSec);
+            var safeFloor = Math.max(60, dur * 0.45);
+            return Math.max(safeFloor, dur - Math.max(0, skipSec));
+          }
+
+          function isEpisodeVerified(watchedSec, duration, chapters) {
+            var w = Math.max(0, Number(watchedSec) || 0);
+            var d = Math.max(0, Number(duration) || 0);
+            if (d > 0 && d < SHORT_EP_SEC) {
+              return (w / d) >= SHORT_EP_RATIO;
+            }
+            if (w >= VERIFIED_MIN_SEC) return true;
+            var effStory = computeEffectiveStorySec(d, chapters);
+            return effStory >= 60 && (w / Math.max(effStory, 1)) >= VERIFIED_RATIO;
+          }
+
           function onVideoTick(info) {
             if (!info || !info.title) return null;
             var visible = !doc || !doc.visibilityState || doc.visibilityState !== "hidden";
@@ -10014,12 +10051,14 @@
             _anchor[key] = cur;
             if (prev === undefined) return null;
             var delta = cur - prev;
-            if (delta <= 0 || delta > MAX_TICK_SEC) return null;
+            if (delta <= 0 || delta > MAX_TICK_SEC * Math.max(1, Math.min(2, Number(info.playbackRate) || 1))) return null;
             return recordHeartbeat({
               title: info.title,
               episode: info.episode,
               duration: dur,
               deltaSeconds: delta,
+              playbackRate: info.playbackRate,
+              chapters: info.chapters,
               paused: false,
               visible: true,
               source: info.source || "online",
@@ -10029,7 +10068,11 @@
           function recordHeartbeat(opts) {
             var o = opts || {};
             if (!o.title || o.paused || o.visible === false) return null;
-            var delta = Math.min(MAX_TICK_SEC, Math.max(0, Number(o.deltaSeconds) || 0));
+            var rate = Math.max(0.25, Number(o.playbackRate) || 1);
+            var rawDelta = Math.max(0, Number(o.deltaSeconds) || 0);
+            // Clamp playback-speed farming above 1.5x back toward real elapsed playback time
+            var speedClamped = rate > MAX_SPEED_CLAMP ? rawDelta * (MAX_SPEED_CLAMP / rate) : rawDelta;
+            var delta = Math.min(MAX_TICK_SEC, speedClamped);
             if (delta <= 0) return null;
             var l = readLedger();
             var key = epKey(o.title, o.episode);
@@ -10042,12 +10085,11 @@
               source: o.source === "offline" ? "offline" : "online",
               updatedAt: new Date().toISOString(),
             };
-            rec.watchedSeconds = Math.floor(Number(rec.watchedSeconds) || 0) + delta;
+            rec.watchedSeconds = Math.floor(Number(rec.watchedSeconds) || 0) + Math.floor(delta);
             if (Number(o.duration) > 0) rec.duration = Math.max(Number(rec.duration) || 0, Math.floor(Number(o.duration)));
+            if (o.chapters && typeof o.chapters === "object") rec.chapters = o.chapters;
             rec.source = o.source === "offline" ? "offline" : (rec.source || "online");
-            var meetsRatio = rec.duration >= 60 && rec.watchedSeconds >= rec.duration * VERIFIED_RATIO;
-            var meetsMin = rec.watchedSeconds >= VERIFIED_MIN_SEC;
-            var justVerified = !rec.verified && (meetsRatio || meetsMin);
+            var justVerified = !rec.verified && isEpisodeVerified(rec.watchedSeconds, rec.duration, rec.chapters || o.chapters);
             if (justVerified) rec.verified = true;
             rec.updatedAt = new Date().toISOString();
             l.episodes[key] = rec;
@@ -10080,6 +10122,7 @@
                   episode: Number(vid.getAttribute("data-ep") || 1),
                   currentTime: vid.currentTime,
                   duration: vid.duration,
+                  playbackRate: vid.playbackRate,
                   paused: vid.paused,
                   source: "online",
                 });
@@ -10092,8 +10135,13 @@
             SCHEMA_VERSION: SCHEMA_VERSION,
             HEARTBEAT_SEC: HEARTBEAT_SEC,
             MAX_TICK_SEC: MAX_TICK_SEC,
+            MAX_SPEED_CLAMP: MAX_SPEED_CLAMP,
             VERIFIED_RATIO: VERIFIED_RATIO,
+            SHORT_EP_SEC: SHORT_EP_SEC,
+            SHORT_EP_RATIO: SHORT_EP_RATIO,
             VERIFIED_MIN_SEC: VERIFIED_MIN_SEC,
+            computeEffectiveStorySec: computeEffectiveStorySec,
+            isEpisodeVerified: isEpisodeVerified,
             readLedger: readLedger,
             mergeLedgers: mergeLedgers,
             onVideoTick: onVideoTick,
