@@ -1,6 +1,7 @@
 package com.lucifer.omniverse;
 
 import android.content.Context;
+import android.util.Base64;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -812,5 +813,64 @@ public class OfflineDownloaderPlugin extends Plugin {
         ret.put("downloadCount", count);
         ret.put("serverBaseUrl", baseUrl);
         call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void readFile(PluginCall call) {
+        String rawPath = call.getString("path", "").trim();
+        if (rawPath.isEmpty()) {
+            call.reject("path is required");
+            return;
+        }
+        String rel = rawPath.replace('\\', '/').replaceAll("^/+", "");
+        String directory = call.getString("directory", "EXTERNAL").trim().toUpperCase(Locale.ROOT);
+        String encoding = call.getString("encoding", "").trim().toLowerCase(Locale.ROOT);
+        Context ctx = getContext();
+        File extRoot = getRootDir();
+        File dataRoot = ctx.getFilesDir();
+        List<File[]> candidates = new ArrayList<>();
+        if ("DATA".equals(directory)) {
+            candidates.add(new File[]{ dataRoot, new File(dataRoot, rel) });
+            if (rel.startsWith(DIR_NAME + "/")) {
+                candidates.add(new File[]{ extRoot, new File(extRoot, rel.substring(DIR_NAME.length() + 1)) });
+            }
+        } else {
+            if (rel.startsWith(DIR_NAME + "/")) {
+                candidates.add(new File[]{ extRoot, new File(extRoot, rel.substring(DIR_NAME.length() + 1)) });
+            }
+            candidates.add(new File[]{ extRoot, new File(extRoot, rel) });
+            candidates.add(new File[]{ dataRoot, new File(dataRoot, rel) });
+        }
+        File resolved = null;
+        for (File[] pair : candidates) {
+            try {
+                File rootCanon = pair[0].getCanonicalFile();
+                File targetCanon = pair[1].getCanonicalFile();
+                if (targetCanon.getPath().startsWith(rootCanon.getPath() + File.separator) && targetCanon.isFile()) {
+                    resolved = targetCanon;
+                    break;
+                }
+            } catch (IOException ignored) {}
+        }
+        if (resolved == null) {
+            call.reject("File not found: " + rawPath);
+            return;
+        }
+        try (FileInputStream fis = new FileInputStream(resolved);
+             ByteArrayOutputStream bos = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[32768];
+            int r;
+            while ((r = fis.read(buf)) != -1) bos.write(buf, 0, r);
+            byte[] bytes = bos.toByteArray();
+            JSObject ret = new JSObject();
+            if ("utf8".equals(encoding) || "utf-8".equals(encoding)) {
+                ret.put("data", new String(bytes, StandardCharsets.UTF_8));
+            } else {
+                ret.put("data", Base64.encodeToString(bytes, Base64.NO_WRAP));
+            }
+            call.resolve(ret);
+        } catch (IOException ex) {
+            call.reject("Failed reading file: " + (ex.getMessage() != null ? ex.getMessage() : rawPath));
+        }
     }
 }

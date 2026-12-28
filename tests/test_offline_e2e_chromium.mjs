@@ -422,7 +422,109 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     assert.equal(specCheck.staleResolved, null, 'Must NOT pick stale Dr. Stone HLS URL for My Hero Academia!');
     assert.deepEqual(specCheck.forbidden, []);
 
-    // 6. Hub -> Downloads totals (830.8 MB = 295.7 + 435.1 + 100.0), Delete (X), and Clear All
+    // 6. Regression: late-bound registerPlugin('Filesystem') + unimplemented Filesystem falling through to OfflineDownloader.readFile + diagnostic keys
+    const fsFallbackRes = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        const savedCap = window.Capacitor;
+        const realFs = savedCap.Plugins.Filesystem;
+        const epItem = om.getLocalEpisode('Dr. Stone', 77, 'dub');
+        // Case A: Capacitor.Plugins.Filesystem is MISSING; only registerPlugin('Filesystem') exists!
+        om._fsPluginCache = null;
+        window.Capacitor = {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: { App: {}, Preferences: {}, OfflineDownloader: savedCap.Plugins.OfflineDownloader },
+          registerPlugin: (name) => name === 'Filesystem' ? realFs : {},
+        };
+        const viaReg = await om.resolveOfflineEpisodeSource(epItem);
+        // Case B: registerPlugin('Filesystem') throws "not implemented", OfflineDownloader.readFile handles it!
+        om._fsPluginCache = null;
+        window.Capacitor = {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: {
+            App: {},
+            Preferences: {},
+            OfflineDownloader: { readFile: realFs.readFile },
+          },
+          registerPlugin: () => ({ readFile: () => Promise.reject(new Error('"Filesystem" plugin is not implemented on android')) }),
+        };
+        const viaNativeDl = await om.resolveOfflineEpisodeSource(epItem);
+        // Case C: Truly absent -> diagnostic message includes probed plugin keys!
+        om._fsPluginCache = null;
+        window.Capacitor = {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: { App: {}, Preferences: {}, StatusBar: {} },
+        };
+        let absentErr = '';
+        try { await om.resolveOfflineEpisodeSource(epItem); } catch (e) { absentErr = e.message; }
+        om._fsPluginCache = null;
+        window.Capacitor = savedCap;
+        return JSON.stringify({
+          viaRegFsName: viaReg.fsName,
+          viaRegOk: viaReg.rawM3u8.startsWith('#EXTM3U'),
+          viaNativeFsName: viaNativeDl.fsName,
+          viaNativeOk: viaNativeDl.rawM3u8.startsWith('#EXTM3U'),
+          absentErr,
+        });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('fs_init fallback regression:', fsFallbackRes);
+    assert.equal(fsFallbackRes.viaRegFsName, 'registerPlugin(Filesystem)');
+    assert.equal(fsFallbackRes.viaRegOk, true);
+    assert.equal(fsFallbackRes.viaNativeFsName, 'OfflineDownloader');
+    assert.equal(fsFallbackRes.viaNativeOk, true);
+    assert.ok(fsFallbackRes.absentErr.includes('plugins=[App,Preferences,StatusBar]'), `Expected probed keys in diagnostic: ${fsFallbackRes.absentErr}`);
+
+    // Play Dr. Stone Ep 77 via ONLY registerPlugin('Filesystem') (Plugins.Filesystem undefined!)
+    const regPlayRes = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        const savedCap = window.Capacitor;
+        const realFs = savedCap.Plugins.Filesystem;
+        om._fsPluginCache = null;
+        window.Capacitor = {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: { App: {}, Preferences: {} },
+          registerPlugin: (name) => name === 'Filesystem' ? realFs : {},
+        };
+        const evs = { fragLoaded: false, fragBuffered: false, fatalErrs: [] };
+        const OrigHls = window.Hls;
+        window.Hls = function(cfg) {
+          const inst = new OrigHls(cfg);
+          inst.on(OrigHls.Events.FRAG_LOADED, () => { evs.fragLoaded = true; });
+          inst.on(OrigHls.Events.FRAG_BUFFERED, () => { evs.fragBuffered = true; });
+          inst.on(OrigHls.Events.ERROR, (_, d) => { if (d && d.fatal) evs.fatalErrs.push(d.details); });
+          return inst;
+        };
+        window.Hls.Events = OrigHls.Events;
+        window.Hls.isSupported = OrigHls.isSupported;
+        om.mountOfflineIntoOriginalPlayer({
+          id: 'dl_drs_77', key: 'dr_stone:ep_77_dub', title: 'Dr. Stone', slug: 'dr_stone',
+          episode: 77, audioMode: 'dub', folderPath: 'OfflineAnime/dr_stone/ep_77_dub',
+          dirPath: 'OfflineAnime/dr_stone/ep_77_dub', playlistFile: 'm.dat', format: 'hls_dat', formatVersion: 2,
+        }, document.createElement('video'), {}, { render: () => {} }, () => {});
+        const t0 = Date.now();
+        while (Date.now() - t0 < 3000 && !(evs.fragLoaded && evs.fragBuffered)) {
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        window.Hls = OrigHls;
+        om._fsPluginCache = null;
+        window.Capacitor = savedCap;
+        return JSON.stringify(evs);
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('registerPlugin playback check:', regPlayRes);
+    assert.equal(regPlayRes.fragLoaded, true);
+    assert.equal(regPlayRes.fragBuffered, true);
+    assert.deepEqual(regPlayRes.fatalErrs, []);
+
+    // 7. Hub -> Downloads totals (830.8 MB = 295.7 + 435.1 + 100.0), Delete (X), and Clear All
     const delRes = JSON.parse((await cdp('Runtime.evaluate', {
       expression: `(async () => {
         window.OmniverseSprintModules.SelfServiceHub.open('downloads');
@@ -454,6 +556,7 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     assert.ok(delRes.before.used.includes('830.8 MB') && delRes.before.saved.includes('3 saved'));
     assert.ok(delRes.afterOne.used.includes('535.1 MB') && delRes.afterOne.saved.includes('2 saved') && delRes.afterOne.deletedNative.includes('dl_mha_89'));
     assert.ok(delRes.afterAll.used.includes('0 B') && delRes.afterAll.saved.includes('0 saved') && delRes.afterAll.cnt === 0 && delRes.afterAll.clearedNative === true);
+
     assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
   } finally {
     try { ws?.close(); } catch {}

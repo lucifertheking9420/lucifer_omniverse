@@ -6910,6 +6910,46 @@
             if (typeof win.__OFFLINE_DOWNLOADS_ENABLED__ === "boolean") return win.__OFFLINE_DOWNLOADS_ENABLED__;
             return Boolean(this.DOWNLOADS_ENABLED);
           },
+          _fsPluginCache: null,
+          getFsPlugin: function () {
+            var cands = this.getFsCandidates();
+            return cands.length ? cands[0].plugin : null;
+          },
+          getFsCandidates: function () {
+            var out = [];
+            var seen = [];
+            var push = function (name, pl) {
+              if (!pl || (typeof pl.readFile !== "function" && typeof pl.writeFile !== "function") || seen.indexOf(pl) >= 0) return;
+              seen.push(pl);
+              out.push({ name: name, plugin: pl });
+            };
+            var cap = win.Capacitor;
+            var plugins = (cap && cap.Plugins) || {};
+            push("Capacitor.Plugins.Filesystem", plugins.Filesystem);
+            if (cap && typeof cap.registerPlugin === "function") {
+              var canTry = true;
+              try {
+                if (typeof cap.isPluginAvailable === "function" && cap.isPluginAvailable("Filesystem") === false) {
+                  canTry = false;
+                }
+              } catch (_e0) {}
+              if (canTry) {
+                try {
+                  if (!this._fsPluginCache) this._fsPluginCache = cap.registerPlugin("Filesystem");
+                  push("registerPlugin(Filesystem)", this._fsPluginCache);
+                } catch (_e1) {}
+              }
+            }
+            push("OfflineStorage", win.OfflineStorage);
+            push("fs", win.fs);
+            push("OfflineDownloader", plugins.OfflineDownloader);
+            return out;
+          },
+          getFsDiag: function () {
+            var cap = win.Capacitor;
+            var keys = Object.keys((cap && cap.Plugins) || {});
+            return "plugins=[" + (keys.join(",") || "none") + "], registerPlugin=" + Boolean(cap && typeof cap.registerPlugin === "function");
+          },
           isAvailable: function () { return Boolean(getOfflinePlugin()); },
           hasConsent: function () {
             try { return win.localStorage && win.localStorage.getItem(this._CONSENT_KEY) === "true"; } catch (_e) { return false; }
@@ -7017,7 +7057,7 @@
             } catch (_e1) {}
             // Layer 3: Directory.Data recursive rmdir + master index rewrite (non-fatal)
             try {
-              var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+              var fsPl = this.getFsPlugin();
               var dirToDel = target && (target.dirPath || target.folderPath);
               if (fsPl && typeof fsPl.rmdir === "function" && dirToDel) {
                 tasks.push(Promise.resolve(fsPl.rmdir({ path: dirToDel, directory: "DATA", recursive: true })).catch(function () {}));
@@ -7056,7 +7096,7 @@
               }
             } catch (_e1) {}
             try {
-              var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+              var fsPl = this.getFsPlugin();
               if (fsPl && typeof fsPl.rmdir === "function") {
                 tasks.push(Promise.resolve(fsPl.rmdir({ path: "OfflineAnime", directory: "DATA", recursive: true })).catch(function () {}));
                 tasks.push(Promise.resolve(fsPl.rmdir({ path: "offline_anime", directory: "EXTERNAL", recursive: true })).catch(function () {}));
@@ -7111,7 +7151,7 @@
           },
           writeMasterIndex: function () {
             try {
-              var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+              var fsPl = this.getFsPlugin();
               if (!fsPl || typeof fsPl.writeFile !== "function" || !isStrictNativeAndroid()) return Promise.resolve(false);
               var payload = { version: 2, updatedAt: new Date().toISOString(), entries: this._downloadsIndex || {} };
               return Promise.resolve(fsPl.writeFile({
@@ -7125,7 +7165,7 @@
           },
           reconcileFromDirectory: function () {
             var self = this;
-            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            var fsPl = this.getFsPlugin();
             if (!fsPl || typeof fsPl.readFile !== "function" || !isStrictNativeAndroid()) {
               return Promise.resolve(0);
             }
@@ -7285,7 +7325,7 @@
           },
           writeEpisodeStateFile: function (entry) {
             try {
-              var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+              var fsPl = this.getFsPlugin();
               if (!fsPl || typeof fsPl.writeFile !== "function" || !isStrictNativeAndroid()) return Promise.resolve(false);
               var slug = this._normSlug(entry.slug || entry.title || "episode").slice(0, 36);
               var ep = Math.max(1, Number(entry.episode) || 1);
@@ -7964,9 +8004,9 @@
             return out.join("\n");
           },
           writeOfflineBinary: function (path, arrayBuffer) {
-            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            var fsPl = this.getFsPlugin();
             if (!fsPl || typeof fsPl.writeFile !== "function") {
-              return Promise.reject(new Error("Filesystem plugin unavailable for binary write."));
+              return Promise.reject(new Error("Filesystem plugin unavailable for binary write (" + this.getFsDiag() + ")."));
             }
             var u8 = arrayBuffer instanceof Uint8Array
               ? arrayBuffer
@@ -7975,11 +8015,11 @@
             var pureB64 = String(this._bytesToBase64(u8)).replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
             return Promise.resolve(fsPl.writeFile({ path: path, directory: "DATA", data: pureB64 }));
           },
-          readOfflineBinary: function (path, directory) {
+          readOfflineBinary: function (path, directory, explicitPlugin) {
             var self = this;
-            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            var fsPl = explicitPlugin || this.getFsPlugin();
             if (!fsPl || typeof fsPl.readFile !== "function") {
-              return Promise.reject(new Error("Filesystem plugin unavailable for binary read."));
+              return Promise.reject(new Error("Filesystem plugin unavailable for binary read (" + this.getFsDiag() + ")."));
             }
             return Promise.resolve(fsPl.readFile({ path: path, directory: directory || "DATA" }))
               .then(function (res) {
@@ -7996,7 +8036,7 @@
                 throw new Error("Unsupported offline binary data type for " + path);
               });
           },
-          createZeroNetOfflineHlsLoader: function (epId, inMemoryM3u8, fileMap) {
+          createZeroNetOfflineHlsLoader: function (epId, inMemoryM3u8, fileMap, fsPlugin) {
             var self = this;
             var prefix = "https://offline.lucifer.local/" + epId + "/";
             return function OfflineHlsLoader(_config) {
@@ -8047,7 +8087,7 @@
                   }
                   var diskPath = typeof mapped === "string" ? mapped : mapped.path;
                   var diskDir = (typeof mapped === "object" && mapped.directory) ? mapped.directory : "DATA";
-                  return self.readOfflineBinary(diskPath, diskDir).then(function (buf) {
+                  return self.readOfflineBinary(diskPath, diskDir, fsPlugin).then(function (buf) {
                     if (ldr.stats.aborted) return;
                     var now1 = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
                     ldr.stats.loaded = buf.byteLength;
@@ -8154,8 +8194,8 @@
           },
           downloadHlsToFs: function (resolved, folderPath, onProgress) {
             var self = this;
-            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
-            if (!fsPl || typeof fsPl.writeFile !== "function") return Promise.reject(new Error("Filesystem plugin unavailable."));
+            var fsPl = this.getFsPlugin();
+            if (!fsPl || typeof fsPl.writeFile !== "function") return Promise.reject(new Error("Filesystem plugin unavailable (" + this.getFsDiag() + ")."));
             var loadMedia = function () {
               var master = self.parseMasterPlaylist(resolved.manifestText, resolved.url);
               if (!master) return Promise.resolve({ url: resolved.url, text: resolved.manifestText });
@@ -8325,7 +8365,7 @@
           },
           createOfflineFsLoader: function (folderPath, fsPlugin) {
             var self = this;
-            var fs = fsPlugin || (win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem);
+            var fs = fsPlugin || this.getFsPlugin();
             return function OfflineFsLoader() {
               this.stats = { loading: {}, parsing: {}, buffering: {}, loaded: 0, total: 0 };
               this.destroy = function () {};
@@ -8507,9 +8547,9 @@
           },
           resolveOfflineEpisodeSource: function (srv) {
             var self = this;
-            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
-            if (!fsPl || typeof fsPl.readFile !== "function") {
-              return Promise.reject(new Error("Offline storage plugin unavailable [stage=fs_init]."));
+            var fsCandidates = this.getFsCandidates().filter(function (c) { return typeof c.plugin.readFile === "function"; });
+            if (!fsCandidates.length) {
+              return Promise.reject(new Error("Offline storage plugin unavailable [stage=fs_init, " + this.getFsDiag() + "]. Update APK to v1.4.18+ for offline playback."));
             }
             var candidates = [];
             var pushCand = function (directory, folderPath, playlistFile) {
@@ -8537,19 +8577,41 @@
               pushCand("EXTERNAL", "offline_anime/" + srv.id, "index.m3u8");
               pushCand("DATA", "offline_anime/" + srv.id, "index.m3u8");
             }
+            var attempts = [];
+            fsCandidates.forEach(function (fc) {
+              candidates.forEach(function (c) { attempts.push({ fs: fc, loc: c }); });
+            });
             var idx = 0;
+            var allUnimpl = true;
             var tryNext = function () {
-              if (idx >= candidates.length) {
+              if (idx >= attempts.length) {
+                if (allUnimpl) {
+                  return Promise.reject(new Error("Offline storage plugin unavailable [stage=fs_init, " + self.getFsDiag() + "]. Update APK to v1.4.18+ for offline playback."));
+                }
                 return Promise.reject(new Error("Offline files missing [stage=read_manifest, tried=" + candidates.length + "]. Tap Delete & Re-download."));
               }
-              var c = candidates[idx++];
-              return Promise.resolve(fsPl.readFile({ path: c.folderPath + "/" + c.playlistFile, directory: c.directory, encoding: "utf8" }))
+              var att = attempts[idx++];
+              var c = att.loc;
+              return Promise.resolve()
+                .then(function () {
+                  return att.fs.plugin.readFile({ path: c.folderPath + "/" + c.playlistFile, directory: c.directory, encoding: "utf8" });
+                })
                 .then(function (pRes) {
+                  allUnimpl = false;
                   var raw = String((pRes && pRes.data) || "").trim();
                   if (raw.indexOf("#EXTM3U") !== 0) return tryNext();
-                  return { directory: c.directory, folderPath: c.folderPath, playlistFile: c.playlistFile, rawM3u8: raw };
+                  return { directory: c.directory, folderPath: c.folderPath, playlistFile: c.playlistFile, rawM3u8: raw, fsPlugin: att.fs.plugin, fsName: att.fs.name };
                 })
-                .catch(tryNext);
+                .catch(function (err) {
+                  var msg = String((err && err.message) || "");
+                  if (/not implemented|unimplemented/i.test(msg)) {
+                    // Skip all remaining locations for this unimplemented plugin immediately
+                    while (idx < attempts.length && attempts[idx].fs.plugin === att.fs.plugin) idx += 1;
+                  } else {
+                    allUnimpl = false;
+                  }
+                  return tryNext();
+                });
             };
             return tryNext();
           },
@@ -8674,7 +8736,7 @@
                 }
                 var epId = self.asciiSlug(srv.id || srv.key || resolved.folderPath.replace(/[^a-z0-9]+/gi, "_"));
                 var virtualUrl = "https://offline.lucifer.local/" + epId + "/index.m3u8";
-                var LoaderCls = self.createZeroNetOfflineHlsLoader(epId, rewrittenLines.join("\n"), fileMap);
+                var LoaderCls = self.createZeroNetOfflineHlsLoader(epId, rewrittenLines.join("\n"), fileMap, resolved.fsPlugin);
                 attachHlsWithErrors(virtualUrl, {
                   loader: LoaderCls,
                   pLoader: LoaderCls,
