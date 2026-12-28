@@ -3518,13 +3518,19 @@ test('STEP 4 Feature 2: Auto-Watch marks episodes watched on open & finish behin
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(state.bootstrap.records[0].status, 'Ongoing');
 
-  // 3. Auto-adding a brand new anime via open & undoing deletes the auto-added row
+  // 3. Auto-adding a brand new anime via open suppresses floating Auto-added/Undo toast while keeping undoLast intact
   await PlayerEngine.open({ slug: 'new-show-99', title: 'Brand New Show', episode: 1 });
   await new Promise((r) => setTimeout(r, 25));
   assert.ok(state.bootstrap.records.some((r) => r.name === 'Brand New Show'));
-  const addToast = toastNodes.find((t) => t.innerHTML.includes('Brand New Show') && t._undoBtn);
-  assert.ok(addToast);
-  addToast._undoBtn.dispatch('click');
+  const addToast = toastNodes.find((t) => t.innerHTML.includes('Auto-added') && t.innerHTML.includes('Brand New Show'));
+  assert.equal(addToast, undefined, 'Auto-added + Undo toast must stay hidden over the player');
+  assert.ok(AutoWatch._lastUndo && AutoWatch._lastUndo.name === 'Brand New Show');
+  await AutoWatch.undoLast({
+    state,
+    gasCall: (fn, args) => new Promise((res, rej) => makeRunner().withSuccessHandler(res).withFailureHandler(rej)[fn](...args)),
+    pushToast: () => {},
+    render: () => {},
+  });
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(state.bootstrap.records.some((r) => r.name === 'Brand New Show'), false);
 

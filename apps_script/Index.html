@@ -11059,9 +11059,7 @@
                   activityDate: nowDate,
                 };
                 self._lastUndo = createEntry;
-                deps.pushToast("success", "Auto-added '" + rec.name + "' (Ep " + rec.episode_watching_now + " watched)", {
-                  onUndo: function () { return self.undoEntry(createEntry, deps); },
-                });
+                // Suppressed floating Auto-added + Undo toast over player header (manual Add & undoLast stay intact).
               } else {
                 deps.pushToast("success", "Added '" + rec.name + "' (Row " + rec.row_number + ", Ep " + rec.episode_watching_now + ")");
               }

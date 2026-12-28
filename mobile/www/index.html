@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.3.4"; window.__APP_WEB_CODE__ = 21;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.3.5"; window.__APP_WEB_CODE__ = 22;</script>
     <script>
       (function () {
         try {
@@ -11178,9 +11178,7 @@
                   activityDate: nowDate,
                 };
                 self._lastUndo = createEntry;
-                deps.pushToast("success", "Auto-added '" + rec.name + "' (Ep " + rec.episode_watching_now + " watched)", {
-                  onUndo: function () { return self.undoEntry(createEntry, deps); },
-                });
+                // Suppressed floating Auto-added + Undo toast over player header (manual Add & undoLast stay intact).
               } else {
                 deps.pushToast("success", "Added '" + rec.name + "' (Row " + rec.row_number + ", Ep " + rec.episode_watching_now + ")");
               }
