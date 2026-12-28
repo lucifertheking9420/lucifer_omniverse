@@ -8004,6 +8004,92 @@ test('v1.3.4 player top-bar Proxy ON and Popup Block: ON strictly Admin-only on 
   }
 });
 
+test('v1.3.6 strict one-step NavStack back across Hub->Settings/Updates/Leaderboard/Downloads, AdminConsole & Player; Settings Back btn removed', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  const bridgeJs = fs.readFileSync(path.join(ROOT, 'mobile/www/mobile-bridge.js'), 'utf8');
+  assert.ok(!html.includes('id="settings-back-btn"'), 'Redundant ← Back button in Settings must be removed');
+  assert.ok(html.includes('win.__omniverseOpenSettings("hub")'), 'Hub -> Settings must preserve hub origin');
+  assert.ok(bridgeJs.includes("prevTab === 'hub'"), 'Android back bridge must restore Hub when popping hub from NavStack');
+
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const popListeners = [];
+  const pushedStates = [];
+  let hubBackCalled = 0;
+  let admClosed = 0;
+  const sWin = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X)' },
+    history: {
+      pushState: (s) => pushedStates.push(s),
+      back: () => {},
+      state: null,
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: {
+      getElementById: () => null,
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ id: '', className: '', style: {}, innerHTML: '', parentNode: null, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, querySelectorAll: () => [], appendChild() {}, removeChild() {} }),
+      body: { classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {} },
+      addEventListener() {},
+    },
+    addEventListener: (ev, fn) => { if (ev === 'popstate') popListeners.push(fn); },
+  };
+  sWin.window = sWin;
+  sWin.OmniverseModules = {
+    AdminConsole: {
+      _open: false,
+      isOpen() { return this._open; },
+      close(fromPop) { this._open = false; if (fromPop) admClosed += 1; },
+    },
+  };
+  vm.runInNewContext(sprintMatch[1], {
+    window: sWin, document: sWin.document, localStorage: sWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const hub = sWin.OmniverseSprintModules.SelfServiceHub;
+  const ns = sWin.OmniverseSprintModules.NavStack;
+
+  // 1. Hub -> App Updates / Leaderboard / Downloads -> Back -> Hub menu (one step)
+  for (const sub of ['updates', 'leaderboard', 'downloads']) {
+    hub._menuOpen = true;
+    hub._open = true;
+    hub._tab = sub;
+    assert.equal(hub.handleBack(false), 'hub-subview', `Back from ${sub} must return to Hub menu`);
+    assert.equal(hub._open, false);
+    assert.equal(hub._menuOpen, true);
+  }
+
+  // 2. Hub -> Settings -> Back -> Hub (never jumps straight to Dashboard)
+  const appState = { domain: 'anime', tab: 'dashboard', watchlistFilter: 'All', navStack: [] };
+  let navTarget = null;
+  ns.openSettings('hub', appState, () => {}, (t) => { navTarget = t; appState.tab = t.tab; });
+  assert.equal(navTarget.tab, 'settings');
+  assert.equal(navTarget.keepStack, true);
+  assert.equal(appState.navStack[appState.navStack.length - 1].tab, 'hub');
+  const popped = appState.navStack.pop();
+  assert.equal(ns.popHubIfTarget(popped), true);
+  assert.equal(hub._menuOpen, true);
+
+  // 3. iOS popstate closes Admin Command Center one step
+  sWin.OmniverseModules.AdminConsole._open = true;
+  popListeners.forEach((fn) => fn());
+  assert.equal(admClosed, 1);
+
+  // 4. Player modal back closes player first in mobile-bridge
+  const bridgeSandbox = { window: { OmniverseSprintModules: sWin.OmniverseSprintModules }, document: sWin.document, navigator: sWin.navigator, console, Date, Promise };
+  vm.runInNewContext(bridgeJs, bridgeSandbox);
+  let playerClosed = 0;
+  bridgeSandbox.window.MobileNativeUX.bindBackButton({
+    isPlayerOpen: () => true,
+    closePlayer: () => { playerClosed += 1; },
+  });
+  assert.equal(bridgeSandbox.window.MobileNativeUX.handleHardwareBack(), 'player');
+  assert.equal(playerClosed, 1);
+  void hubBackCalled;
+});
+
 
 
 

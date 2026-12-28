@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.3.5"; window.__APP_WEB_CODE__ = 22;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.3.6"; window.__APP_WEB_CODE__ = 23;</script>
     <script>
       (function () {
         try {
@@ -7005,7 +7005,7 @@
                 var target = btn.getAttribute("data-omni-menu");
                 if (target === "settings") {
                   self.close(true);
-                  if (typeof win.__omniverseOpenSettings === "function") win.__omniverseOpenSettings();
+                  if (typeof win.__omniverseOpenSettings === "function") win.__omniverseOpenSettings("hub");
                   return;
                 }
                 if (target === "admin") {
@@ -8068,6 +8068,11 @@
           win.__omniSprintPopBound = true;
           win.addEventListener("popstate", function () {
             if (_omniHistoryLock) { _omniHistoryLock = false; return; }
+            var admMod = win.OmniverseModules && win.OmniverseModules.AdminConsole;
+            if (admMod && admMod.isOpen && admMod.isOpen()) {
+              admMod.close(true);
+              return;
+            }
             if (AdminSuite.isOpen()) {
               AdminSuite.handleBack(true);
               return;
@@ -8916,6 +8921,23 @@
           pop: function () { return _omniNavStack.pop() || ""; },
           size: function () { return _omniNavStack.length; },
           clear: function () { _omniNavStack.length = 0; },
+          openSettings: function (from, state, closeModals, navigateTo) {
+            if (closeModals) closeModals();
+            var origin = from === "hub" ? "hub" : state.tab;
+            if (origin !== "settings") {
+              state.navStack.push({ domain: state.domain, tab: origin, watchlistFilter: state.watchlistFilter });
+              this.push(origin);
+            }
+            pushOverlayHistory("settings");
+            navigateTo({ domain: state.domain, tab: "settings", watchlistFilter: state.watchlistFilter, keepStack: true });
+          },
+          popHubIfTarget: function (prev) {
+            if (prev && prev.tab === "hub") {
+              SelfServiceHub.openTab();
+              return true;
+            }
+            return false;
+          },
         };
 
         var TasteEngine = (function () {
@@ -9609,15 +9631,15 @@
               top10Mo.observe(doc.body, { childList: true, subtree: true, attributes: true, attributeFilter: ["class"] });
               DiscoverTop10.renderIfActive();
             }
-            // Track root tab clicks on unified navStack
+            // Direct navigation on the 5 root bottom-nav tabs clears secondary NavStack
             if (doc.body && typeof doc.body.addEventListener === "function") {
               doc.body.addEventListener("click", function (ev) {
                 var btn = ev && ev.target && typeof ev.target.closest === "function" ? ev.target.closest("[data-tab-btn]") : null;
                 if (btn) {
-                  var activeBtn = doc.querySelector("[data-tab-btn].active");
-                  var curTab = activeBtn ? activeBtn.getAttribute("data-tab-btn") : "";
                   var nextTab = btn.getAttribute("data-tab-btn") || "";
-                  if (curTab && nextTab && curTab !== nextTab) NavStack.push(curTab);
+                  if (/^(dashboard|watchlist|hub|discover|together)$/.test(nextTab)) {
+                    NavStack.clear();
+                  }
                 }
               }, true);
             }
@@ -13133,7 +13155,6 @@
               '<section id="settings-page" class="settings-grid" aria-label="App Settings">' +
               '<div class="panel-card"><div class="section-header" style="margin:0;">' +
               '<div><h3 style="margin:0;">App Settings</h3><p class="hero-sub">Customize appearance, startup view, playback &amp; local cache</p></div>' +
-              '<button id="settings-back-btn" type="button" class="btn-ghost">← Back</button>' +
               "</div></div>" +
               '<div class="panel-card"><h3>Theme Accent &amp; Display</h3>' +
               '<p class="muted-note" style="margin-bottom:4px;">Applies across buttons, nav indicator, progress bars &amp; badges.</p>' +
@@ -13244,12 +13265,6 @@
             }
             if (win.OmniverseModules && win.OmniverseModules.AuthGate) {
               win.OmniverseModules.AuthGate.bindAccountAndAdmin(doc, deps);
-            }
-            var backBtn = doc.getElementById("settings-back-btn");
-            if (backBtn && typeof deps.navigateTo === "function") {
-              backBtn.onclick = function () {
-                deps.navigateTo({ domain: (deps.state && deps.state.domain) || "anime", tab: "dashboard", watchlistFilter: "All" });
-              };
             }
             var clearLogsBtn = doc.getElementById("settings-clear-logs-btn");
             if (clearLogsBtn) {
@@ -15796,19 +15811,33 @@
           open: function (tab) {
             var u = this._hooks.state && this._hooks.state.currentUser;
             if (!u || u.role !== "admin") return;
+            var wasOpen = this._open;
             this._open = true;
             this._peek = null;
             if (tab) this._tab = tab;
+            if (!wasOpen) {
+              try {
+                if (win.history && typeof win.history.pushState === "function") {
+                  win.history.pushState({ omniverseInternal: true, view: "admin-console" }, "");
+                  this._historyPushed = true;
+                }
+              } catch (_he) {}
+            }
             var el = this.getOverlay();
             if (el) el.classList.remove("hidden");
             this.render();
             void this.refresh();
           },
-          close: function () {
+          close: function (fromPopState) {
+            var hadHist = this._historyPushed;
+            this._historyPushed = false;
             this._open = false;
             this._peek = null;
             var el = this.getOverlay();
             if (el) el.classList.add("hidden");
+            if (hadHist && !fromPopState) {
+              try { if (win.history && typeof win.history.back === "function") win.history.back(); } catch (_hb) {}
+            }
           },
           _hydrateFromCache: function () {
             var c = win.OmniDBCache && typeof win.OmniDBCache.getSync === "function"
@@ -17214,11 +17243,7 @@
         AuthGate.configure({ state, gasCall, openProxyModal, onAuthenticated: () => void loadBootstrap(true, state.domain) });
         AdminConsole.configure({ state, gasCall, pushToast });
         window.__omniverseOnAuthError = (err) => AuthGate.handleAuthError(err);
-        window.__omniverseOpenSettings = () => {
-          if (state.detail.open) DetailModal.close(false);
-          if (state.search.open) SearchOverlay.close(false);
-          navigateTo({ domain: state.domain, tab: "settings", watchlistFilter: state.watchlistFilter });
-        };
+        window.__omniverseOpenSettings = (f) => window.OmniverseSprintModules?.NavStack?.openSettings(f, state, () => { if (state.detail.open) DetailModal.close(false); if (state.search.open) SearchOverlay.close(false); }, navigateTo);
         window.__omniverseOpenDiscoverWatch = (item) => {
           const p = window.OmniverseSprintModules?.DiscoverTop10?.buildWatchPayload(item, state.bootstrap?.records, {
             findCanonicalRecord: window.OmniverseModules?.SearchMatcherCore?.findCanonicalRecord,
@@ -17323,7 +17348,7 @@
             return;
           }
         // Flat tabs: replace root view
-          state.navStack = [];
+          if (!next.keepStack) state.navStack = [];
           if (nextDom !== state.domain) {
             MoviesModule.switchDomain(state, nextDom, { normalizeBootstrapPayload, loadBootstrap });
           }
@@ -17367,7 +17392,7 @@
 
         function applyBack(fromPopState = false) {
           if (AdminConsole.isOpen()) {
-            AdminConsole.close();
+            AdminConsole.close(fromPopState);
             return;
           }
           if (state.proxyModalOpen) {
@@ -17408,6 +17433,7 @@
           }
           if (state.navStack.length > 0) {
             const prev = state.navStack.pop();
+            if (window.OmniverseSprintModules?.NavStack?.popHubIfTarget(prev)) return;
             if (prev.domain && prev.domain !== state.domain) {
               MoviesModule.switchDomain(state, prev.domain, { normalizeBootstrapPayload, loadBootstrap });
             }

@@ -1301,6 +1301,10 @@
         // Pop centralized NavStack before jumping straight to Home
         if (global && global.OmniverseSprintModules && global.OmniverseSprintModules.NavStack && typeof global.OmniverseSprintModules.NavStack.size === 'function' && global.OmniverseSprintModules.NavStack.size() > 0) {
           var prevTab = global.OmniverseSprintModules.NavStack.pop();
+          if (prevTab === 'hub' && global.OmniverseSprintModules.SelfServiceHub && typeof global.OmniverseSprintModules.SelfServiceHub.openTab === 'function') {
+            global.OmniverseSprintModules.SelfServiceHub.openTab();
+            return 'navstack:hub';
+          }
           var tabBtn = typeof document !== 'undefined' && prevTab ? document.querySelector('[data-tab-btn="' + prevTab + '"]') : null;
           if (tabBtn && typeof tabBtn.click === 'function') {
             tabBtn.click();
