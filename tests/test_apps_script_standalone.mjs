@@ -9066,6 +9066,65 @@ test('v1.4.9 App-only sandboxed chunks (chunk_0000.bin + meta.json), Dr. Stone t
   assert.deepEqual([...new Uint8Array(decoded.data)], [...rawSeg]);
 });
 
+test('v1.4.11 Offline launch with rejected fetch & short-circuit local episode open bypassing watchResolveEpisode', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const mainJava = fs.readFileSync(path.join(ROOT, 'mobile/android/app/src/main/java/com/lucifer/omniverse/MainActivity.java'), 'utf8');
+  assert.ok(mainJava.includes('LOAD_CACHE_ELSE_NETWORK'), 'MainActivity must enable cache mode when offline');
+  assert.ok(mainJava.includes('file:///android_asset/public/index.html'), 'MainActivity must fall back to local bundle on main-frame error');
+  assert.ok(html.includes('tryOpenLocalFirst?.(state.player,this,false)'), 'PlayerEngine.loadEpisode must short-circuit to local episode before watchResolveEpisode');
+
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  let fetchRejectCount = 0;
+  let playedOffline = null;
+  let renderedOffline = 0;
+  const w = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android', onLine: false },
+    localStorage: { getItem: (k) => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: (k) => ls.delete(k) },
+    Capacitor: { isNativePlatform: () => true, getPlatform: () => 'android', Plugins: {} },
+    document: { visibilityState: 'visible', getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {} }, addEventListener() {} },
+    addEventListener() {},
+  };
+  w.window = w;
+  vm.runInNewContext(sprintMatch[1], {
+    window: w, document: w.document, localStorage: w.localStorage,
+    fetch: () => { fetchRejectCount += 1; return Promise.reject(new Error('Failed to fetch')); },
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+
+  const om = w.OmniverseSprintModules.OfflineManager;
+  // (a) Offline launch with rejected fetch renders cached Watchlist cleanly with 0 network calls
+  w.OmniDBCache.set('bootstrap:anime', { records: [{ row_number: 1, name: 'Dr. Stone', status: 'Ongoing' }] }, 9999999);
+  om.saveLastView({ domain: 'anime', tab: 'watchlist', watchlistFilter: 'Downloaded' });
+  const st = { domain: 'anime', tab: 'dashboard', watchlistFilter: 'All', loading: true, loadError: null, domainData: { anime: {} } };
+  assert.equal(om.hydrateColdStart(st, { readBootstrap: () => null }, { getCacheKey: () => 'k' }, (x) => x), true);
+  assert.equal(st.tab, 'watchlist');
+  assert.equal(st.loadError, null);
+  await w.OmniDBCache.prefetchAdminBundle(() => { fetchRejectCount += 1; return Promise.reject(new Error('offline')); });
+  assert.equal(fetchRejectCount, 0, 'Offline cold boot must not fire failing fetches');
+
+  // (b) Opening a downloaded episode offline short-circuits cleanly and bypasses watchResolveEpisode
+  await om.registerCompletedDownload({ title: 'Dr. Stone', slug: 'dr_stone', episode: 77, audioMode: 'sub', folderPath: 'OfflineAnime/dr_stone/Ep-77', format: 'hls' });
+  om.playOffline = (ep) => { playedOffline = ep; };
+  const pState = { title: 'Dr. Stone', slug: 'dr_stone', episode: 77, audioType: 'sub', loading: true, error: null, data: null };
+  const handled = om.tryOpenLocalFirst(pState, { render: () => { renderedOffline += 1; } }, false);
+  assert.equal(handled, true, 'Local episode must short-circuit before remote watchResolveEpisode');
+  assert.equal(pState.loading, false);
+  assert.equal(pState.error, null);
+  assert.equal(pState.data.servers[0].server_label, 'Offline Storage');
+  assert.equal(playedOffline.episode, 77);
+  assert.ok(renderedOffline >= 1);
+
+  // Non-downloaded episode while offline shows clean offline message instead of CORS error
+  const pMiss = { title: 'Unfetched Show', slug: 'unfetched', episode: 1, audioType: 'sub', loading: true, error: null, data: null };
+  const missHandled = om.tryOpenLocalFirst(pMiss, { render() {} }, false);
+  assert.equal(missHandled, true);
+  assert.ok(pMiss.error && pMiss.error.includes('You are offline'));
+  assert.equal(pMiss.loading, false);
+});
+
 
 
 

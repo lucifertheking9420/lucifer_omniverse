@@ -1,8 +1,12 @@
 package com.lucifer.omniverse;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -10,6 +14,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -64,6 +69,11 @@ public class MainActivity extends BridgeActivity {
             settings.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
             settings.setJavaScriptCanOpenWindowsAutomatically(false);
             settings.setSupportMultipleWindows(false);
+            if (!isNetworkConnected()) {
+                settings.setCacheMode(WebSettings.LOAD_CACHE_ELSE_NETWORK);
+            } else {
+                settings.setCacheMode(WebSettings.LOAD_DEFAULT);
+            }
 
             String ua = settings.getUserAgentString();
             if (ua != null && !ua.isEmpty()) {
@@ -99,6 +109,23 @@ public class MainActivity extends BridgeActivity {
             this.bridge.setWebViewClient(new OmniverseWebViewClient(this.bridge, this));
 
             setupWindowInsetsSync(webView);
+        }
+    }
+
+    private boolean isNetworkConnected() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                Network nw = cm.getActiveNetwork();
+                if (nw == null) return false;
+                NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+                return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            }
+            android.net.NetworkInfo ni = cm.getActiveNetworkInfo();
+            return ni != null && ni.isConnected();
+        } catch (Exception ignored) {
+            return false;
         }
     }
 
@@ -375,6 +402,20 @@ public class MainActivity extends BridgeActivity {
 
             // Block non-gestured main-frame hijacks / intent redirects from embed scripts
             return true;
+        }
+
+        @Override
+        public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+            if (request != null && request.isForMainFrame() && request.getUrl() != null) {
+                Uri uri = request.getUrl();
+                String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
+                if (LIVE_APP_HOST.equals(host)) {
+                    view.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ONLY);
+                    view.loadUrl("file:///android_asset/public/index.html");
+                    return;
+                }
+            }
+            super.onReceivedError(view, request, error);
         }
 
         @Deprecated

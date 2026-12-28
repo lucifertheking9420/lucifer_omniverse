@@ -7144,9 +7144,58 @@
             this.notifyWatchlistUi();
             return this.writeEpisodeStateFile(stEntry || entry).then(function () { return entry; });
           },
+          getLocalEpisode: function (slugOrTitle, episode, audioMode) {
+            if (!Object.keys(this._downloadsIndex || {}).length) this.hydrateDownloadsIndex();
+            var ep = Math.max(1, Math.floor(Number(episode) || 1));
+            var hit = this.findDownloadForEpisode(slugOrTitle, ep, audioMode);
+            if (!hit || hit.status !== "completed") return null;
+            var playUrl = hit.localPlayUrl || (hit.folderPath ? "offline://local/index.m3u8" : "");
+            if (!playUrl) return null;
+            var st = this.getEpisodeState(hit.title || slugOrTitle, ep);
+            return Object.assign({}, hit, {
+              localPlayUrl: playUrl,
+              resumeTime: st ? Number(st.currentTime || 0) : 0,
+              duration: st ? Number(st.duration || hit.duration || 0) : Number(hit.duration || 0),
+            });
+          },
+          tryOpenLocalFirst: function (playerState, engineObj, forceRemote) {
+            if (forceRemote || !playerState) return false;
+            var title = String(playerState.title || playerState.slug || "");
+            var ep = Math.max(1, Number(playerState.episode) || 1);
+            var aud = playerState.audioType || "sub";
+            var localEp = this.getLocalEpisode(title, ep, aud);
+            if (localEp) {
+              playerState.loading = false;
+              playerState.error = null;
+              playerState.data = {
+                title: localEp.title || title,
+                slug: localEp.slug || playerState.slug || "",
+                total_episodes: Number(localEp.totalEpisodes || ep),
+                audio_type: localEp.audioMode || aud,
+                available_audio_types: [localEp.audioMode || aud],
+                servers: [{
+                  server_label: "Offline Storage",
+                  provider_server_name: "Device",
+                  playback_mode: "hls",
+                  healthy: true,
+                  stream_url: localEp.localPlayUrl,
+                }],
+              };
+              if (engineObj && typeof engineObj.render === "function") engineObj.render();
+              this.playOffline(localEp);
+              return true;
+            }
+            if (win.navigator && win.navigator.onLine === false) {
+              playerState.loading = false;
+              playerState.error = "You are offline. Connect to internet or open a downloaded episode from Watchlist → Downloaded.";
+              playerState.data = null;
+              if (engineObj && typeof engineObj.render === "function") engineObj.render();
+              return true;
+            }
+            return false;
+          },
           hasDownloaded: function (title, episode, audioMode) {
-            var ex = this.findDownloadForEpisode(title, episode, audioMode);
-            return Boolean(ex && ex.status === "completed");
+            return Boolean(this.getLocalEpisode(title, episode, audioMode));
           },
           hydrateColdStart: function (stateObj, clientCache, moviesMod, normFn) {
             this.hydrateDownloadsIndex();
@@ -9620,6 +9669,7 @@
           return (e && e.data && typeof e.data === "object") ? e.data : null;
         };
         OmniDBCache.prefetchAdminBundle = function (callFn) {
+          if (win.navigator && win.navigator.onLine === false) return Promise.resolve(null);
           if (callFn && win.OmniverseSprintModules && win.OmniverseSprintModules.TasteEngine) {
             void win.OmniverseSprintModules.TasteEngine.hydrateFeed(callFn);
           }
@@ -23865,6 +23915,7 @@
               });
             }
 
+            if (window.OmniverseSprintModules?.OfflineManager?.tryOpenLocalFirst?.(state.player,this,false)) return;
             try {
               const isMovPlayer = state.player.mediaType === "movie" || state.player.mediaType === "tv" || Boolean(state.player.tmdbId);
               const tmdbId = String(state.player.tmdbId || existingBeforeResolve?.tmdb_id || epSnapshot.metaItem?.tmdb_id || "").replace(/[^0-9]/g, "");
