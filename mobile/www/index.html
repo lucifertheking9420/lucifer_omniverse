@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.8"; window.__APP_WEB_CODE__ = 32;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.9"; window.__APP_WEB_CODE__ = 33;</script>
     <script>
       (function () {
         try {
@@ -7015,8 +7015,110 @@
           setConsent: function (v) {
             try { if (win.localStorage) win.localStorage.setItem(this._CONSENT_KEY, v ? "true" : "false"); } catch (_e) {}
           },
+          normalizeTitleKey: function (raw) {
+            return String(raw || "")
+              .toLowerCase()
+              .replace(/\((?:sub|dub|tv|uncensored|raw|hd|\d{4})\)/gi, " ")
+              .replace(/\b(?:season\s*\d+|s\d+|part\s*\d+|cour\s*\d+|ep(?:isode)?\s*\d+|new\s+world|stone\s+wars|science\s+future)\b/gi, " ")
+              .replace(/[^a-z0-9]+/g, "_")
+              .replace(/^_+|_+$/g, "")
+              .slice(0, 64);
+          },
           _normSlug: function (raw) {
-            return String(raw || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64);
+            return this.normalizeTitleKey(raw);
+          },
+          _xorStream: function (u8, saltStr) {
+            var out = new Uint8Array(u8.length);
+            var key = "omni_v1_sbx:" + String(saltStr || "local");
+            var kLen = key.length;
+            for (var i = 0; i < u8.length; i++) {
+              out[i] = u8[i] ^ ((key.charCodeAt(i % kLen) + (i * 31)) & 0xff);
+            }
+            return out;
+          },
+          _fnv1aHex: function (u8) {
+            var h = 0x811c9dc5;
+            for (var i = 0; i < u8.length; i++) {
+              h ^= u8[i];
+              h = (h + ((h << 1) + (h << 4) + (h << 7) + (h << 8) + (h << 24))) >>> 0;
+            }
+            return ("00000000" + h.toString(16)).slice(-8);
+          },
+          reconcileFromDirectory: function () {
+            var self = this;
+            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            if (!fsPl || typeof fsPl.readdir !== "function" || typeof fsPl.readFile !== "function" || !isStrictNativeAndroid()) {
+              return Promise.resolve(0);
+            }
+            var added = 0;
+            return Promise.resolve(fsPl.readdir({ path: "OfflineAnime", directory: "DATA" }))
+              .then(function (rootRes) {
+                var slugs = (rootRes && Array.isArray(rootRes.files)) ? rootRes.files : [];
+                return slugs.reduce(function (chain, sEntry) {
+                  var slugName = String((sEntry && sEntry.name) || sEntry || "").trim();
+                  if (!slugName || slugName.indexOf(".") === 0) return chain;
+                  return chain.then(function () {
+                    return Promise.resolve(fsPl.readdir({ path: "OfflineAnime/" + slugName, directory: "DATA" }))
+                      .then(function (epRes) {
+                        var eps = (epRes && Array.isArray(epRes.files)) ? epRes.files : [];
+                        return eps.reduce(function (ec, eEntry) {
+                          var epDir = String((eEntry && eEntry.name) || eEntry || "").trim();
+                          if (!/^Ep-\d+$/i.test(epDir)) return ec;
+                          var folderPath = "OfflineAnime/" + slugName + "/" + epDir;
+                          return ec.then(function () {
+                            return Promise.resolve(fsPl.readFile({ path: folderPath + "/meta.json", directory: "DATA", encoding: "utf8" }))
+                              .then(function (mRes) {
+                                var meta = JSON.parse(String((mRes && mRes.data) || "{}"));
+                                if (!meta || !meta.segmentCount || !meta.totalBytes) return;
+                                return Promise.resolve(fsPl.readFile({ path: folderPath + "/episode_state.json", directory: "DATA", encoding: "utf8" }))
+                                  .then(function (sRes) { return JSON.parse(String((sRes && sRes.data) || "{}")); })
+                                  .catch(function () { return {}; })
+                                  .then(function (epSt) {
+                                    var epNum = Math.max(1, Number((epSt && epSt.episode) || epDir.replace(/^Ep-/i, "")) || 1);
+                                    var title = String((epSt && epSt.title) || meta.title || slugName.replace(/_/g, " "));
+                                    var aud = String((epSt && epSt.audioMode) || meta.audioMode || "sub").toLowerCase() === "dub" ? "dub" : "sub";
+                                    var key = self.canonicalDownloadKey(title, epNum, aud);
+                                    if (self._downloadsIndex[key] && self._downloadsIndex[key].status === "completed") return;
+                                    var rec = {
+                                      id: String(meta.id || ("dl_" + slugName + "_ep" + epNum + "_" + aud)),
+                                      title: title,
+                                      slug: self.normalizeTitleKey(title),
+                                      episode: epNum,
+                                      audioMode: aud,
+                                      rowNumber: Number((epSt && epSt.rowNumber) || meta.rowNumber || 0),
+                                      folderPath: folderPath,
+                                      storage: "fs_data",
+                                      format: String(meta.format || "hls"),
+                                      obfuscated: meta.obfuscated !== false,
+                                      segmentCount: Number(meta.segmentCount || 0),
+                                      totalBytes: Number(meta.totalBytes || 0),
+                                      status: "completed",
+                                      percent: 100,
+                                      completedAt: String(meta.savedAt || new Date().toISOString()),
+                                    };
+                                    self._downloadsIndex[key] = rec;
+                                    if (!self._downloads.some(function (x) { return x && x.id === rec.id; })) {
+                                      self._downloads.unshift(rec);
+                                    }
+                                    added += 1;
+                                  });
+                              })
+                              .catch(function () {});
+                          });
+                        }, Promise.resolve());
+                      })
+                      .catch(function () {});
+                  });
+                }, Promise.resolve());
+              })
+              .then(function () {
+                if (added > 0) {
+                  self.persistDownloadsIndex();
+                  self.notifyWatchlistUi();
+                }
+                return added;
+              })
+              .catch(function () { return 0; });
           },
           canonicalDownloadKey: function (titleOrSlug, episode, audioMode) {
             var slug = this._normSlug(titleOrSlug) || "episode";
@@ -7165,6 +7267,9 @@
                 stateObj.watchlistFilter = ui.watchlistFilter;
               }
             }
+            // Non-blocking Directory.Data reconciliation after 0ms hydration so Downloaded (N) survives force-close
+            var _rt = setTimeout(function () { void self.reconcileFromDirectory(); }, 0);
+            if (_rt && typeof _rt.unref === "function") _rt.unref();
             var dom = stateObj.domain || "anime";
             var cachedBoot = (clientCache && moviesMod && typeof clientCache.readBootstrap === "function")
               ? clientCache.readBootstrap(moviesMod.getCacheKey(dom))
@@ -7626,9 +7731,9 @@
               if (ln.indexOf("#EXT-X-KEY:") === 0 && hasKey) {
                 out.push(ln.replace(/URI="[^"]+"/i, 'URI="key.bin"'));
               } else if (ln.indexOf("#EXT-X-MAP:") === 0 && hasMap) {
-                out.push(ln.replace(/URI="[^"]+"/i, 'URI="init.mp4"'));
+                out.push(ln.replace(/URI="[^"]+"/i, 'URI="init.bin"'));
               } else if (ln.charAt(0) !== "#" && segIdx < segCount) {
-                out.push("seg_" + String(segIdx).padStart(4, "0") + ".ts");
+                out.push("chunk_" + String(segIdx).padStart(4, "0") + ".bin");
                 segIdx += 1;
               } else {
                 out.push(lines[i]);
@@ -7768,9 +7873,18 @@
                 }
               };
               var rateLimited = false;
+              var totalBytes = 0;
+              var chunkSizes = {};
+              var chunkChecksums = {};
               var dlOne = function (url, name) {
                 return self._fetchWithRetry(url, {}, self._DL_RETRIES).then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
-                  return fsPl.writeFile({ path: folderPath + "/" + name, directory: "DATA", data: self._bytesToBase64(new Uint8Array(buf)) });
+                  var rawBytes = new Uint8Array(buf);
+                  if (!rawBytes.length) throw new Error("Empty segment received for " + name);
+                  var obf = self._xorStream(rawBytes, folderPath);
+                  totalBytes += rawBytes.length;
+                  chunkSizes[name] = rawBytes.length;
+                  chunkChecksums[name] = self._fnv1aHex(rawBytes);
+                  return fsPl.writeFile({ path: folderPath + "/" + name, directory: "DATA", data: self._bytesToBase64(obf) });
                 }).catch(function (err) {
                   var msg = String((err && err.message) || "");
                   if (/429|timeout/i.test(msg)) rateLimited = true;
@@ -7780,7 +7894,7 @@
               return loadCheckpoint().then(function () {
                 var pre = [];
                 if (parsed.keyUrl) pre.push(dlOne(parsed.keyUrl, "key.bin"));
-                if (parsed.mapUrl) pre.push(dlOne(parsed.mapUrl, "init.mp4"));
+                if (parsed.mapUrl) pre.push(dlOne(parsed.mapUrl, "init.bin"));
                 return Promise.all(pre);
               }).then(function () {
                 var idx = 0;
@@ -7790,7 +7904,7 @@
                     if (rateLimited && wId >= (self._DL_BACKOFF_CONCURRENCY || 3)) return Promise.resolve();
                     var cur = idx++;
                     if (completedMap[cur]) return next();
-                    var segName = "seg_" + String(cur).padStart(4, "0") + ".ts";
+                    var segName = "chunk_" + String(cur).padStart(4, "0") + ".bin";
                     return dlOne(parsed.segments[cur], segName).then(function () {
                       completedMap[cur] = true;
                       doneCount += 1;
@@ -7807,11 +7921,27 @@
                 return Promise.all(pool);
               }).then(function () {
                 var rewritten = self.rewriteLocalPlaylist(media.text, totalCount, Boolean(parsed.keyUrl), Boolean(parsed.mapUrl));
+                var metaObj = {
+                  format: "hls",
+                  obfuscated: true,
+                  segmentCount: totalCount,
+                  totalBytes: totalBytes,
+                  chunkSizes: chunkSizes,
+                  chunkChecksums: chunkChecksums,
+                  hasKey: Boolean(parsed.keyUrl),
+                  hasMap: Boolean(parsed.mapUrl),
+                  folderPath: folderPath,
+                  savedAt: new Date().toISOString(),
+                };
                 return fsPl.writeFile({ path: folderPath + "/index.m3u8", directory: "DATA", data: rewritten, encoding: "utf8" })
+                  .then(function () {
+                    // Only report completion AFTER meta.json is written & flushed
+                    return fsPl.writeFile({ path: folderPath + "/meta.json", directory: "DATA", data: JSON.stringify(metaObj), encoding: "utf8" });
+                  })
                   .then(function () {
                     if (typeof fsPl.deleteFile === "function") return Promise.resolve(fsPl.deleteFile({ path: manifestPath, directory: "DATA" })).catch(function () {});
                   })
-                  .then(function () { return { format: "hls", segmentCount: totalCount, hasKey: Boolean(parsed.keyUrl), hasMap: Boolean(parsed.mapUrl) }; });
+                  .then(function () { return metaObj; });
               });
             });
           },
@@ -7831,7 +7961,15 @@
                   directory: "DATA",
                   encoding: isText ? "utf8" : undefined,
                 })).then(function (res) {
-                  var data = isText ? String(res.data || "") : self._base64ToBytes(String(res.data || "")).buffer;
+                  var data;
+                  if (isText) {
+                    data = String(res.data || "");
+                  } else {
+                    var bytes = self._base64ToBytes(String(res.data || ""));
+                    // Unwrap app-only key-stream obfuscation for .bin chunks
+                    if (/\.bin$/i.test(file)) bytes = self._xorStream(bytes, folderPath);
+                    data = bytes.buffer;
+                  }
                   var len = isText ? data.length : data.byteLength;
                   if (callbacks && typeof callbacks.onSuccess === "function") {
                     callbacks.onSuccess({ url: ctx.url, data: data }, { loaded: len, total: len, loading: { start: 0, first: 1, end: 2 } }, ctx, null);
@@ -7941,11 +8079,11 @@
             overlay.innerHTML =
               '<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;gap:8px;">' +
               '<div style="min-width:0;"><div style="font-size:14px;font-weight:800;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + esc(item.title) + '</div>' +
-              '<div style="font-size:11px;color:#94a3b8;">Offline · Ep ' + esc(item.episode || 1) + ' · ' + esc(String(item.audioMode || "sub").toUpperCase()) + '</div></div>' +
+              '<div id="omni-off-status" style="font-size:11px;color:#94a3b8;">Offline · Ep ' + esc(item.episode || 1) + ' · ' + esc(String(item.audioMode || "sub").toUpperCase()) + '</div></div>' +
               '<div style="display:flex;gap:6px;">' +
               '<button id="omni-off-mark" type="button" class="omni-btn omni-btn-primary" style="min-height:36px;padding:4px 10px;">✓ Mark Watched</button>' +
               '<button id="omni-off-close" type="button" class="omni-btn" style="min-height:36px;padding:4px 10px;">✕</button></div></div>' +
-              '<video id="omni-off-video" controls autoplay playsinline>' + subTrack + '</video>';
+              '<video id="omni-off-video" controls autoplay playsinline style="background:#000;"></video>';
             var vid = doc.getElementById("omni-off-video");
             var self = this;
             var savedSt = self.getEpisodeState(item.title, item.episode || 1);
@@ -8001,6 +8139,11 @@
                 if (savedSt && savedSt.currentTime > 2 && (!vid.duration || savedSt.currentTime < vid.duration - 5)) {
                   try { vid.currentTime = savedSt.currentTime; } catch (_se) {}
                 }
+                var stEl = doc.getElementById("omni-off-status");
+                if (stEl) stEl.textContent = "Offline Ready · Ep " + (item.episode || 1) + " · " + String(item.audioMode || "sub").toUpperCase();
+              };
+              vid.oncanplay = function () {
+                try { if (doc.body && doc.body.classList) doc.body.classList.remove("loading"); } catch (_e) {}
               };
               vid.ontimeupdate = function () {
                 var now = Date.now();
