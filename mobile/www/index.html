@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.9"; window.__APP_WEB_CODE__ = 33;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.10"; window.__APP_WEB_CODE__ = 34;</script>
     <script>
       (function () {
         try {
@@ -18609,7 +18609,6 @@
                 self.renderUnreadBadge();
                 self._syncAdminCacheFeedback();
                 self.render();
-                if (self._hooks.pushToast) self._hooks.pushToast("success", "Marked resolved — syncing...");
                 Promise.resolve(callFn("updateFeedbackStatus", [id, "resolved", ""], ""))
                   .then(function () {
                     var rm = self._readPendingFbMap(self._FB_RES_KEY);
@@ -18660,7 +18659,6 @@
                 self.renderUnreadBadge();
                 self._syncAdminCacheFeedback();
                 self.render();
-                if (self._hooks.pushToast) self._hooks.pushToast("info", "Deleted — syncing...");
                 Promise.resolve(callFn("deleteFeedback", [id], ""))
                   .then(function () {
                     var dm = self._readPendingFbMap(self._FB_DEL_KEY);

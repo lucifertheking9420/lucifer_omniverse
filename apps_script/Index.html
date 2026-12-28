@@ -18485,7 +18485,6 @@
                 self.renderUnreadBadge();
                 self._syncAdminCacheFeedback();
                 self.render();
-                if (self._hooks.pushToast) self._hooks.pushToast("success", "Marked resolved — syncing...");
                 Promise.resolve(callFn("updateFeedbackStatus", [id, "resolved", ""], ""))
                   .then(function () {
                     var rm = self._readPendingFbMap(self._FB_RES_KEY);
@@ -18536,7 +18535,6 @@
                 self.renderUnreadBadge();
                 self._syncAdminCacheFeedback();
                 self.render();
-                if (self._hooks.pushToast) self._hooks.pushToast("info", "Deleted — syncing...");
                 Promise.resolve(callFn("deleteFeedback", [id], ""))
                   .then(function () {
                     var dm = self._readPendingFbMap(self._FB_DEL_KEY);
