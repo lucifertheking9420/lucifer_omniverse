@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.4"; window.__APP_WEB_CODE__ = 28;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.5"; window.__APP_WEB_CODE__ = 29;</script>
     <script>
       (function () {
         try {
@@ -3000,6 +3000,41 @@
         align-items: center;
         justify-content: space-between;
         gap: 8px;
+      }
+      .pp-yt-row {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        width: 100%; padding: 8px 10px; border-radius: 10px;
+        border: 1px solid rgba(255, 255, 255, 0.08); background: rgba(255, 255, 255, 0.04);
+        color: #f8fafc; font-size: 12px; font-weight: 700; cursor: pointer; text-align: left;
+      }
+      .pp-yt-row:hover { border-color: var(--accent-border); background: var(--accent-soft); }
+      .pp-yt-val {
+        font-size: 11px; font-weight: 800; color: var(--accent-text-on-tint);
+        background: var(--accent-soft); border: 1px solid var(--accent-border);
+        padding: 2px 8px; border-radius: 999px;
+      }
+      .pp-yt-sub { display: flex; flex-wrap: wrap; gap: 5px; padding: 4px 2px 6px; }
+      .pp-yt-sub.hidden { display: none; }
+      .pp-skip-pill {
+        position: absolute; right: 14px; bottom: 72px; z-index: 9;
+        display: inline-flex; align-items: center; gap: 8px;
+        padding: 8px 14px; border-radius: 999px;
+        background: rgba(11, 15, 25, 0.92); border: 1px solid var(--accent-border);
+        color: var(--accent-text-on-tint); font-size: 12px; font-weight: 800;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.6), var(--accent-glow);
+        cursor: pointer; backdrop-filter: blur(8px);
+      }
+      .pp-skip-undo {
+        background: var(--accent-soft); border: 1px solid var(--accent-border);
+        color: var(--accent-text-on-tint); border-radius: 999px;
+        padding: 2px 8px; font-size: 11px; font-weight: 800; cursor: pointer;
+      }
+      .pp-hold2x-pill {
+        position: absolute; top: 18px; left: 50%; transform: translateX(-50%); z-index: 10;
+        padding: 6px 14px; border-radius: 999px;
+        background: rgba(11, 15, 25, 0.88); border: 1px solid var(--accent-border);
+        color: var(--accent-text-on-tint); font-size: 12px; font-weight: 900;
+        pointer-events: none; letter-spacing: 0.04em;
       }
 
       .auto-next-card {
@@ -6952,6 +6987,9 @@
                 servers: (p.data && Array.isArray(p.data.servers)) ? p.data.servers : [],
               };
               if (hls && typeof hls.on === "function" && win.Hls && win.Hls.Events) {
+                if (win.OmniverseSprintModules && win.OmniverseSprintModules.PlayerPro) {
+                  win.OmniverseSprintModules.PlayerPro.attachHls(hls);
+                }
                 if (win.Hls.Events.MANIFEST_LOADED) {
                   hls.on(win.Hls.Events.MANIFEST_LOADED, function (_ev, data) {
                     if (data && data.url && !/^blob:/i.test(data.url)) win.__ACTIVE_HLS_MANIFEST_URL__ = String(data.url);
@@ -10534,6 +10572,336 @@
           };
         })();
 
+        var PlayerPro = (function () {
+          var QCAP_KEY = "omniverse_player_quality_cap_v1";
+          var AUTOSKIP_KEY = "omniverse_player_autoskip_v1";
+          var SKIP_CACHE_PREFIX = "skip:v1:";
+          var QUALITIES = [
+            { id: "auto", label: "Auto", height: 0 },
+            { id: "1080", label: "1080p", height: 1080 },
+            { id: "720", label: "720p", height: 720 },
+            { id: "480", label: "480p", height: 480 },
+            { id: "360", label: "360p", height: 360 },
+          ];
+          var SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
+          var _activeHls = null;
+          var _openSection = "";
+          var _skipIntervals = {};
+          var _skippedOnce = {};
+          var _lastUndo = null;
+          var _toastTimer = null;
+          var _moBound = false;
+          var _holdBound = false;
+
+          function isIosNative() {
+            var ua = String((win.navigator && win.navigator.userAgent) || "");
+            return /iPhone|iPad|iPod/i.test(ua);
+          }
+
+          function getQualityCap() {
+            try {
+              var v = win.localStorage && win.localStorage.getItem(QCAP_KEY);
+              if (v && ["auto", "1080", "720", "480", "360"].indexOf(v) >= 0) return v;
+            } catch (_e) {}
+            return "auto";
+          }
+
+          function setQualityCap(capId) {
+            var clean = ["auto", "1080", "720", "480", "360"].indexOf(String(capId)) >= 0 ? String(capId) : "auto";
+            try { if (win.localStorage) win.localStorage.setItem(QCAP_KEY, clean); } catch (_e) {}
+            if (win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
+              win.OmniDBCache.set("player:qcap:v1", clean, 365 * 24 * 60 * 60 * 1000);
+            }
+            if (_activeHls) applyQualityCap(_activeHls, clean);
+            return clean;
+          }
+
+          function getAutoSkip() {
+            try {
+              var v = win.localStorage && win.localStorage.getItem(AUTOSKIP_KEY);
+              if (v === "false") return false;
+            } catch (_e) {}
+            return true;
+          }
+
+          function setAutoSkip(enabled) {
+            try { if (win.localStorage) win.localStorage.setItem(AUTOSKIP_KEY, enabled ? "true" : "false"); } catch (_e) {}
+            return Boolean(enabled);
+          }
+
+          function pickMaxLevelForCap(levels, capHeight) {
+            if (!Array.isArray(levels) || !levels.length || !capHeight) return -1;
+            var bestIdx = -1;
+            var bestH = -1;
+            for (var i = 0; i < levels.length; i++) {
+              var h = Number((levels[i] && levels[i].height) || 0);
+              if (h > 0 && h <= capHeight && h >= bestH) { bestH = h; bestIdx = i; }
+            }
+            if (bestIdx >= 0) return bestIdx;
+            // If all available levels exceed the cap, choose the lowest available level
+            var lowIdx = 0;
+            var lowH = Infinity;
+            for (var j = 0; j < levels.length; j++) {
+              var lh = Number((levels[j] && levels[j].height) || Infinity);
+              if (lh < lowH) { lowH = lh; lowIdx = j; }
+            }
+            return lowIdx;
+          }
+
+          function applyQualityCap(hls, capOpt) {
+            if (!hls) return -1;
+            var capId = capOpt != null ? String(capOpt) : getQualityCap();
+            var capHeight = capId === "auto" ? 0 : Number(capId);
+            if (!capHeight) {
+              hls.autoLevelCapping = -1;
+              return -1;
+            }
+            var maxIdx = pickMaxLevelForCap(hls.levels || [], capHeight);
+            hls.autoLevelCapping = maxIdx;
+            if (maxIdx >= 0) {
+              if (hls.currentLevel > maxIdx || hls.currentLevel < 0) hls.currentLevel = maxIdx;
+              hls.loadLevel = maxIdx;
+              hls.nextLevel = maxIdx;
+            }
+            return maxIdx;
+          }
+
+          function attachHls(hls) {
+            _activeHls = hls || null;
+            if (!hls || typeof hls.on !== "function") return;
+            var enforce = function () { applyQualityCap(hls); };
+            enforce();
+            if (win.Hls && win.Hls.Events) {
+              if (win.Hls.Events.MANIFEST_PARSED) hls.on(win.Hls.Events.MANIFEST_PARSED, enforce);
+              if (win.Hls.Events.LEVEL_LOADED) hls.on(win.Hls.Events.LEVEL_LOADED, enforce);
+              if (win.Hls.Events.LEVEL_SWITCHED) hls.on(win.Hls.Events.LEVEL_SWITCHED, function (_e, data) {
+                var capId = getQualityCap();
+                if (capId === "auto") return;
+                var maxIdx = pickMaxLevelForCap(hls.levels || [], Number(capId));
+                if (maxIdx >= 0 && data && Number(data.level) > maxIdx) {
+                  hls.currentLevel = maxIdx;
+                  hls.nextLevel = maxIdx;
+                }
+              });
+            }
+          }
+
+          function skipKey(slug, ep) {
+            var s = String(slug || "ep").toLowerCase().replace(/[^a-z0-9]+/g, "_");
+            return SKIP_CACHE_PREFIX + s + ":ep" + Math.max(1, Number(ep) || 1);
+          }
+
+          function setSkipIntervals(slug, ep, intervals) {
+            var key = skipKey(slug, ep);
+            var clean = {
+              op: (intervals && intervals.op && intervals.op.end > intervals.op.start) ? { start: Number(intervals.op.start), end: Number(intervals.op.end) } : null,
+              ed: (intervals && intervals.ed && intervals.ed.end > intervals.ed.start) ? { start: Number(intervals.ed.start), end: Number(intervals.ed.end) } : null,
+              savedAt: Date.now(),
+            };
+            _skipIntervals[key] = clean;
+            if (win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
+              win.OmniDBCache.set(key, clean, 24 * 60 * 60 * 1000);
+            }
+            return clean;
+          }
+
+          function getSkipIntervals(slug, ep) {
+            var key = skipKey(slug, ep);
+            if (_skipIntervals[key]) return _skipIntervals[key];
+            if (win.OmniDBCache && typeof win.OmniDBCache.getSync === "function") {
+              var hit = win.OmniDBCache.getSync(key);
+              if (hit && hit.data) { _skipIntervals[key] = hit.data; return hit.data; }
+            }
+            return null;
+          }
+
+          function showSkipPill(label, undoFn, seekFn) {
+            var stage = doc && doc.querySelector && doc.querySelector(".watch-stage-wrap, #watch-player-overlay, #watch-player-content");
+            if (!stage || !doc.createElement) return;
+            var el = doc.getElementById("pp-skip-pill");
+            if (!el) {
+              el = doc.createElement("div");
+              el.id = "pp-skip-pill";
+              el.className = "pp-skip-pill";
+              stage.appendChild(el);
+            }
+            if (_toastTimer) { clearTimeout(_toastTimer); _toastTimer = null; }
+            if (undoFn) {
+              el.innerHTML = '<span>' + esc(label) + '</span><button id="pp-skip-undo-btn" type="button" class="pp-skip-undo">Undo</button>';
+              var ub = doc.getElementById("pp-skip-undo-btn");
+              if (ub) ub.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); undoFn(); if (el.parentNode) el.parentNode.removeChild(el); };
+              _toastTimer = setTimeout(function () { if (el && el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); }, 4500);
+              if (_toastTimer && typeof _toastTimer.unref === "function") _toastTimer.unref();
+            } else {
+              el.innerHTML = '<button id="pp-skip-manual-btn" type="button" class="pp-skip-undo" style="padding:3px 10px;">' + esc(label) + '</button>';
+              var mb = doc.getElementById("pp-skip-manual-btn");
+              if (mb) mb.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (seekFn) seekFn(); };
+            }
+          }
+
+          function checkAutoSkip(video, slug, ep) {
+            if (!video || !isFinite(video.currentTime)) return null;
+            var iv = getSkipIntervals(slug, ep);
+            if (!iv) return null;
+            var cur = Number(video.currentTime);
+            var kinds = [["op", "Intro"], ["ed", "Outro"]];
+            for (var i = 0; i < kinds.length; i++) {
+              var k = kinds[i][0];
+              var lbl = kinds[i][1];
+              var winRange = iv[k];
+              if (!winRange) continue;
+              if (cur >= winRange.start && cur < winRange.end - 1.5) {
+                var onceKey = skipKey(slug, ep) + ":" + k;
+                if (getAutoSkip() && !_skippedOnce[onceKey]) {
+                  _skippedOnce[onceKey] = true;
+                  _lastUndo = { from: cur, to: winRange.end, kind: k };
+                  video.currentTime = winRange.end;
+                  showSkipPill("Skipped " + lbl, function () { video.currentTime = cur; });
+                  return { action: "auto_skipped", kind: k, to: winRange.end };
+                }
+                showSkipPill("Skip " + lbl + " ▸", null, function () {
+                  _skippedOnce[onceKey] = true;
+                  video.currentTime = winRange.end;
+                });
+                return { action: "manual_prompt", kind: k, to: winRange.end };
+              }
+            }
+            return null;
+          }
+
+          function attachHold2x() {
+            if (_holdBound || !doc || typeof doc.addEventListener !== "function") return;
+            _holdBound = true;
+            var timer = null;
+            var holding = false;
+            var savedRate = 1;
+            var pill = null;
+            var start = function (ev) {
+              var target = ev && ev.target;
+              if (!target || typeof target.closest !== "function") return;
+              if (target.closest("#player-settings-popover, #player-controls-bar, button, select, input")) return;
+              if (!target.closest("#watch-video, .watch-stage-wrap")) return;
+              var vid = doc.getElementById("watch-video");
+              if (!vid || vid.paused) return;
+              savedRate = vid.playbackRate || 1;
+              timer = setTimeout(function () {
+                holding = true;
+                vid.playbackRate = 2;
+                var host = doc.querySelector(".watch-stage-wrap");
+                if (host && doc.createElement) {
+                  pill = doc.getElementById("pp-hold2x-pill");
+                  if (!pill) {
+                    pill = doc.createElement("div");
+                    pill.id = "pp-hold2x-pill";
+                    pill.className = "pp-hold2x-pill";
+                    pill.textContent = "2x ▸▸";
+                    host.appendChild(pill);
+                  }
+                }
+              }, 450);
+            };
+            var stop = function () {
+              if (timer) { clearTimeout(timer); timer = null; }
+              if (holding) {
+                holding = false;
+                var vid = doc.getElementById("watch-video");
+                if (vid) vid.playbackRate = savedRate;
+                if (pill && pill.parentNode) pill.parentNode.removeChild(pill);
+                pill = null;
+              }
+            };
+            doc.addEventListener("touchstart", start, { passive: true });
+            doc.addEventListener("touchend", stop, { passive: true });
+            doc.addEventListener("touchcancel", stop, { passive: true });
+            doc.addEventListener("mousedown", start, { passive: true });
+            doc.addEventListener("mouseup", stop, { passive: true });
+          }
+
+          function enhanceSettingsDrawer() {
+            var pop = doc && doc.getElementById && doc.getElementById("player-settings-popover");
+            if (!pop || pop.getAttribute("data-pp-yt") === "1") return;
+            pop.setAttribute("data-pp-yt", "1");
+            var capId = getQualityCap();
+            var capLabel = isIosNative() ? "Auto (iOS WebKit)" : (capId === "auto" ? "Auto" : capId + "p");
+            var skipOn = getAutoSkip();
+            var qSec = doc.createElement("div");
+            qSec.className = "player-settings-row";
+            qSec.innerHTML =
+              '<button id="pp-row-quality" type="button" class="pp-yt-row"><span>Quality</span><span id="pp-val-quality" class="pp-yt-val">' + esc(capLabel) + '</span></button>' +
+              '<div id="pp-sub-quality" class="pp-yt-sub' + (_openSection === "quality" ? "" : " hidden") + '">' +
+              QUALITIES.map(function (q) {
+                return '<button type="button" class="ctrl-btn ' + (capId === q.id ? "active" : "") + '" data-pp-qcap="' + q.id + '"' + (isIosNative() && q.id !== "auto" ? " disabled" : "") + '>' + esc(q.label) + '</button>';
+              }).join("") +
+              '</div>';
+            var sRow = doc.createElement("div");
+            sRow.className = "player-settings-row";
+            sRow.innerHTML =
+              '<button id="pp-row-autoskip" type="button" class="pp-yt-row"><span>Auto-Skip OP/ED</span><span id="pp-val-autoskip" class="pp-yt-val">' + (skipOn ? "ON" : "OFF") + '</span></button>';
+            pop.insertBefore(sRow, pop.firstChild);
+            pop.insertBefore(qSec, pop.firstChild);
+
+            var rq = doc.getElementById("pp-row-quality");
+            if (rq) rq.onclick = function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              _openSection = _openSection === "quality" ? "" : "quality";
+              var sq = doc.getElementById("pp-sub-quality");
+              if (sq && sq.classList) sq.classList.toggle("hidden", _openSection !== "quality");
+            };
+            pop.querySelectorAll("[data-pp-qcap]").forEach(function (b) {
+              b.onclick = function (e) {
+                if (e && e.stopPropagation) e.stopPropagation();
+                var chosen = setQualityCap(b.getAttribute("data-pp-qcap"));
+                var vl = doc.getElementById("pp-val-quality");
+                if (vl) vl.textContent = chosen === "auto" ? "Auto" : (chosen + "p");
+                pop.querySelectorAll("[data-pp-qcap]").forEach(function (x) {
+                  if (x.classList) x.classList.toggle("active", x.getAttribute("data-pp-qcap") === chosen);
+                });
+              };
+            });
+            var rs = doc.getElementById("pp-row-autoskip");
+            if (rs) rs.onclick = function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              var next = setAutoSkip(!getAutoSkip());
+              var vl = doc.getElementById("pp-val-autoskip");
+              if (vl) vl.textContent = next ? "ON" : "OFF";
+            };
+          }
+
+          function init() {
+            if (_moBound || !doc || !doc.body || typeof MutationObserver === "undefined") return;
+            _moBound = true;
+            attachHold2x();
+            var mo = new MutationObserver(enhanceSettingsDrawer);
+            mo.observe(doc.body, { childList: true, subtree: true });
+            enhanceSettingsDrawer();
+            var _skIv = setInterval(function () {
+              var vid = doc.getElementById("watch-video");
+              if (!vid || vid.paused) return;
+              var meta = win.__ACTIVE_STREAM_META__ || {};
+              checkAutoSkip(vid, meta.animeSlug || meta.title || "", meta.episode || 1);
+            }, 1000);
+            if (_skIv && typeof _skIv.unref === "function") _skIv.unref();
+          }
+
+          return {
+            QUALITIES: QUALITIES,
+            SPEEDS: SPEEDS,
+            getQualityCap: getQualityCap,
+            setQualityCap: setQualityCap,
+            getAutoSkip: getAutoSkip,
+            setAutoSkip: setAutoSkip,
+            pickMaxLevelForCap: pickMaxLevelForCap,
+            applyQualityCap: applyQualityCap,
+            attachHls: attachHls,
+            setSkipIntervals: setSkipIntervals,
+            getSkipIntervals: getSkipIntervals,
+            checkAutoSkip: checkAutoSkip,
+            enhanceSettingsDrawer: enhanceSettingsDrawer,
+            attachHold2x: attachHold2x,
+            init: init,
+          };
+        })();
+
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
@@ -10543,6 +10911,7 @@
           TasteEngine: TasteEngine,
           PullToRefresh: PullToRefresh,
           WatchHealth: WatchHealth,
+          PlayerPro: PlayerPro,
           OmniDBCache: OmniDBCache,
           NavStack: NavStack,
           showExitToast: showExitToast,
@@ -10567,6 +10936,7 @@
             wrapMobileClientDuration();
             PullToRefresh.init();
             WatchHealth.attachOnlineMonitor();
+            PlayerPro.init();
             OfflineManager.attachListener();
             OfflineManager.mountPlayerDownloadButton();
             AppUpdater.init();

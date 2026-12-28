@@ -8524,6 +8524,86 @@ test('v1.4.4 Fast parallel offline downloads (8 JS / 6 Java workers), download_m
   assert.ok(!files.has('DATA:OfflineAnime/drstone/Ep-77/download_manifest.json'), 'Checkpoint cleaned after completion');
 });
 
+test('v1.4.5 PlayerPro: enforced HLS Quality Cap (autoLevelCapping/current/load/next), OP/ED Auto-Skip once-guard + Undo, Hold-to-2x & YouTube-style drawer', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  assert.ok(html.includes('pp-yt-row') && html.includes('pp-skip-pill') && html.includes('pp-hold2x-pill'));
+
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  const stageChildren = [];
+  const stageEl = { appendChild: (el) => stageChildren.push(el), removeChild: () => {} };
+  const makeNode = (id = '') => ({
+    id, className: '', innerHTML: '', textContent: '', parentNode: stageEl,
+    style: {}, classList: { add() {}, remove() {}, toggle() {} },
+    setAttribute() {}, getAttribute: () => null, querySelectorAll: () => [],
+    insertBefore() {}, appendChild: (c) => stageChildren.push(c), removeChild() {},
+  });
+  const w = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android', onLine: true },
+    Hls: { Events: { MANIFEST_PARSED: 'mp', LEVEL_LOADED: 'll', LEVEL_SWITCHED: 'ls' } },
+    localStorage: { getItem: (k) => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: (k) => ls.delete(k) },
+    document: {
+      visibilityState: 'visible',
+      getElementById: (id) => stageChildren.find((c) => c.id === id) || null,
+      querySelector: (sel) => sel.includes('watch-stage-wrap') ? stageEl : null,
+      querySelectorAll: () => [],
+      createElement: () => makeNode('pp-skip-pill'),
+      body: { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {} },
+      addEventListener() {},
+    },
+    addEventListener() {},
+  };
+  w.window = w;
+  vm.runInNewContext(sprintMatch[1], {
+    window: w, document: w.document, localStorage: w.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const pp = w.OmniverseSprintModules.PlayerPro;
+
+  // 1. Quality Cap enforces ALL 4 hls.js fields & prevents ABR jump above cap
+  const listeners = {};
+  const fakeHls = {
+    levels: [{ height: 360 }, { height: 480 }, { height: 720 }, { height: 1080 }],
+    autoLevelCapping: -1, currentLevel: 3, loadLevel: 3, nextLevel: 3,
+    on: (ev, fn) => { listeners[ev] = fn; },
+  };
+  pp.setQualityCap('720');
+  pp.attachHls(fakeHls);
+  assert.equal(fakeHls.autoLevelCapping, 2);
+  assert.equal(fakeHls.currentLevel, 2);
+  assert.equal(fakeHls.loadLevel, 2);
+  assert.equal(fakeHls.nextLevel, 2);
+  // Simulated ABR jump to 1080p (index 3) gets immediately pulled back down to 720p (index 2)
+  listeners.ls({}, { level: 3 });
+  assert.equal(fakeHls.currentLevel, 2);
+  assert.equal(fakeHls.nextLevel, 2);
+  // Auto lifts cap back to -1
+  pp.setQualityCap('auto');
+  assert.equal(fakeHls.autoLevelCapping, -1);
+
+  // 2. OP/ED Auto-Skip seeks once per episode (loop guard) & shows manual prompt after
+  pp.setAutoSkip(true);
+  pp.setSkipIntervals('frieren', 1, { op: { start: 85, end: 175 }, ed: { start: 1320, end: 1410 } });
+  const fakeVid = { currentTime: 90, duration: 1440 };
+  const s1 = pp.checkAutoSkip(fakeVid, 'frieren', 1);
+  assert.equal(s1.action, 'auto_skipped');
+  assert.equal(s1.kind, 'op');
+  assert.equal(fakeVid.currentTime, 175);
+  // Re-entering op window does NOT auto-skip loop again
+  fakeVid.currentTime = 95;
+  const s2 = pp.checkAutoSkip(fakeVid, 'frieren', 1);
+  assert.equal(s2.action, 'manual_prompt');
+  assert.equal(fakeVid.currentTime, 95);
+  // Outro skips automatically once
+  fakeVid.currentTime = 1330;
+  const s3 = pp.checkAutoSkip(fakeVid, 'frieren', 1);
+  assert.equal(s3.action, 'auto_skipped');
+  assert.equal(s3.kind, 'ed');
+  assert.equal(fakeVid.currentTime, 1410);
+});
+
 
 
 
