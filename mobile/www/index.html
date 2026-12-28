@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.3"; window.__APP_WEB_CODE__ = 27;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.4"; window.__APP_WEB_CODE__ = 28;</script>
     <script>
       (function () {
         try {
@@ -6921,7 +6921,8 @@
               return flushed;
             });
           },
-          _DL_CONCURRENCY: 4,
+          _DL_CONCURRENCY: 8,
+          _DL_BACKOFF_CONCURRENCY: 3,
           _DL_RETRIES: 3,
           captureHls: function (hls, manifestUrl, playerObj, activeSrv) {
             try {
@@ -7168,32 +7169,82 @@
               if (!parsed.segments.length) throw new Error("No media segments found in playlist.");
               var doneCount = 0;
               var totalCount = parsed.segments.length;
+              var completedMap = {};
+              var manifestPath = folderPath + "/download_manifest.json";
+              var loadCheckpoint = function () {
+                if (typeof fsPl.readFile !== "function") return Promise.resolve();
+                return Promise.resolve(fsPl.readFile({ path: manifestPath, directory: "DATA", encoding: "utf8" }))
+                  .then(function (r) {
+                    var parsedM = JSON.parse(String((r && r.data) || "{}"));
+                    if (parsedM && Array.isArray(parsedM.completedSegments)) {
+                      parsedM.completedSegments.forEach(function (i) { completedMap[i] = true; });
+                      doneCount = Object.keys(completedMap).length;
+                    }
+                  })
+                  .catch(function () {});
+              };
+              var saveCheckpoint = function () {
+                return Promise.resolve(fsPl.writeFile({
+                  path: manifestPath,
+                  directory: "DATA",
+                  data: JSON.stringify({ completedSegments: Object.keys(completedMap).map(Number), totalSegments: totalCount, updatedAt: new Date().toISOString() }),
+                  encoding: "utf8",
+                })).catch(function () {});
+              };
+              var lastUiMs = 0;
+              var lastUiPct = -1;
+              var throttledProgress = function (pct, done, tot) {
+                var now = Date.now();
+                if (onProgress && (now - lastUiMs >= 250 || Math.abs(pct - lastUiPct) >= 2 || done === tot)) {
+                  lastUiMs = now;
+                  lastUiPct = pct;
+                  onProgress(pct, done, tot);
+                }
+              };
+              var rateLimited = false;
               var dlOne = function (url, name) {
                 return self._fetchWithRetry(url, {}, self._DL_RETRIES).then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
                   return fsPl.writeFile({ path: folderPath + "/" + name, directory: "DATA", data: self._bytesToBase64(new Uint8Array(buf)) });
+                }).catch(function (err) {
+                  var msg = String((err && err.message) || "");
+                  if (/429|timeout/i.test(msg)) rateLimited = true;
+                  throw err;
                 });
               };
-              var pre = [];
-              if (parsed.keyUrl) pre.push(dlOne(parsed.keyUrl, "key.bin"));
-              if (parsed.mapUrl) pre.push(dlOne(parsed.mapUrl, "init.mp4"));
-              return Promise.all(pre).then(function () {
+              return loadCheckpoint().then(function () {
+                var pre = [];
+                if (parsed.keyUrl) pre.push(dlOne(parsed.keyUrl, "key.bin"));
+                if (parsed.mapUrl) pre.push(dlOne(parsed.mapUrl, "init.mp4"));
+                return Promise.all(pre);
+              }).then(function () {
                 var idx = 0;
-                var worker = function () {
-                  if (idx >= totalCount) return Promise.resolve();
-                  var cur = idx++;
-                  var segName = "seg_" + String(cur).padStart(4, "0") + ".ts";
-                  return dlOne(parsed.segments[cur], segName).then(function () {
-                    doneCount += 1;
-                    if (onProgress) onProgress(Math.round((doneCount / totalCount) * 100), doneCount, totalCount);
-                    return worker();
-                  });
+                var worker = function (wId) {
+                  var next = function () {
+                    if (idx >= totalCount) return Promise.resolve();
+                    if (rateLimited && wId >= (self._DL_BACKOFF_CONCURRENCY || 3)) return Promise.resolve();
+                    var cur = idx++;
+                    if (completedMap[cur]) return next();
+                    var segName = "seg_" + String(cur).padStart(4, "0") + ".ts";
+                    return dlOne(parsed.segments[cur], segName).then(function () {
+                      completedMap[cur] = true;
+                      doneCount += 1;
+                      var pct = Math.round((doneCount / totalCount) * 100);
+                      throttledProgress(pct, doneCount, totalCount);
+                      if (doneCount % 8 === 0 || doneCount === totalCount) void saveCheckpoint();
+                      return next();
+                    });
+                  };
+                  return next();
                 };
                 var pool = [];
-                for (var w = 0; w < Math.min(self._DL_CONCURRENCY, totalCount); w++) pool.push(worker());
+                for (var w = 0; w < Math.min(self._DL_CONCURRENCY, totalCount); w++) pool.push(worker(w));
                 return Promise.all(pool);
               }).then(function () {
                 var rewritten = self.rewriteLocalPlaylist(media.text, totalCount, Boolean(parsed.keyUrl), Boolean(parsed.mapUrl));
                 return fsPl.writeFile({ path: folderPath + "/index.m3u8", directory: "DATA", data: rewritten, encoding: "utf8" })
+                  .then(function () {
+                    if (typeof fsPl.deleteFile === "function") return Promise.resolve(fsPl.deleteFile({ path: manifestPath, directory: "DATA" })).catch(function () {});
+                  })
                   .then(function () { return { format: "hls", segmentCount: totalCount, hasKey: Boolean(parsed.keyUrl), hasMap: Boolean(parsed.mapUrl) }; });
               });
             });

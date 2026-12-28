@@ -8461,6 +8461,69 @@ test('v1.4.3 Offline 4-layer resolver: proxied blob hls.js capture, EMBED server
   assert.equal(rEmbedFallback.url, masterUrl);
 });
 
+test('v1.4.4 Fast parallel offline downloads (8 JS / 6 Java workers), download_manifest.json checkpoint resume & Foreground dataSync service', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  const manifestXml = fs.readFileSync(path.join(ROOT, 'mobile/android/app/src/main/AndroidManifest.xml'), 'utf8');
+  const svcJava = fs.readFileSync(path.join(ROOT, 'mobile/android/app/src/main/java/com/lucifer/omniverse/OfflineDownloadService.java'), 'utf8');
+  const dlJava = fs.readFileSync(path.join(ROOT, 'mobile/android/app/src/main/java/com/lucifer/omniverse/OfflineDownloaderPlugin.java'), 'utf8');
+
+  // 1. Google Play compliance & Foreground Service registration
+  assert.ok(!manifestXml.includes('MANAGE_EXTERNAL_STORAGE'));
+  assert.ok(manifestXml.includes('FOREGROUND_SERVICE_DATA_SYNC'));
+  assert.ok(manifestXml.includes('POST_NOTIFICATIONS'));
+  assert.ok(manifestXml.includes('android:name=".OfflineDownloadService"'));
+  assert.ok(manifestXml.includes('android:foregroundServiceType="dataSync"'));
+  assert.ok(manifestXml.includes('android:stopWithTask="true"'));
+  assert.ok(svcJava.includes('onTaskRemoved') && svcJava.includes('cancelAllFromTaskRemoved'));
+  assert.ok(dlJava.includes('Executors.newFixedThreadPool(workers)') && dlJava.includes('download_manifest.json'));
+
+  // 2. JS OfflineManager concurrency 8 -> backoff 3, checkpoint skips finished seg_0000.ts
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const files = new Map();
+  files.set('DATA:OfflineAnime/drstone/Ep-77/download_manifest.json', JSON.stringify({ completedSegments: [0], totalSegments: 2 }));
+  const fetchedSegs = [];
+  const w = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android', onLine: true },
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    Capacitor: {
+      isNativePlatform: () => true, getPlatform: () => 'android',
+      Plugins: {
+        Filesystem: {
+          writeFile: async (o) => { files.set(`${o.directory}:${o.path}`, o.data); return {}; },
+          readFile: async (o) => { const v = files.get(`${o.directory}:${o.path}`); if (v === undefined) throw new Error('ENOENT'); return { data: v }; },
+          deleteFile: async (o) => { files.delete(`${o.directory}:${o.path}`); return {}; },
+        },
+      },
+    },
+    fetch: async (u) => {
+      fetchedSegs.push(u);
+      return { ok: true, arrayBuffer: async () => new Uint8Array([71, 64, 17, 16]).buffer };
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: { visibilityState: 'visible', getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], body: { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {} }, addEventListener() {} },
+    addEventListener() {},
+  };
+  w.window = w;
+  vm.runInNewContext(sprintMatch[1], {
+    window: w, document: w.document, localStorage: w.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error, Buffer, Uint8Array,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const om = w.OmniverseSprintModules.OfflineManager;
+  assert.equal(om._DL_CONCURRENCY, 8);
+  assert.equal(om._DL_BACKOFF_CONCURRENCY, 3);
+  await om.downloadHlsToFs(
+    { url: 'https://cdn.example/index.m3u8', format: 'hls', manifestText: '#EXTM3U\n#EXTINF:6,\nseg0.ts\n#EXTINF:6,\nseg1.ts\n#EXT-X-ENDLIST' },
+    'OfflineAnime/drstone/Ep-77',
+    () => {}
+  );
+  assert.equal(fetchedSegs.length, 1, 'Resumed download must skip checkpointed seg0.ts');
+  assert.ok(fetchedSegs[0].includes('seg1.ts'));
+  assert.ok(!files.has('DATA:OfflineAnime/drstone/Ep-77/download_manifest.json'), 'Checkpoint cleaned after completion');
+});
+
 
 
 

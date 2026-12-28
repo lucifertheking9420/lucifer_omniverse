@@ -48,9 +48,21 @@ public class OfflineDownloaderPlugin extends Plugin {
     private static final String DEFAULT_UA =
         "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
 
-    private final ExecutorService executor = Executors.newFixedThreadPool(2);
+    private final ExecutorService executor = Executors.newFixedThreadPool(4);
     private final Map<String, AtomicBoolean> cancelFlags = new ConcurrentHashMap<>();
+    private static final List<AtomicBoolean> globalCancelFlags = java.util.Collections.synchronizedList(new ArrayList<>());
     private final Object indexLock = new Object();
+    private final Object manifestLock = new Object();
+    private volatile long lastEmitMs = 0L;
+    private volatile int lastEmitPct = -1;
+
+    static void cancelAllFromTaskRemoved() {
+        synchronized (globalCancelFlags) {
+            for (AtomicBoolean f : globalCancelFlags) {
+                f.set(true);
+            }
+        }
+    }
 
     private volatile ServerSocket serverSocket;
     private volatile int serverPort = 0;
@@ -394,6 +406,8 @@ public class OfflineDownloaderPlugin extends Plugin {
 
         AtomicBoolean cancelled = new AtomicBoolean(false);
         cancelFlags.put(id, cancelled);
+        globalCancelFlags.add(cancelled);
+        OfflineDownloadService.startOrUpdate(getContext(), "Downloading " + title + " Ep " + episode + " • 0%", 0);
 
         String baseUrl = ensureLocalServer();
         JSONObject meta = new JSONObject();
@@ -416,8 +430,7 @@ public class OfflineDownloaderPlugin extends Plugin {
 
         executor.execute(() -> {
             File targetDir = new File(getRootDir(), id);
-            deleteRecursive(targetDir);
-            targetDir.mkdirs();
+            if (!targetDir.exists()) targetDir.mkdirs();
             long bytesTotal = 0;
             try {
                 // Optional cover & subtitle
@@ -444,7 +457,7 @@ public class OfflineDownloaderPlugin extends Plugin {
                 meta.put("status", "downloading");
                 upsertIndex(meta);
 
-                boolean isHls = streamUrl.toLowerCase(Locale.ROOT).contains(".m3u8");
+                boolean isHls = streamUrl.toLowerCase(Locale.ROOT).contains("m3u8") || streamUrl.toLowerCase(Locale.ROOT).contains("/proxy");
                 if (isHls) {
                     bytesTotal = downloadHls(id, streamUrl, referer, origin, ua, targetDir, cancelled, meta);
                     meta.put("mainFile", "index.m3u8");
@@ -482,6 +495,10 @@ public class OfflineDownloaderPlugin extends Plugin {
                 }
             } finally {
                 cancelFlags.remove(id);
+                globalCancelFlags.remove(cancelled);
+                if (cancelFlags.isEmpty()) {
+                    OfflineDownloadService.stop(getContext());
+                }
             }
         });
 
@@ -574,49 +591,142 @@ public class OfflineDownloaderPlugin extends Plugin {
         long totalBytes = 0;
         int totalSegs = segmentUrls.size();
         Pattern uriAttrPat = Pattern.compile("URI=\"([^\"]+)\"");
+        File manifestFile = new File(targetDir, "download_manifest.json");
+        java.util.Set<Integer> completedSet = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+        if (manifestFile.isFile()) {
+            try (FileInputStream fis = new FileInputStream(manifestFile)) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int r;
+                while ((r = fis.read(buf)) != -1) bos.write(buf, 0, r);
+                JSONObject mj = new JSONObject(bos.toString("UTF-8"));
+                JSONArray doneArr = mj.optJSONArray("completedSegments");
+                if (doneArr != null) {
+                    for (int k = 0; k < doneArr.length(); k++) {
+                        int idxDone = doneArr.optInt(k, -1);
+                        File sf = new File(targetDir, String.format(Locale.ROOT, "seg_%05d.ts", idxDone));
+                        if (idxDone >= 0 && sf.isFile() && sf.length() > 0) completedSet.add(idxDone);
+                    }
+                }
+            } catch (Exception ignored) {}
+        }
 
+        // First pass: rewrite playlist and download keys/init maps
+        List<Integer> pendingIdx = new ArrayList<>();
+        List<String> pendingUrls = new ArrayList<>();
         for (String ln : lines) {
             if (cancelled.get()) return totalBytes;
             String t = ln.trim();
             if (t.isEmpty()) continue;
             if (t.startsWith("#")) {
-                // Download encryption key or init map locally if present
                 if (t.startsWith("#EXT-X-KEY") || t.startsWith("#EXT-X-MAP")) {
                     Matcher m = uriAttrPat.matcher(t);
                     if (m.find()) {
                         String resUrl = resolveUrl(activeUrl, m.group(1));
                         String localName = t.startsWith("#EXT-X-KEY") ? ("key_" + segIdx + ".bin") : ("init_" + segIdx + ".mp4");
-                        byte[] data = fetchBytes(resUrl, referer, origin, ua);
-                        try (FileOutputStream fos = new FileOutputStream(new File(targetDir, localName))) {
-                            fos.write(data);
+                        File kf = new File(targetDir, localName);
+                        if (!kf.isFile() || kf.length() == 0) {
+                            byte[] data = fetchBytesWithRetry(resUrl, referer, origin, ua, 3);
+                            try (FileOutputStream fos = new FileOutputStream(kf)) { fos.write(data); }
+                            totalBytes += data.length;
+                        } else {
+                            totalBytes += kf.length();
                         }
-                        totalBytes += data.length;
                         t = t.replace(m.group(1), localName);
                     }
                 }
                 rewritten.append(t).append("\n");
             } else {
-                String segUrl = resolveUrl(activeUrl, t);
                 String localSeg = String.format(Locale.ROOT, "seg_%05d.ts", segIdx);
-                byte[] segBytes = fetchBytesWithRetry(segUrl, referer, origin, ua, 2);
-                try (FileOutputStream fos = new FileOutputStream(new File(targetDir, localSeg))) {
-                    fos.write(segBytes);
-                }
-                totalBytes += segBytes.length;
-                segIdx++;
                 rewritten.append(localSeg).append("\n");
-                int pct = (int) Math.min(99, (segIdx * 100L) / totalSegs);
-                try {
-                    meta.put("percent", pct);
-                    meta.put("bytesDownloaded", totalBytes);
-                    meta.put("totalBytes", totalBytes);
-                } catch (Exception ignored) {}
-                emitProgress(id, "downloading", pct, totalBytes, totalBytes, "");
+                if (completedSet.contains(segIdx)) {
+                    totalBytes += new File(targetDir, localSeg).length();
+                } else {
+                    pendingIdx.add(segIdx);
+                    pendingUrls.add(resolveUrl(activeUrl, t));
+                }
+                segIdx++;
             }
         }
 
-        try (FileOutputStream fos = new FileOutputStream(new File(targetDir, "index.m3u8"))) {
-            fos.write(rewritten.toString().getBytes(StandardCharsets.UTF_8));
+        // Parallel segment pool (6 workers, adaptive backoff on 429/timeout, 3 retries)
+        final java.util.concurrent.atomic.AtomicInteger doneCounter = new java.util.concurrent.atomic.AtomicInteger(completedSet.size());
+        final java.util.concurrent.atomic.AtomicLong byteCounter = new java.util.concurrent.atomic.AtomicLong(totalBytes);
+        final java.util.concurrent.atomic.AtomicInteger cursor = new java.util.concurrent.atomic.AtomicInteger(0);
+        final java.util.concurrent.atomic.AtomicBoolean rateLimited = new java.util.concurrent.atomic.AtomicBoolean(false);
+        final java.util.concurrent.atomic.AtomicReference<Exception> firstErr = new java.util.concurrent.atomic.AtomicReference<>(null);
+        int workers = Math.min(6, Math.max(1, pendingIdx.size()));
+        ExecutorService segPool = Executors.newFixedThreadPool(workers);
+        java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(workers);
+        final String notifPrefix = "Downloading " + meta.optString("title", "Episode") + " Ep " + meta.optInt("episode", 1) + " • ";
+
+        for (int w = 0; w < workers; w++) {
+            final int workerId = w;
+            segPool.execute(() -> {
+                try {
+                    while (!cancelled.get() && firstErr.get() == null) {
+                        if (rateLimited.get() && workerId >= 3) {
+                            try { Thread.sleep(250); } catch (InterruptedException ie) { break; }
+                        }
+                        int pos = cursor.getAndIncrement();
+                        if (pos >= pendingIdx.size()) break;
+                        int sIdx = pendingIdx.get(pos);
+                        String sUrl = pendingUrls.get(pos);
+                        File outF = new File(targetDir, String.format(Locale.ROOT, "seg_%05d.ts", sIdx));
+                        byte[] segBytes;
+                        try {
+                            segBytes = fetchBytesWithRetry(sUrl, referer, origin, ua, 3);
+                        } catch (IOException ex) {
+                            if (String.valueOf(ex.getMessage()).contains("429") || String.valueOf(ex.getMessage()).toLowerCase(Locale.ROOT).contains("timeout")) {
+                                rateLimited.set(true);
+                            }
+                            throw ex;
+                        }
+                        try (FileOutputStream fos = new FileOutputStream(outF)) {
+                            fos.write(segBytes);
+                        }
+                        completedSet.add(sIdx);
+                        int finished = doneCounter.incrementAndGet();
+                        long bNow = byteCounter.addAndGet(segBytes.length);
+                        int pct = (int) Math.min(99, (finished * 100L) / totalSegs);
+                        long nowMs = System.currentTimeMillis();
+                        if (nowMs - lastEmitMs >= 250 || Math.abs(pct - lastEmitPct) >= 2 || finished == totalSegs) {
+                            lastEmitMs = nowMs;
+                            lastEmitPct = pct;
+                            try {
+                                meta.put("percent", pct);
+                                meta.put("bytesDownloaded", bNow);
+                                meta.put("totalBytes", bNow);
+                            } catch (Exception ignored) {}
+                            emitProgress(id, "downloading", pct, bNow, bNow, "");
+                            OfflineDownloadService.startOrUpdate(getContext(), notifPrefix + pct + "%", pct);
+                            synchronized (manifestLock) {
+                                try (FileOutputStream mfos = new FileOutputStream(manifestFile)) {
+                                    JSONObject mj = new JSONObject();
+                                    mj.put("completedSegments", new JSONArray(completedSet));
+                                    mj.put("totalSegments", totalSegs);
+                                    mfos.write(mj.toString().getBytes(StandardCharsets.UTF_8));
+                                } catch (Exception ignored) {}
+                            }
+                        }
+                    }
+                } catch (Exception e) {
+                    firstErr.compareAndSet(null, e);
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+        latch.await();
+        segPool.shutdownNow();
+        if (firstErr.get() != null && !cancelled.get()) throw firstErr.get();
+        totalBytes = byteCounter.get();
+
+        if (!cancelled.get()) {
+            try (FileOutputStream fos = new FileOutputStream(new File(targetDir, "index.m3u8"))) {
+                fos.write(rewritten.toString().getBytes(StandardCharsets.UTF_8));
+            }
+            if (manifestFile.exists()) manifestFile.delete();
         }
         return totalBytes;
     }
