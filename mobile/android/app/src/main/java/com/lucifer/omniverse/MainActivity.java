@@ -52,6 +52,7 @@ public class MainActivity extends BridgeActivity {
     private volatile int currentBottomInsetDp = 0;
     private volatile boolean statusBarVisible = true;
     private volatile boolean insetsMeasured = false;
+    private volatile boolean offlineAssetFallbackLoaded = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -107,6 +108,11 @@ public class MainActivity extends BridgeActivity {
             webView.addJavascriptInterface(new OmniverseGoogleAuthBridge(this, webView), "OmniverseGoogleAuth");
             webView.setWebChromeClient(new FullscreenBridgeWebChromeClient(this.bridge, this));
             this.bridge.setWebViewClient(new OmniverseWebViewClient(this.bridge, this));
+
+            if (!isNetworkConnected()) {
+                webView.stopLoading();
+                webView.loadUrl("https://" + LIVE_APP_HOST + "/lucifer_omniverse/");
+            }
 
             setupWindowInsetsSync(webView);
         }
@@ -409,7 +415,8 @@ public class MainActivity extends BridgeActivity {
             if (request != null && request.isForMainFrame() && request.getUrl() != null) {
                 Uri uri = request.getUrl();
                 String host = uri.getHost() != null ? uri.getHost().toLowerCase(Locale.ROOT) : "";
-                if (LIVE_APP_HOST.equals(host)) {
+                if (LIVE_APP_HOST.equals(host) && !((MainActivity) activity).offlineAssetFallbackLoaded) {
+                    ((MainActivity) activity).offlineAssetFallbackLoaded = true;
                     view.getSettings().setCacheMode(WebSettings.LOAD_CACHE_ONLY);
                     view.loadUrl("file:///android_asset/public/index.html");
                     return;

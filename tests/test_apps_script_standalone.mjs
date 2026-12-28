@@ -9070,6 +9070,8 @@ test('v1.4.11 Offline launch with rejected fetch & short-circuit local episode o
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const mainJava = fs.readFileSync(path.join(ROOT, 'mobile/android/app/src/main/java/com/lucifer/omniverse/MainActivity.java'), 'utf8');
   assert.ok(mainJava.includes('LOAD_CACHE_ELSE_NETWORK'), 'MainActivity must enable cache mode when offline');
+  assert.ok(mainJava.includes('webView.stopLoading()'), 'MainActivity must restart initial offline load after setting cache mode & WebViewClient');
+  assert.ok(mainJava.includes('offlineAssetFallbackLoaded'), 'MainActivity must guard fallback asset load against loops');
   assert.ok(mainJava.includes('file:///android_asset/public/index.html'), 'MainActivity must fall back to local bundle on main-frame error');
   assert.ok(html.includes('tryOpenLocalFirst?.(state.player,this,false)'), 'PlayerEngine.loadEpisode must short-circuit to local episode before watchResolveEpisode');
 
