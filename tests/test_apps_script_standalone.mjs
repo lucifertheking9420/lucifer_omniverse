@@ -8401,8 +8401,8 @@ test('v1.4.3 Offline 4-layer resolver: proxied blob hls.js capture, EMBED server
       const inner = new URL(u).searchParams.get('url') || u;
       if (inner.includes('master.m3u8')) return { ok: true, headers: { get: () => 'application/vnd.apple.mpegurl' }, text: async () => masterText };
       if (inner.includes('720/index.m3u8')) return { ok: true, headers: { get: () => 'application/vnd.apple.mpegurl' }, text: async () => media720 };
-      if (inner.includes('k.key')) return { ok: true, headers: { get: () => 'application/octet-stream' }, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer };
-      return { ok: true, headers: { get: () => 'video/mp2t' }, arrayBuffer: async () => new Uint8Array([71, 64, 17, 16]).buffer };
+      if (inner.includes('k.key')) return { ok: true, headers: { get: () => 'application/octet-stream' }, arrayBuffer: async () => new Uint8Array(16).buffer };
+      return { ok: true, headers: { get: () => 'video/mp2t' }, arrayBuffer: async () => { const u = new Uint8Array(188); u[0] = 71; u[1] = 64; u[2] = 17; return u.buffer; } };
     },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     document: {
@@ -8451,7 +8451,7 @@ test('v1.4.3 Offline 4-layer resolver: proxied blob hls.js capture, EMBED server
   const m3u8Loaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/m.dat' }, {}, { onSuccess: res, onError: rej }));
   assert.ok(m3u8Loaded.data.includes('#EXTM3U'));
   const segLoaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/s0000.dat' }, {}, { onSuccess: res, onError: rej }));
-  assert.equal(segLoaded.data.byteLength, 4);
+  assert.equal(segLoaded.data.byteLength, 188);
 
   // 4. Silent multi-server fallback when Download triggered from EMBED server (no active HLS URL)
   w.__ACTIVE_HLS_MANIFEST_URL__ = '';
@@ -8482,7 +8482,7 @@ test('v1.4.4 Fast parallel offline downloads (8 JS / 6 Java workers), download_m
   const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
   const files = new Map();
   files.set('DATA:OfflineAnime/drstone/Ep-77/download_manifest.json', JSON.stringify({ completedSegments: [0], totalSegments: 2 }));
-  files.set('DATA:OfflineAnime/drstone/Ep-77/s0000.dat', Buffer.from([0x47, 0x40, 0x11, 0x22]).toString('base64'));
+  files.set('DATA:OfflineAnime/drstone/Ep-77/s0000.dat', Buffer.alloc(188, 0x47).toString('base64'));
   const fetchedSegs = [];
   const w = {
     location: { href: 'https://localhost/', search: '', hash: '' },
@@ -8501,7 +8501,7 @@ test('v1.4.4 Fast parallel offline downloads (8 JS / 6 Java workers), download_m
     },
     fetch: async (u) => {
       fetchedSegs.push(u);
-      return { ok: true, arrayBuffer: async () => new Uint8Array([71, 64, 17, 16]).buffer };
+      return { ok: true, arrayBuffer: async () => { const u = new Uint8Array(188); u[0] = 71; u[1] = 64; u[2] = 17; return u.buffer; } };
     },
     localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     document: { visibilityState: 'visible', getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], body: { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {} }, addEventListener() {} },
@@ -8995,7 +8995,8 @@ test('v1.4.9 App-only sandboxed chunks (chunk_0000.bin + meta.json), Dr. Stone t
   const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
   const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
   const files = new Map();
-  const rawSeg = new Uint8Array([0x47, 0x40, 0x11, 0x22, 0x33, 0x44]); // MPEG-TS sync byte 0x47
+  const rawSeg = new Uint8Array(188);
+  rawSeg[0] = 0x47; rawSeg[1] = 0x40; rawSeg[2] = 0x11; rawSeg[3] = 0x22; rawSeg[4] = 0x33; rawSeg[5] = 0x44;
   const makeCtx = (ls, online) => {
     const w = {
       location: { href: 'https://localhost/', search: '', hash: '' },

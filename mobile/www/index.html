@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.15"; window.__APP_WEB_CODE__ = 39;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.16"; window.__APP_WEB_CODE__ = 40;</script>
     <script>
       (function () {
         try {
@@ -8030,6 +8030,108 @@
             }
             return out.join("\n");
           },
+          writeOfflineBinary: function (path, arrayBuffer) {
+            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            if (!fsPl || typeof fsPl.writeFile !== "function") {
+              return Promise.reject(new Error("Filesystem plugin unavailable for binary write."));
+            }
+            var u8 = arrayBuffer instanceof Uint8Array
+              ? arrayBuffer
+              : (arrayBuffer && arrayBuffer.buffer ? new Uint8Array(arrayBuffer.buffer, arrayBuffer.byteOffset || 0, arrayBuffer.byteLength || 0) : new Uint8Array(arrayBuffer || 0));
+            // Chunked Base64 loop (avoids call-stack overflow on large segments); NO encoding field, NO data: prefix
+            var pureB64 = String(this._bytesToBase64(u8)).replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
+            return Promise.resolve(fsPl.writeFile({ path: path, directory: "DATA", data: pureB64 }));
+          },
+          readOfflineBinary: function (path) {
+            var self = this;
+            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            if (!fsPl || typeof fsPl.readFile !== "function") {
+              return Promise.reject(new Error("Filesystem plugin unavailable for binary read."));
+            }
+            return Promise.resolve(fsPl.readFile({ path: path, directory: "DATA" }))
+              .then(function (res) {
+                var val = res ? res.data : null;
+                if (val && typeof val === "object" && typeof val.arrayBuffer === "function") {
+                  return val.arrayBuffer();
+                }
+                if (val instanceof ArrayBuffer) return val;
+                if (typeof val === "string") {
+                  var clean = val.replace(/^data:[^,]+,/, "").replace(/\s+/g, "");
+                  var bytes = self._base64ToBytes(clean);
+                  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+                }
+                throw new Error("Unsupported offline binary data type for " + path);
+              });
+          },
+          createZeroNetOfflineHlsLoader: function (epId, inMemoryM3u8, fileMap) {
+            var self = this;
+            var prefix = "https://offline.lucifer.local/" + epId + "/";
+            return function OfflineHlsLoader(_config) {
+              this.context = null;
+              this.stats = {
+                aborted: false,
+                loaded: 0,
+                retry: 0,
+                total: 0,
+                chunkCount: 0,
+                bwEstimate: 0,
+                loading: { start: 0, first: 0, end: 0 },
+                parsing: { start: 0, end: 0 },
+                buffering: { start: 0, first: 0, end: 0 },
+              };
+              this.abort = function () { this.stats.aborted = true; };
+              this.destroy = function () {};
+              this.getCacheAge = function () { return null; };
+              this.getResponseHeader = function () { return null; };
+              this.load = function (context, _cfg, callbacks) {
+                var ldr = this;
+                ldr.context = context;
+                var now0 = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
+                ldr.stats.loading.start = now0;
+                Promise.resolve().then(function () {
+                  if (ldr.stats.aborted) return;
+                  var url = String((context && context.url) || "");
+                  var isManifest =
+                    /\/index\.m3u8(\?|$)/i.test(url) ||
+                    (context && (context.type === "manifest" || context.type === "level"));
+                  if (isManifest) {
+                    var nowM = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
+                    ldr.stats.loaded = inMemoryM3u8.length;
+                    ldr.stats.total = inMemoryM3u8.length;
+                    ldr.stats.loading.first = nowM;
+                    ldr.stats.loading.end = nowM;
+                    if (callbacks && callbacks.onSuccess) {
+                      callbacks.onSuccess({ url: url, data: inMemoryM3u8 }, ldr.stats, context, null);
+                    }
+                    return;
+                  }
+                  var relName = url.indexOf(prefix) === 0
+                    ? url.slice(prefix.length).split("?")[0]
+                    : url.split("?")[0].split("/").pop();
+                  var diskPath = (fileMap && typeof fileMap.get === "function") ? fileMap.get(relName) : "";
+                  if (!diskPath) {
+                    throw new Error("Offline asset not mapped: " + relName);
+                  }
+                  return self.readOfflineBinary(diskPath).then(function (buf) {
+                    if (ldr.stats.aborted) return;
+                    var now1 = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
+                    ldr.stats.loaded = buf.byteLength;
+                    ldr.stats.total = buf.byteLength;
+                    ldr.stats.loading.first = now1;
+                    ldr.stats.loading.end = now1;
+                    if (callbacks && callbacks.onSuccess) {
+                      callbacks.onSuccess({ url: url, data: buf }, ldr.stats, context, null);
+                    }
+                  });
+                }).catch(function (err) {
+                  if (ldr.stats.aborted) return;
+                  if (callbacks && callbacks.onError) {
+                    callbacks.onError({ code: 404, text: (err && err.message) || "Offline read failed" }, context, null, ldr.stats);
+                  }
+                });
+              };
+            };
+          },
           _bytesToBase64: function (u8) {
             var bin = "";
             for (var i = 0; i < u8.length; i += 0x8000) {
@@ -8167,21 +8269,14 @@
               var chunkChecksums = {};
               var validateMediaBytes = function (rawBytes, name) {
                 if (!rawBytes || !rawBytes.length) throw new Error("Empty segment received for " + name);
-                if (name === "k.dat") return true;
-                // Reject HTML/JSON error pages disguised as HTTP 200
-                if (rawBytes.length >= 4 && rawBytes[0] === 0x3c) {
-                  var head = String.fromCharCode(rawBytes[0], rawBytes[1], rawBytes[2], rawBytes[3]).toLowerCase();
-                  if (head.indexOf("<!do") === 0 || head.indexOf("<htm") === 0 || head.indexOf("<?xm") === 0) {
-                    throw new Error("Invalid media body (HTML) received for " + name);
-                  }
+                if (name.indexOf("k_") === 0 || name === "k.dat") return true;
+                if (rawBytes.length < 64) {
+                  throw new Error("Truncated segment (" + rawBytes.length + " bytes) for " + name);
                 }
-                if (rawBytes.length >= 12) {
-                  var isTs = rawBytes[0] === 0x47;
-                  var box = String.fromCharCode(rawBytes[4], rawBytes[5], rawBytes[6], rawBytes[7]);
-                  var isFmp4 = box === "ftyp" || box === "moof" || box === "styp" || box === "sidx" || box === "mdat";
-                  if (!isTs && !isFmp4 && name !== "i.dat") {
-                    throw new Error("Unsupported or corrupted media segment: " + name);
-                  }
+                // Never reject for missing 0x47 (AES-128 encrypted segments are valid); only reject HTML/doctype error bodies
+                var head = String.fromCharCode(rawBytes[0], rawBytes[1], rawBytes[2], rawBytes[3], rawBytes[4] || 32, rawBytes[5] || 32, rawBytes[6] || 32, rawBytes[7] || 32).toLowerCase();
+                if (/^\s*(<!doctype|<html)/i.test(head)) {
+                  throw new Error("Invalid media body (HTML error page) received for " + name);
                 }
                 return true;
               };
@@ -8192,9 +8287,7 @@
                   totalBytes += rawBytes.length;
                   chunkSizes[name] = rawBytes.length;
                   chunkChecksums[name] = self._fnv1aHex(rawBytes);
-                  var cleanB64 = String(self._bytesToBase64(rawBytes)).replace(/^data:[^,]+,/, "");
-                  // Write pure raw Base64 with NO encoding field & NO XOR scrambling (Directory.Data is app-private)
-                  return fsPl.writeFile({ path: folderPath + "/" + name, directory: "DATA", data: cleanB64 });
+                  return self.writeOfflineBinary(folderPath + "/" + name, rawBytes);
                 }).catch(function (err) {
                   var msg = String((err && err.message) || "");
                   if (/429|timeout/i.test(msg)) rateLimited = true;
@@ -8270,11 +8363,12 @@
                   savedAt: new Date().toISOString(),
                 };
                 var verifySeg0 = (typeof fsPl.readFile === "function")
-                  ? Promise.resolve(fsPl.readFile({ path: folderPath + "/s0000.dat", directory: "DATA" }))
-                      .then(function (sr) {
-                        var b = self._base64ToBytes(String((sr && sr.data) || "").replace(/^data:[^,]+,/, ""));
-                        if (!b.length) throw new Error("Segment 0 readback verification failed (empty).");
-                      })
+                  ? self.readOfflineBinary(folderPath + "/s0000.dat").then(function (rb) {
+                      var expectedLen = Number(chunkSizes["s0000.dat"] || 0);
+                      if (!rb || !rb.byteLength || (expectedLen > 0 && rb.byteLength !== expectedLen)) {
+                        throw new Error("Segment 0 round-trip mismatch: got " + (rb ? rb.byteLength : 0) + ", expected " + expectedLen);
+                      }
+                    })
                   : Promise.resolve();
                 return verifySeg0
                   .then(function () {
@@ -8634,11 +8728,11 @@
             });
 
             var attachHlsWithErrors = function (srcUrl, cfgExtra) {
-              var hlsCfg = Object.assign({ enableWorker: false }, cfgExtra || {});
+              var hlsCfg = Object.assign({ enableWorker: false, lowLatencyMode: false }, cfgExtra || {});
               var hls = new win.Hls(hlsCfg);
               if (playerState) playerState.hlsInstance = hls;
-              hls.loadSource(srcUrl);
               hls.attachMedia(video);
+              hls.loadSource(srcUrl);
               if (win.Hls.Events && win.Hls.Events.MANIFEST_PARSED) {
                 hls.on(win.Hls.Events.MANIFEST_PARSED, function () {
                   if (savedSt && savedSt.currentTime > 2 && (!playerState.pendingSeekTime || playerState.pendingSeekTime <= 0)) {
@@ -8651,7 +8745,9 @@
                 hls.on(win.Hls.Events.ERROR, function (_ev, errData) {
                   if (!errData || !errData.fatal) return;
                   var code = (errData.response && errData.response.code) ? errData.response.code : 0;
-                  showErr("Offline playback error [stage=hls, details=" + (errData.details || "unknown") + (code ? (", status=" + code) : "") + "].");
+                  var reason = errData.reason ? (", reason=" + errData.reason) : "";
+                  var eUrl = (errData.context && errData.context.url) ? (", url=" + errData.context.url) : "";
+                  showErr("Offline playback error [stage=hls, details=" + (errData.details || "unknown") + reason + (code ? (", status=" + code) : "") + eUrl + "].");
                 });
               }
             };
@@ -8674,36 +8770,42 @@
               showErr("Offline storage plugin unavailable [stage=fs_init].");
               return true;
             }
+            // Path B: 100% Zero-Network Virtual-Origin OfflineHlsLoader (ZERO XHR, fetch, blob:, or _capacitor_file_)
             void Promise.resolve(fsPl.readFile({ path: folderPath + "/" + playlistFile, directory: "DATA", encoding: "utf8" }))
               .then(function (pRes) {
                 var rawM3u8 = String((pRes && pRes.data) || "");
-                if (rawM3u8.trim().indexOf("#EXTM3U") !== 0) {
+                var trimmed = rawM3u8.trim();
+                if (trimmed.indexOf("#EXTM3U") !== 0) {
                   throw new Error("Playlist invalid or missing [stage=read_manifest, file=" + playlistFile + "].");
                 }
-                return self.buildOfflineBlobManifest(rawM3u8, folderPath);
-              })
-              .then(function (built) {
-                self._revokeActiveBlob();
-                var fLoader = self.createOfflineFallbackLoader(folderPath, fsPl, built.reverseMap);
-                var seg0Url = built.urlMap["s0000.dat"] || "";
-                // Self-test probe on s0000.dat via convertFileSrc before picking fast vs fLoader path
-                var probe = (seg0Url && typeof win.fetch === "function")
-                  ? Promise.resolve(win.fetch(seg0Url))
-                      .then(function (r) { return (r && r.ok) ? r.arrayBuffer() : null; })
-                      .then(function (b) { return Boolean(b && b.byteLength > 100); })
-                      .catch(function () { return false; })
-                  : Promise.resolve(false);
-                return probe.then(function (fastOk) {
-                  var blob = (typeof win.Blob === "function")
-                    ? new win.Blob([built.manifest], { type: "application/vnd.apple.mpegurl" })
-                    : null;
-                  var srcUrl = (blob && win.URL && typeof win.URL.createObjectURL === "function")
-                    ? win.URL.createObjectURL(blob)
-                    : ("offline://local/" + playlistFile);
-                  if (srcUrl.indexOf("blob:") === 0) self._activeBlobUrl = srcUrl;
-                  var cfgExtra = { loader: fLoader, fLoader: fLoader };
-                  if (srcUrl.indexOf("blob:") !== 0) cfgExtra.pLoader = fLoader;
-                  attachHlsWithErrors(srcUrl, cfgExtra);
+                var lines = trimmed.split(/\r?\n/);
+                var fileMap = new Map();
+                var segCount = 0;
+                lines.forEach(function (ln) {
+                  var t = ln.trim();
+                  if (!t) return;
+                  var m = t.match(/URI="([^"]+)"/i);
+                  if (m && m[1]) {
+                    var uriName = String(m[1]).split("?")[0].split("/").pop();
+                    if (uriName) fileMap.set(uriName, folderPath + "/" + uriName);
+                  } else if (t.charAt(0) !== "#") {
+                    var segName = t.split("?")[0].split("/").pop();
+                    if (segName) {
+                      fileMap.set(segName, folderPath + "/" + segName);
+                      segCount += 1;
+                    }
+                  }
+                });
+                if (segCount < 1) {
+                  throw new Error("Playlist contains zero segments [stage=read_manifest, file=" + playlistFile + "].");
+                }
+                var epId = self.asciiSlug(srv.key || (folderPath.replace(/[^a-z0-9]+/gi, "_")));
+                var virtualUrl = "https://offline.lucifer.local/" + epId + "/index.m3u8";
+                var LoaderCls = self.createZeroNetOfflineHlsLoader(epId, trimmed, fileMap);
+                attachHlsWithErrors(virtualUrl, {
+                  loader: LoaderCls,
+                  pLoader: LoaderCls,
+                  fLoader: LoaderCls,
                 });
               })
               .catch(function (err) {
