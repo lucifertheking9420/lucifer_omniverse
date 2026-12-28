@@ -8434,23 +8434,23 @@ test('v1.4.3 Offline 4-layer resolver: proxied blob hls.js capture, EMBED server
   // 2. Master -> 720p media + #EXT-X-KEY + segment download + local index.m3u8 rewrite
   const progress = [];
   const dlInfo = await om.downloadHlsToFs(r1, 'OfflineAnime/frieren/Ep-3', (pct, d, tot) => progress.push(`${pct}:${d}/${tot}`));
-  assert.equal(dlInfo.format, 'hls');
+  assert.equal(dlInfo.format, 'hls_dat');
   assert.equal(dlInfo.segmentCount, 2);
   assert.equal(dlInfo.hasKey, true);
   assert.ok(fetched.every((u) => u.startsWith(proxyBase)), 'All variant/key/segment fetches must stay on proxy URL');
-  const rewritten = files.get('DATA:OfflineAnime/frieren/Ep-3/index.m3u8');
-  assert.ok(rewritten.includes('URI="key.bin"'));
-  assert.ok(rewritten.includes('chunk_0000.bin') && rewritten.includes('chunk_0001.bin'));
-  assert.ok(files.has('DATA:OfflineAnime/frieren/Ep-3/key.bin'));
+  const rewritten = files.get('DATA:OfflineAnime/frieren/Ep-3/m.dat');
+  assert.ok(rewritten.includes('URI="k.dat"'));
+  assert.ok(rewritten.includes('s0000.dat') && rewritten.includes('s0001.dat'));
+  assert.ok(files.has('DATA:OfflineAnime/frieren/Ep-3/k.dat'));
   assert.ok(files.has('DATA:OfflineAnime/frieren/Ep-3/meta.json'));
   assert.equal(progress.at(-1), '100:2/2');
 
-  // 3. Custom offline hls.js loader reads index.m3u8 & XOR-unwraps opaque .bin chunk from Directory.Data
+  // 3. Custom offline hls.js loader reads m.dat & s0000.dat from Directory.Data
   const Loader = om.createOfflineFsLoader('OfflineAnime/frieren/Ep-3');
   const loaderInst = new Loader();
-  const m3u8Loaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/index.m3u8' }, {}, { onSuccess: res, onError: rej }));
+  const m3u8Loaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/m.dat' }, {}, { onSuccess: res, onError: rej }));
   assert.ok(m3u8Loaded.data.includes('#EXTM3U'));
-  const segLoaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/chunk_0000.bin' }, {}, { onSuccess: res, onError: rej }));
+  const segLoaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/s0000.dat' }, {}, { onSuccess: res, onError: rej }));
   assert.equal(segLoaded.data.byteLength, 4);
 
   // 4. Silent multi-server fallback when Download triggered from EMBED server (no active HLS URL)
@@ -8946,7 +8946,7 @@ test('v1.4.8 Offline Cold Boot & DownloadsIndex: Coming Soon gate, instant Watch
     folderPath: 'OfflineAnime/dr_stone/Ep-77', format: 'hls', duration: 1440,
   });
   assert.ok(wlRefreshCount >= 1, 'Watchlist UI must refresh instantaneously on download completion');
-  assert.equal(fsWrites, 1, 'episode_state.json must flush to Directory.Data');
+  assert.equal(fsWrites, 2, 'episode_state.json and master OfflineAnime/index.json must flush to Directory.Data');
   assert.equal(om1.hasDownloaded('Dr. Stone', 77, 'sub'), true);
   assert.equal(om1.isRecordDownloaded({ name: 'Dr. Stone', row_number: 12 }), true);
 
@@ -9035,21 +9035,23 @@ test('v1.4.9 App-only sandboxed chunks (chunk_0000.bin + meta.json), Dr. Stone t
     return w;
   };
 
-  // 1. Download writes obfuscated chunk_0000.bin + meta.json
+  // 1. Download writes opaque sandboxed s0000.dat + m.dat + meta.json inside Directory.Data
   const ls1 = new Map();
   const w1 = makeCtx(ls1, true);
   const om1 = w1.OmniverseSprintModules.OfflineManager;
   const folder = 'OfflineAnime/dr_stone/Ep-77';
   const meta = await om1.downloadHlsToFs({ url: 'https://cdn.example/master.m3u8', format: 'hls', manifestText: '#EXTM3U\n#EXTINF:6,\nhttps://cdn.example/s0.ts\n#EXT-X-ENDLIST' }, folder);
-  assert.equal(meta.obfuscated, true);
+  assert.equal(meta.format, 'hls_dat');
+  assert.equal(meta.sandboxed, true);
   assert.equal(meta.segmentCount, 1);
   assert.equal(meta.totalBytes, rawSeg.length);
-  const onDisk = Buffer.from(files.get(`DATA:${folder}/chunk_0000.bin`), 'base64');
-  assert.notEqual(onDisk[0], 0x47, 'Opaque chunk on disk must be obfuscated (not raw MPEG-TS)');
+  assert.ok(files.has(`DATA:${folder}/s0000.dat`), 'opaque s0000.dat must exist in Directory.Data');
+  assert.ok(files.has(`DATA:${folder}/m.dat`), 'rewritten m.dat playlist must exist in Directory.Data');
   assert.ok(files.has(`DATA:${folder}/meta.json`), 'meta.json must be flushed');
-  await om1.registerCompletedDownload({ title: 'Dr. STONE: SCIENCE FUTURE Cour 2', episode: 77, audioMode: 'sub', folderPath: folder, segmentCount: 1, totalBytes: rawSeg.length });
+  await om1.registerCompletedDownload({ title: 'Dr. STONE: SCIENCE FUTURE Cour 2', episode: 77, audioMode: 'sub', folderPath: folder, format: 'hls_dat', segmentCount: 1, totalBytes: rawSeg.length });
+  assert.ok(files.has('DATA:OfflineAnime/index.json'), 'master OfflineAnime/index.json must be flushed');
 
-  // 2. Simulate force-close + wiped localStorage -> offline cold boot reconciles from Directory.Data
+  // 2. Simulate force-close + wiped localStorage -> offline cold boot reconciles from OfflineAnime/index.json / Directory.Data
   const lsEmpty = new Map();
   const w2 = makeCtx(lsEmpty, false);
   const om2 = w2.OmniverseSprintModules.OfflineManager;
@@ -9059,10 +9061,10 @@ test('v1.4.9 App-only sandboxed chunks (chunk_0000.bin + meta.json), Dr. Stone t
   assert.equal(om2.hasDownloaded('Dr. Stone', 77, 'sub'), true, 'Title variant must match canonical key');
   assert.equal(om2.isRecordDownloaded({ name: 'Dr. Stone (DUB)' }), true, 'Watchlist Downloaded filter must match season/title variant');
 
-  // 3. Offline hls.js loader decodes obfuscated chunk_0000.bin back to exact original MPEG-TS bytes
+  // 3. Offline hls.js loader reads s0000.dat bytes accurately
   const Loader = om2.createOfflineFsLoader(folder);
   const inst = new Loader();
-  const decoded = await new Promise((res, rej) => inst.load({ url: 'offline://local/chunk_0000.bin' }, {}, { onSuccess: res, onError: rej }));
+  const decoded = await new Promise((res, rej) => inst.load({ url: 'offline://local/s0000.dat' }, {}, { onSuccess: res, onError: rej }));
   assert.deepEqual([...new Uint8Array(decoded.data)], [...rawSeg]);
 });
 

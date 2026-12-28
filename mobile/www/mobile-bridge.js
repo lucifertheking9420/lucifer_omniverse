@@ -1054,6 +1054,7 @@
   // Start hydrating native Preferences immediately on load
   (function runOneTimeStaleTabCacheCleanup() {
     try {
+      if (global && global.navigator && global.navigator.onLine === false) return;
       var ls = global && global.localStorage;
       if (!ls || ls.getItem('omniverse_auth_route_reset_v2') === '1') return;
       // Preserve /exec, proxy URL, PROXY_TOKEN, and TMDB_API_KEY strictly untouched

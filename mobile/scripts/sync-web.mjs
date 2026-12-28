@@ -98,11 +98,11 @@ export function buildMobileHtml(rawHtml) {
     'mobile default status-bar-height CSS fallback'
   );
 
-  // 2. Inject mobile-bridge.js before hls.js & core modules
+  // 2. Inject mobile-bridge.js before locally bundled vendor hls.js & core modules
   html = replaceOnce(
     html,
     '    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>',
-    '    <script src="./mobile-bridge.js?v=ios-native-v2"></script>\n    <script src="https://cdn.jsdelivr.net/npm/hls.js@1/dist/hls.min.js" async></script>',
+    '    <script src="./mobile-bridge.js?v=ios-native-v2"></script>\n    <script src="./vendor/hls.min.js" defer></script>',
     'mobile-bridge script tag'
   );
 
