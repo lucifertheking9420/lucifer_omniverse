@@ -477,7 +477,7 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     assert.equal(fsFallbackRes.viaRegOk, true);
     assert.equal(fsFallbackRes.viaNativeFsName, 'OfflineDownloader');
     assert.equal(fsFallbackRes.viaNativeOk, true);
-    assert.ok(fsFallbackRes.absentErr.includes('plugins=[App,Preferences,StatusBar]'), `Expected probed keys in diagnostic: ${fsFallbackRes.absentErr}`);
+    assert.ok(fsFallbackRes.absentErr.includes('Saved with older format'), `Expected clean older-format msg: ${fsFallbackRes.absentErr}`);
 
     // Play Dr. Stone Ep 77 via ONLY registerPlugin('Filesystem') (Plugins.Filesystem undefined!)
     const regPlayRes = JSON.parse((await cdp('Runtime.evaluate', {
@@ -556,6 +556,358 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     assert.ok(delRes.before.used.includes('830.8 MB') && delRes.before.saved.includes('3 saved'));
     assert.ok(delRes.afterOne.used.includes('535.1 MB') && delRes.afterOne.saved.includes('2 saved') && delRes.afterOne.deletedNative.includes('dl_mha_89'));
     assert.ok(delRes.afterAll.used.includes('0 B') && delRes.afterAll.saved.includes('0 saved') && delRes.afterAll.cnt === 0 && delRes.afterAll.clearedNative === true);
+
+    assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
+  } finally {
+    try { ws?.close(); } catch {}
+    chrome.kill('SIGKILL');
+    server.close();
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB download + reload + playback + Ep 1/8 + Delete) + new APK (FS probe) + 360px error wrap', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-dual-env-'));
+  const makeTs = (colorHex, outName) => {
+    const p = path.join(tmpDir, outName);
+    execFileSync('ffmpeg', [
+      '-y', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', `color=c=${colorHex}:s=160x90:r=15:d=1`,
+      '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+      '-shortest',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '64k',
+      '-f', 'mpegts',
+      p,
+    ]);
+    return fs.readFileSync(p);
+  };
+  const ts0 = makeTs('0x223344', 's0.ts');
+  const ts1 = makeTs('0x335577', 's1.ts');
+  const aesKey = crypto.randomBytes(16);
+  const encSeg = (buf, seq) => {
+    const iv = Buffer.alloc(16, 0);
+    iv.writeUInt32BE(seq, 12);
+    const c = crypto.createCipheriv('aes-128-cbc', aesKey, iv);
+    return Buffer.concat([c.update(buf), c.final()]);
+  };
+  const enc0 = encSeg(ts0, 0);
+  const enc1 = encSeg(ts1, 1);
+
+  const server = http.createServer((req, res) => {
+    const reqPath = (req.url || '/').split('?')[0];
+    if (reqPath === '/media/plain.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXTINF:1.0,\nplain_0.ts\n#EXTINF:1.0,\nplain_1.ts\n#EXT-X-ENDLIST\n');
+      return;
+    }
+    if (reqPath === '/media/plain_0.ts') { res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.end(ts0); return; }
+    if (reqPath === '/media/plain_1.ts') { res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.end(ts1); return; }
+    if (reqPath === '/media/aes.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:2\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-KEY:METHOD=AES-128,URI="aes.key"\n#EXTINF:1.0,\naes_0.ts\n#EXTINF:1.0,\naes_1.ts\n#EXT-X-ENDLIST\n');
+      return;
+    }
+    if (reqPath === '/media/aes.key') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); res.end(aesKey); return; }
+    if (reqPath === '/media/aes_0.ts') { res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.end(enc0); return; }
+    if (reqPath === '/media/aes_1.ts') { res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.end(enc1); return; }
+    const rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+    const full = path.join(WWW_DIR, rel);
+    if (!full.startsWith(WWW_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
+      res.writeHead(404);
+      res.end('Not found');
+      return;
+    }
+    res.writeHead(200, { 'Content-Type': contentType(full) });
+    fs.createReadStream(full).pipe(res);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  const { port } = server.address();
+
+  const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'omni-dual-chr-'));
+  const chrome = spawn('/usr/bin/google-chrome', [
+    '--headless=new',
+    '--no-sandbox',
+    '--disable-gpu',
+    '--disable-dev-shm-usage',
+    '--autoplay-policy=no-user-gesture-required',
+    `--user-data-dir=${userDataDir}`,
+    '--remote-debugging-port=0',
+    'about:blank',
+  ]);
+
+  let ws;
+  try {
+    const wsUrl = await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error('Timed out waiting for Chrome WS')), 10000);
+      const onData = (chunk) => {
+        out += chunk.toString();
+        const m = out.match(/DevTools listening on (ws:\/\/[^\s]+)/);
+        if (m) { clearTimeout(timer); resolve(m[1]); }
+      };
+      chrome.stderr.on('data', onData);
+      chrome.stdout.on('data', onData);
+    });
+    ws = new WebSocket(wsUrl);
+    await new Promise((r) => ws.addEventListener('open', r));
+
+    let seq = 0;
+    const pending = new Map();
+    const cdp = (method, params = {}, sessionId) =>
+      new Promise((resolve, reject) => {
+        const id = ++seq;
+        pending.set(id, { resolve, reject });
+        ws.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+      });
+    const pageErrors = [];
+    let sessionId = '';
+    ws.addEventListener('message', (ev) => {
+      const msg = JSON.parse(String(ev.data));
+      if (msg.id && pending.has(msg.id)) {
+        const p = pending.get(msg.id);
+        pending.delete(msg.id);
+        if (msg.error) p.reject(new Error(msg.error.message || JSON.stringify(msg.error)));
+        else p.resolve(msg.result);
+      } else if (msg.method === 'Runtime.exceptionThrown') {
+        pageErrors.push(msg.params?.exceptionDetails?.text || 'Uncaught exception');
+      } else if (msg.method === 'Fetch.requestPaused' && sessionId) {
+        const reqUrl = String(msg.params?.request?.url || '');
+        if (reqUrl.startsWith(`http://127.0.0.1:${port}/`)) {
+          void cdp('Fetch.continueRequest', { requestId: msg.params.requestId }, sessionId).catch(() => {});
+        } else {
+          void cdp('Fetch.failRequest', { requestId: msg.params.requestId, errorReason: 'InternetDisconnected' }, sessionId).catch(() => {});
+        }
+      }
+    });
+
+    const created = await cdp('Target.createTarget', { url: 'about:blank' });
+    const attached = await cdp('Target.attachToTarget', { targetId: created.targetId, flatten: true });
+    sessionId = attached.sessionId;
+    await cdp('Page.enable', {}, sessionId);
+    await cdp('Runtime.enable', {}, sessionId);
+    await cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 780, deviceScaleFactor: 2, mobile: true }, sessionId);
+    await cdp('Fetch.enable', { patterns: [{ urlPattern: '*' }] }, sessionId);
+
+    // Exact shell v1.2.1 simulation: NO Filesystem, NO registerPlugin!
+    const seedV121 = `(() => {
+      const boot = {
+        ok: true, domain: 'anime', fetched_at: new Date().toISOString(),
+        user: { gmail: 'v121@test.local', name: 'Shell v1.2.1 User', role: 'user' },
+        kpis: { total_seasons: 1, completed_anime: 0, episodes_watched: 1, hours_watched: 0.4, active_series: 1, average_rating: 8.5 },
+        capacity: { used_slots: 1, total_slots: 69, reserved_remaining: 17 },
+        records: [
+          { row_number: 22, name: 'Solo Mini Series', status: 'Ongoing', episode_watching_now: 1, episodes_in_season: 8, progress_percent: 13, rating: 8.5, genre: 'Action' },
+        ],
+      };
+      if (!localStorage.getItem('omniverse_bootstrap_cache_v1')) {
+        localStorage.setItem('omniverse_bootstrap_cache_v1', JSON.stringify({ savedAt: Date.now(), data: boot }));
+        localStorage.setItem('lucifer_mobile_session_token', 'tok_v121');
+        localStorage.setItem('omni_swr_v2:s2:anon:ui_state', JSON.stringify({
+          savedAt: Date.now(), ttlMs: 999999999,
+          data: { domain: 'anime', tab: 'watchlist', watchlistFilter: 'All', updatedAt: Date.now() },
+        }));
+      }
+      // Exact plugin list reported by the user's phone screenshot!
+      window.Capacitor = {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: {
+          CapacitorUpdater: {},
+          AppUpdater: {},
+          OfflineDownloader: {},
+          CapacitorCookies: {},
+          WebView: {},
+          Preferences: {},
+        },
+      };
+    })();`;
+    await cdp('Page.addScriptToEvaluateOnNewDocument', { source: seedV121 }, sessionId);
+    await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/index.html` }, sessionId);
+    await new Promise((r) => setTimeout(r, 500));
+
+    // Download BOTH unencrypted & AES-128 episodes via IDB backend on shell v1.2.1!
+    const dlIdb = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        const backend = await om.selectStorageBackend(true);
+        const plainTxt = await (await fetch('http://127.0.0.1:${port}/media/plain.m3u8')).text();
+        const aesTxt = await (await fetch('http://127.0.0.1:${port}/media/aes.m3u8')).text();
+        const spec1 = om.buildDownloadSpec({ title: 'Solo Mini Series', episode: 1, audioMode: 'sub', rowNumber: 22 });
+        const spec2 = om.buildDownloadSpec({ title: 'Solo Mini Series', episode: 2, audioMode: 'sub', rowNumber: 22 });
+        const m1 = await om.downloadHlsToIdb({ url: 'http://127.0.0.1:${port}/media/plain.m3u8', format: 'hls', manifestText: plainTxt }, spec1.id);
+        await om.registerCompletedDownload({
+          id: spec1.id, title: 'Solo Mini Series', slug: spec1.slug, episode: 1, totalEpisodes: 0,
+          audioMode: 'sub', rowNumber: 22, storageBackend: backend, storage: 'idb', chunkPrefix: spec1.id + '::',
+          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', totalBytes: m1.totalBytes,
+        });
+        const m2 = await om.downloadHlsToIdb({ url: 'http://127.0.0.1:${port}/media/aes.m3u8', format: 'hls', manifestText: aesTxt }, spec2.id);
+        await om.registerCompletedDownload({
+          id: spec2.id, title: 'Solo Mini Series', slug: spec2.slug, episode: 2, totalEpisodes: 8,
+          audioMode: 'sub', rowNumber: 22, storageBackend: backend, storage: 'idb', chunkPrefix: spec2.id + '::',
+          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', totalBytes: m2.totalBytes,
+        });
+        return JSON.stringify({ backend, count: om.getCompletedDownloads().length, b1: m1.totalBytes, b2: m2.totalBytes });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('shell v1.2.1 IDB download:', dlIdb);
+    assert.equal(dlIdb.backend, 'idb', 'shell v1.2.1 without Filesystem must select idb');
+    assert.equal(dlIdb.count, 2);
+    assert.ok(dlIdb.b1 > 1000 && dlIdb.b2 > 1000);
+
+    // FULL OFFLINE RELOAD (simulates app force-close & Airplane Mode reopen on shell v1.2.1!)
+    await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/index.html` }, sessionId);
+    await new Promise((r) => setTimeout(r, 600));
+
+    const playIdb = async (ep) => JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        const local = om.getLocalEpisode('Solo Mini Series', ${ep}, 'sub');
+        const evs = { parsed: false, fragLoaded: false, fragBuffered: false, fatalErrs: [], loadSrcs: [] };
+        const OrigHls = window.Hls;
+        window.Hls = function(cfg) {
+          const inst = new OrigHls(cfg);
+          const origLoad = inst.loadSource.bind(inst);
+          inst.loadSource = (u) => { evs.loadSrcs.push(String(u)); return origLoad(u); };
+          inst.on(OrigHls.Events.MANIFEST_PARSED, () => { evs.parsed = true; });
+          inst.on(OrigHls.Events.FRAG_LOADED, () => { evs.fragLoaded = true; });
+          inst.on(OrigHls.Events.FRAG_BUFFERED, () => { evs.fragBuffered = true; });
+          inst.on(OrigHls.Events.ERROR, (_, d) => { if (d && d.fatal) evs.fatalErrs.push(d.details); });
+          return inst;
+        };
+        window.Hls.Events = OrigHls.Events;
+        window.Hls.isSupported = OrigHls.isSupported;
+        om.playOffline(local);
+        const t0 = Date.now();
+        let ready = 0, dur = 0;
+        while (Date.now() - t0 < 5000) {
+          const v = document.getElementById('watch-video');
+          if (v && v.readyState >= 2 && v.duration > 0) {
+            ready = v.readyState; dur = v.duration;
+            if (evs.parsed && evs.fragLoaded && evs.fragBuffered) break;
+          }
+          await new Promise((r) => setTimeout(r, 40));
+        }
+        window.Hls = OrigHls;
+        const header = document.getElementById('watch-player-content')?.querySelector('.watch-title-text')?.innerText || '';
+        const errTxt = document.getElementById('watch-player-content')?.querySelector('.alert-error')?.innerText || '';
+        window.OmniverseModules.Player.Engine.close(false);
+        return JSON.stringify({ backend: local.storageBackend, ready, dur, evs, header, errTxt });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+
+    const p1 = await playIdb(1);
+    const p2 = await playIdb(2);
+    console.log('shell v1.2.1 IDB plain Ep 1:', p1);
+    console.log('shell v1.2.1 IDB AES-128 Ep 2:', p2);
+    assert.equal(p1.backend, 'idb');
+    assert.ok(p1.ready >= 2 && p1.dur > 0 && p1.evs.fragLoaded && p1.evs.fragBuffered);
+    assert.deepEqual(p1.evs.fatalErrs, []);
+    assert.equal(p1.errTxt, '');
+    assert.ok(p1.header.includes('Ep 1/8'), `Expected true total Ep 1/8 from cached watchlist, got: ${p1.header}`);
+    assert.ok(p2.ready >= 2 && p2.dur > 0 && p2.evs.fragLoaded && p2.evs.fragBuffered);
+    assert.deepEqual(p2.evs.fatalErrs, []);
+    assert.ok(p2.evs.loadSrcs[0].startsWith('https://offline.lucifer.local/'));
+
+    // 360px Mobile CSS Overflow Check on REAL rendered legacy error card
+    const wrapRes = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        let legacyMsg = '';
+        try { await om.resolveOfflineEpisodeSource({ id: 'dl_old_legacy_no_chunks', title: 'Old Show', episode: 1, audioMode: 'sub' }); } catch (e) { legacyMsg = e.message; }
+        await om.registerCompletedDownload({
+          id: 'dl_old_legacy_no_chunks', title: 'Old Show', slug: 'old_show', episode: 1, totalEpisodes: 8,
+          audioMode: 'sub', storageBackend: 'fs', storage: 'fs_data', folderPath: 'OfflineAnime/old_show/ep_1_sub',
+          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', totalBytes: 1024,
+        });
+        om.playOffline(om.getLocalEpisode('Old Show', 1, 'sub'));
+        await new Promise((r) => setTimeout(r, 200));
+        const ov = document.querySelector('#watch-player-content .player-loading-overlay');
+        const al = document.querySelector('#watch-player-content .alert-error');
+        const renderedErr = al ? al.innerText : '';
+        // Also measure with an ultra-long unbreakable diagnostic string at 360px!
+        if (al) {
+          const msgDiv = al.querySelector('div');
+          if (msgDiv) msgDiv.textContent = '[stage=manifest, details=Offline_storage_plugin_unavailable_AppUpdater,OfflineDownloader,CapacitorCookies,WebView,Preferences;registerPlugin=false]';
+        }
+        await new Promise((r) => setTimeout(r, 30));
+        const res = {
+          legacyMsg,
+          renderedErr,
+          ovScrollW: ov ? ov.scrollWidth : -1, ovClientW: ov ? ov.clientWidth : -1,
+          alScrollW: al ? al.scrollWidth : -1, alClientW: al ? al.clientWidth : -1,
+        };
+        window.OmniverseModules.Player.Engine.close(false);
+        await om.deleteEpisode('old_show:ep_1_sub');
+        return JSON.stringify(res);
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('360px wrap & legacy msg:', wrapRes);
+    assert.ok(wrapRes.legacyMsg.includes('Saved with older format'), wrapRes.legacyMsg);
+    assert.ok(wrapRes.renderedErr.includes('Saved with older format'), wrapRes.renderedErr);
+    assert.ok(wrapRes.alClientW > 0 && wrapRes.alScrollW <= wrapRes.alClientW + 1, `alert-error overflows at 360px: ${wrapRes.alScrollW} > ${wrapRes.alClientW}`);
+    assert.ok(wrapRes.ovClientW > 0 && wrapRes.ovScrollW <= wrapRes.ovClientW + 1, `overlay overflows at 360px: ${wrapRes.ovScrollW} > ${wrapRes.ovClientW}`);
+
+    // Delete / Clear All on IDB leaves 0 saved & 0 B used
+    const clrRes = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        await om.deleteEpisode('solo_mini_series:ep_1_sub');
+        const after1 = om.getCompletedDownloads().length;
+        await om.clearAll();
+        const afterAll = om.getCompletedDownloads().length;
+        const left = await om.idbGetChunk('dl_solo_mini_series_ep_2_sub::m.dat');
+        return JSON.stringify({ after1, afterAll, totalBytes: om._totalBytes, left });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('shell v1.2.1 IDB delete/clear:', clrRes);
+    assert.equal(clrRes.after1, 1);
+    assert.equal(clrRes.afterAll, 0);
+    assert.equal(clrRes.totalBytes, 0);
+    assert.equal(clrRes.left, null);
+
+    // New APK (v1.4.18+) Simulation: live Filesystem write/read/delete probe selects 'fs'
+    const fsSim = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        const mem = new Map();
+        window.Capacitor = {
+          isNativePlatform: () => true,
+          getPlatform: () => 'android',
+          Plugins: {
+            Filesystem: {
+              writeFile: ({ path, data }) => { mem.set(path, String(data)); return Promise.resolve({ uri: 'file://' + path }); },
+              readFile: ({ path }) => mem.has(path) ? Promise.resolve({ data: mem.get(path) }) : Promise.reject(new Error('missing')),
+              deleteFile: ({ path }) => { mem.delete(path); return Promise.resolve(); },
+              rmdir: ({ path }) => { for (const k of [...mem.keys()]) { if (k.startsWith(path)) mem.delete(k); } return Promise.resolve(); },
+            },
+          },
+        };
+        const backend = await om.selectStorageBackend(true);
+        const plainTxt = await (await fetch('http://127.0.0.1:${port}/media/plain.m3u8')).text();
+        const meta = await om.downloadHlsToFs({ url: 'http://127.0.0.1:${port}/media/plain.m3u8', format: 'hls', manifestText: plainTxt }, 'OfflineAnime/fs_show/ep_1_sub');
+        await om.registerCompletedDownload({
+          id: 'dl_fs_show_ep_1_sub', title: 'FS Show', slug: 'fs_show', episode: 1, totalEpisodes: 12,
+          audioMode: 'sub', storageBackend: backend, storage: 'fs_data',
+          folderPath: 'OfflineAnime/fs_show/ep_1_sub', dirPath: 'OfflineAnime/fs_show/ep_1_sub',
+          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', totalBytes: meta.totalBytes,
+        });
+        const src = await om.resolveOfflineEpisodeSource(om.getLocalEpisode('FS Show', 1, 'sub'));
+        await om.clearAll();
+        return JSON.stringify({ backend, srcBackend: src.backend, hasM3u8: src.rawM3u8.startsWith('#EXTM3U'), countAfterClear: om.getCompletedDownloads().length });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('New APK (FS probe) check:', fsSim);
+    assert.equal(fsSim.backend, 'fs');
+    assert.equal(fsSim.srcBackend, 'fs');
+    assert.equal(fsSim.hasM3u8, true);
+    assert.equal(fsSim.countAfterClear, 0);
 
     assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
   } finally {

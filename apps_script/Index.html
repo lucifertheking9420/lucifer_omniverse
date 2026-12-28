@@ -2064,6 +2064,11 @@
         padding: 10px 12px;
         font-size: 12px;
         margin-bottom: 10px;
+        max-width: 100%;
+        box-sizing: border-box;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+        white-space: normal;
       }
 
       .alert-success {
@@ -2768,6 +2773,11 @@
         gap: 10px;
         background: rgba(2, 6, 23, 0.85);
         color: #cbd5e1;
+        padding: 12px;
+        box-sizing: border-box;
+        max-width: 100%;
+        overflow-x: hidden;
+        overflow-y: auto;
         font-size: 13px;
         text-align: center;
         padding: 16px;
@@ -6911,6 +6921,120 @@
             return Boolean(this.DOWNLOADS_ENABLED);
           },
           _fsPluginCache: null,
+          _probedBackend: null,
+          _IDB_NAME: "lucifer_offline_chunks_v1",
+          _IDB_STORE: "chunks",
+          _IDB_VER: 1,
+          _idbConnPromise: null,
+          _openChunkDb: function () {
+            if (this._idbConnPromise) return this._idbConnPromise;
+            var self = this;
+            this._idbConnPromise = new Promise(function (resolve, reject) {
+              if (!win.indexedDB || typeof win.indexedDB.open !== "function") {
+                reject(new Error("IndexedDB unavailable"));
+                return;
+              }
+              var req = win.indexedDB.open(self._IDB_NAME, self._IDB_VER);
+              req.onupgradeneeded = function () {
+                var db = req.result;
+                if (!db.objectStoreNames.contains(self._IDB_STORE)) db.createObjectStore(self._IDB_STORE);
+              };
+              req.onsuccess = function () { resolve(req.result); };
+              req.onerror = function () { self._idbConnPromise = null; reject(req.error || new Error("IndexedDB open failed")); };
+            });
+            return this._idbConnPromise;
+          },
+          idbPutChunk: function (key, value) {
+            var self = this;
+            return this._openChunkDb().then(function (db) {
+              return new Promise(function (resolve, reject) {
+                var tx = db.transaction(self._IDB_STORE, "readwrite");
+                tx.objectStore(self._IDB_STORE).put(value, String(key));
+                tx.oncomplete = function () { resolve(true); };
+                tx.onerror = function () { reject(tx.error || new Error("IndexedDB put failed")); };
+                tx.onabort = function () { reject(tx.error || new Error("IndexedDB put aborted")); };
+              });
+            });
+          },
+          idbGetChunk: function (key) {
+            var self = this;
+            return this._openChunkDb().then(function (db) {
+              return new Promise(function (resolve, reject) {
+                var tx = db.transaction(self._IDB_STORE, "readonly");
+                var req = tx.objectStore(self._IDB_STORE).get(String(key));
+                req.onsuccess = function () { resolve(req.result === undefined ? null : req.result); };
+                req.onerror = function () { reject(req.error || new Error("IndexedDB get failed")); };
+              });
+            });
+          },
+          idbDeletePrefix: function (prefix) {
+            var self = this;
+            var pfx = String(prefix || "");
+            if (!pfx) return Promise.resolve(0);
+            return this._openChunkDb().then(function (db) {
+              return new Promise(function (resolve, reject) {
+                var tx = db.transaction(self._IDB_STORE, "readwrite");
+                var store = tx.objectStore(self._IDB_STORE);
+                var range = (typeof win.IDBKeyRange !== "undefined" && win.IDBKeyRange.bound)
+                  ? win.IDBKeyRange.bound(pfx, pfx + "\uffff")
+                  : null;
+                var count = 0;
+                var req = store.openCursor(range);
+                req.onsuccess = function () {
+                  var cur = req.result;
+                  if (!cur) return;
+                  if (String(cur.key).indexOf(pfx) === 0) { cur.delete(); count += 1; }
+                  cur.continue();
+                };
+                tx.oncomplete = function () { resolve(count); };
+                tx.onerror = function () { reject(tx.error || new Error("IndexedDB delete failed")); };
+              });
+            }).catch(function () { return 0; });
+          },
+          idbClearAllChunks: function () {
+            var self = this;
+            return this._openChunkDb().then(function (db) {
+              return new Promise(function (resolve, reject) {
+                var tx = db.transaction(self._IDB_STORE, "readwrite");
+                tx.objectStore(self._IDB_STORE).clear();
+                tx.oncomplete = function () { resolve(true); };
+                tx.onerror = function () { reject(tx.error || new Error("IndexedDB clear failed")); };
+              });
+            }).catch(function () { return false; });
+          },
+          selectStorageBackend: function (forceReprobe) {
+            var self = this;
+            if (!forceReprobe && this._probedBackend) return Promise.resolve(this._probedBackend);
+            var cap = win.Capacitor;
+            var fsPl = cap && cap.Plugins && cap.Plugins.Filesystem;
+            if (!fsPl || typeof fsPl.writeFile !== "function" || typeof fsPl.readFile !== "function") {
+              this._probedBackend = "idb";
+              return Promise.resolve("idb");
+            }
+            var probePath = "OfflineAnime/_probe_" + Date.now() + ".txt";
+            return Promise.resolve()
+              .then(function () {
+                return fsPl.writeFile({ path: probePath, directory: "DATA", data: "ok", encoding: "utf8", recursive: true });
+              })
+              .then(function () {
+                return fsPl.readFile({ path: probePath, directory: "DATA", encoding: "utf8" });
+              })
+              .then(function (r) {
+                if (typeof fsPl.deleteFile === "function") {
+                  return Promise.resolve(fsPl.deleteFile({ path: probePath, directory: "DATA" })).catch(function () {}).then(function () { return r; });
+                }
+                return r;
+              })
+              .then(function (r) {
+                var ok = Boolean(r && String(r.data || "") === "ok");
+                self._probedBackend = ok ? "fs" : "idb";
+                return self._probedBackend;
+              })
+              .catch(function () {
+                self._probedBackend = "idb";
+                return "idb";
+              });
+          },
           getFsPlugin: function () {
             var cands = this.getFsCandidates();
             return cands.length ? cands[0].plugin : null;
@@ -7047,15 +7171,29 @@
             this.persistDownloadsIndex();
             this.recomputeTotalBytes();
             this.notifyWatchlistUi();
-            // Layer 2: Native plugin (non-fatal)
+            // Layer 2: IndexedDB chunk store cleanup (non-fatal)
             var tasks = [];
+            try {
+              var idbPrefixes = [];
+              if (target && target.chunkPrefix) idbPrefixes.push(String(target.chunkPrefix));
+              if (target && target.id) idbPrefixes.push(String(target.id) + "::");
+              if (target && target.key) idbPrefixes.push(String(target.key) + "::");
+              idbPrefixes.push(targetKey + "::");
+              var seenP = {};
+              idbPrefixes.forEach(function (px) {
+                if (!px || seenP[px]) return;
+                seenP[px] = true;
+                tasks.push(self.idbDeletePrefix(px));
+              });
+            } catch (_eIdb) {}
+            // Layer 3: Native plugin (non-fatal)
             try {
               var pl = getOfflinePlugin();
               if (pl && typeof pl.deleteDownload === "function" && target && target.id) {
                 tasks.push(Promise.resolve(pl.deleteDownload({ id: target.id })).catch(function () {}));
               }
             } catch (_e1) {}
-            // Layer 3: Directory.Data recursive rmdir + master index rewrite (non-fatal)
+            // Layer 4: Directory.Data recursive rmdir + master index rewrite (non-fatal)
             try {
               var fsPl = this.getFsPlugin();
               var dirToDel = target && (target.dirPath || target.folderPath);
@@ -7089,6 +7227,7 @@
             try { if (win.localStorage) win.localStorage.removeItem(this._EP_STATE_KEY); } catch (_lsErr) {}
             this.notifyWatchlistUi();
             var tasks = [];
+            try { tasks.push(this.idbClearAllChunks()); } catch (_eIdb) {}
             try {
               var pl = getOfflinePlugin();
               if (pl && typeof pl.clearAllDownloads === "function") {
@@ -7349,6 +7488,7 @@
             var slug = this._normSlug(meta.slug || meta.title);
             var key = this.canonicalDownloadKey(slug || meta.title, ep, aud);
             var folderPath = String(meta.folderPath || ("OfflineAnime/" + slug.slice(0, 36) + "/Ep-" + ep));
+            var backend = String(meta.storageBackend || (meta.storage === "idb" ? "idb" : "fs"));
             var entry = this._sanitizeRecord(Object.assign({}, meta, {
               key: key,
               id: String(meta.id || ("dl_" + slug.slice(0, 36) + "_ep_" + ep + "_" + aud)),
@@ -7360,9 +7500,11 @@
               totalEpisodes: Number(meta.totalEpisodes || 0),
               audioMode: aud,
               rowNumber: Number(meta.rowNumber || 0),
-              folderPath: folderPath,
-              dirPath: folderPath,
-              storage: String(meta.storage || "fs_data"),
+              folderPath: backend === "idb" ? "" : folderPath,
+              dirPath: backend === "idb" ? "" : folderPath,
+              chunkPrefix: String(meta.chunkPrefix || (backend === "idb" ? (String(meta.id || ("dl_" + slug.slice(0, 36) + "_ep_" + ep + "_" + aud)) + "::") : "")),
+              storageBackend: backend,
+              storage: backend === "idb" ? "idb" : String(meta.storage || "fs_data"),
               format: String(meta.format || "hls_dat"),
               formatVersion: Number(meta.formatVersion || 2),
               totalBytes: Number(meta.totalBytes || meta.bytesDownloaded || 0),
@@ -7407,7 +7549,7 @@
             var ep = Math.max(1, Math.floor(Number(episode) || 1));
             var hit = this.findDownloadForEpisode(slugOrTitle, ep, audioMode);
             if (!hit || hit.status !== "completed") return null;
-            if (!hit.folderPath && !hit.dirPath && !hit.id) return null;
+            if (!hit.folderPath && !hit.dirPath && !hit.id && !hit.chunkPrefix) return null;
             var cleanHit = this._sanitizeRecord(hit);
             var st = this.getEpisodeState(cleanHit.title || slugOrTitle, ep);
             return Object.assign({}, cleanHit, {
@@ -7435,7 +7577,7 @@
               playerState.data = {
                 title: localEp.title || title,
                 slug: localEp.slug || playerState.slug || "",
-                total_episodes: Number(localEp.totalEpisodes || ep),
+                total_episodes: Number(localEp.totalEpisodes || 0),
                 audio_type: localEp.audioMode || aud,
                 available_audio_types: [localEp.audioMode || aud],
                 servers: [{
@@ -7446,6 +7588,8 @@
                   stream_url: "https://offline.lucifer.local/" + epId + "/index.m3u8",
                   is_offline_local: true,
                   id: String(localEp.id || ""),
+                  storageBackend: String(localEp.storageBackend || (localEp.storage === "idb" ? "idb" : "")),
+                  chunkPrefix: String(localEp.chunkPrefix || ""),
                   folderPath: localEp.dirPath || localEp.folderPath || "",
                   dirPath: localEp.dirPath || localEp.folderPath || "",
                   playlistFile: plFile,
@@ -7455,7 +7599,7 @@
                   localPlayUrl: "",
                   rowNumber: Number(localEp.rowNumber || 0),
                   episode: ep,
-                  totalEpisodes: Number(localEp.totalEpisodes || ep),
+                  totalEpisodes: Number(localEp.totalEpisodes || 0),
                   audioMode: localEp.audioMode || aud,
                   title: localEp.title || title,
                   key: localEp.key || this.canonicalDownloadKey(title, ep, aud),
@@ -8085,9 +8229,22 @@
                   if (!mapped) {
                     throw new Error("Offline asset not mapped: " + relName);
                   }
-                  var diskPath = typeof mapped === "string" ? mapped : mapped.path;
-                  var diskDir = (typeof mapped === "object" && mapped.directory) ? mapped.directory : "DATA";
-                  return self.readOfflineBinary(diskPath, diskDir, fsPlugin).then(function (buf) {
+                  var readProm = (typeof mapped === "object" && mapped.backend === "idb")
+                    ? self.idbGetChunk(mapped.key).then(function (val) {
+                        if (!val) throw new Error("Missing offline chunk: " + relName);
+                        if (val instanceof ArrayBuffer) return val;
+                        if (val.buffer && typeof val.byteLength === "number") {
+                          return val.buffer.slice(val.byteOffset || 0, (val.byteOffset || 0) + val.byteLength);
+                        }
+                        if (typeof val === "object" && typeof val.arrayBuffer === "function") return val.arrayBuffer();
+                        throw new Error("Invalid offline chunk type: " + relName);
+                      })
+                    : self.readOfflineBinary(
+                        typeof mapped === "string" ? mapped : mapped.path,
+                        (typeof mapped === "object" && mapped.directory) ? mapped.directory : "DATA",
+                        fsPlugin
+                      );
+                  return readProm.then(function (buf) {
                     if (ldr.stats.aborted) return;
                     var now1 = (win.performance && typeof win.performance.now === "function") ? win.performance.now() : Date.now();
                     ldr.stats.loaded = buf.byteLength;
@@ -8190,6 +8347,86 @@
                   });
                   return testCandidates(extra);
                 }).catch(function () { return null; });
+            });
+          },
+          downloadHlsToIdb: function (resolved, epId, onProgress) {
+            var self = this;
+            var chunkPrefix = String(epId) + "::";
+            var loadMedia = function () {
+              var master = self.parseMasterPlaylist(resolved.manifestText, resolved.url);
+              if (!master) return Promise.resolve({ url: resolved.url, text: resolved.manifestText });
+              return self._fetchWithRetry(master.url, {}, 2).then(function (r) {
+                return r.text().then(function (t) { return { url: master.url, text: t }; });
+              });
+            };
+            return loadMedia().then(function (media) {
+              var parsed = self.parseMediaPlaylist(media.text, media.url);
+              if (!parsed.segments.length) throw new Error("No media segments found in playlist.");
+              var totalCount = parsed.segments.length;
+              var doneCount = 0;
+              var totalBytes = 0;
+              var lastUiMs = 0;
+              var lastUiPct = -1;
+              var validateBytes = function (rawBytes, name) {
+                if (!rawBytes || !rawBytes.length) throw new Error("Empty segment received for " + name);
+                if (name.indexOf("k_") === 0 || name === "k.dat") return;
+                if (rawBytes.length < 64) throw new Error("Truncated segment (" + rawBytes.length + " bytes) for " + name);
+                var head = String.fromCharCode(rawBytes[0], rawBytes[1], rawBytes[2], rawBytes[3], rawBytes[4] || 32, rawBytes[5] || 32, rawBytes[6] || 32, rawBytes[7] || 32).toLowerCase();
+                if (/^\s*(<!doctype|<html)/i.test(head)) throw new Error("Invalid media body (HTML error page) received for " + name);
+              };
+              var dlOne = function (url, name) {
+                return self._fetchWithRetry(url, {}, self._DL_RETRIES).then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
+                  var u8 = new Uint8Array(buf);
+                  validateBytes(u8, name);
+                  totalBytes += u8.length;
+                  return self.idbPutChunk(chunkPrefix + name, buf);
+                });
+              };
+              var pre = [];
+              if (parsed.keyUrl) pre.push(dlOne(parsed.keyUrl, "k_0.dat"));
+              if (parsed.mapUrl) pre.push(dlOne(parsed.mapUrl, "init.dat"));
+              return Promise.all(pre).then(function () {
+                var idx = 0;
+                var worker = function () {
+                  var next = function () {
+                    if (idx >= totalCount) return Promise.resolve();
+                    var cur = idx++;
+                    var segName = "s" + String(cur).padStart(4, "0") + ".dat";
+                    return dlOne(parsed.segments[cur], segName).then(function () {
+                      doneCount += 1;
+                      var pct = Math.round((doneCount / totalCount) * 100);
+                      var now = Date.now();
+                      if (onProgress && (now - lastUiMs >= 250 || Math.abs(pct - lastUiPct) >= 2 || doneCount === totalCount)) {
+                        lastUiMs = now;
+                        lastUiPct = pct;
+                        onProgress(pct, doneCount, totalCount);
+                      }
+                      return next();
+                    });
+                  };
+                  return next();
+                };
+                var pool = [];
+                for (var w = 0; w < Math.min(self._DL_CONCURRENCY, totalCount); w++) pool.push(worker());
+                return Promise.all(pool);
+              }).then(function () {
+                var rewritten = self.rewriteLocalPlaylist(media.text, totalCount, Boolean(parsed.keyUrl), Boolean(parsed.mapUrl));
+                var metaObj = {
+                  format: "hls_dat",
+                  formatVersion: 2,
+                  storageBackend: "idb",
+                  chunkPrefix: chunkPrefix,
+                  playlistFile: "m.dat",
+                  segmentCount: totalCount,
+                  totalBytes: totalBytes,
+                  hasKey: Boolean(parsed.keyUrl),
+                  hasMap: Boolean(parsed.mapUrl),
+                  savedAt: new Date().toISOString(),
+                };
+                return self.idbPutChunk(chunkPrefix + "m.dat", rewritten)
+                  .then(function () { return self.idbPutChunk(chunkPrefix + "meta.json", JSON.stringify(metaObj)); })
+                  .then(function () { return metaObj; });
+              });
             });
           },
           downloadHlsToFs: function (resolved, folderPath, onProgress) {
@@ -8493,48 +8730,58 @@
                   return;
                 }
                 self.promptConsentAndRun(function () {
+                  try {
+                    if (win.navigator && win.navigator.storage && typeof win.navigator.storage.persist === "function") {
+                      void win.navigator.storage.persist().catch(function () {});
+                    }
+                  } catch (_pErr) {}
                   btn.textContent = "Resolving stream...";
+                  var totalEpKnown = Number((pState && pState.data && pState.data.total_episodes) || (metaMatches && curMeta.totalEpisodes) || 0);
                   self.resolveStreamForDownload(spec.title, spec.episode, spec.audioMode).then(function (resolved) {
                     if (!resolved) {
                       btn.textContent = "↻ Retry Download";
                       return;
                     }
                     var vid = doc.querySelector("#watch-video, video");
-                    self.saveEpisodeState({
-                      title: spec.title, slug: spec.slug, episode: spec.episode,
-                      rowNumber: spec.rowNumber, audioMode: spec.audioMode,
-                      currentTime: 0, duration: (vid && isFinite(vid.duration) ? vid.duration : 0),
-                      completed: false, synced: true, folderPath: spec.folderPath,
-                    });
-                    if (pl && typeof pl.startDownload === "function") {
-                      btn.textContent = "Downloading 0%";
-                      return Promise.resolve(pl.startDownload({
-                        id: spec.id, title: spec.title, episode: spec.episode,
-                        audioMode: spec.audioMode, mediaType: "anime",
-                        rowNumber: spec.rowNumber,
-                        streamUrl: resolved.url,
-                        referer: resolved.referer || "",
-                        origin: resolved.origin || "",
-                      })).then(function () { void self.refresh(); });
-                    }
-                    if (resolved.format === "hls") {
-                      return self.downloadHlsToFs(resolved, spec.folderPath, function (pct, d, tot) {
+                    var durVal = (vid && isFinite(vid.duration) ? vid.duration : 0);
+                    return self.selectStorageBackend().then(function (backend) {
+                      self.saveEpisodeState({
+                        title: spec.title, slug: spec.slug, episode: spec.episode,
+                        totalEpisodes: totalEpKnown,
+                        rowNumber: spec.rowNumber, audioMode: spec.audioMode,
+                        currentTime: 0, duration: durVal,
+                        completed: false, synced: true,
+                        folderPath: backend === "fs" ? spec.folderPath : "",
+                      });
+                      if (resolved.format !== "hls") {
+                        btn.textContent = "↻ Retry Download";
+                        return;
+                      }
+                      var onProg = function (pct, d, tot) {
                         btn.textContent = "Downloading " + pct + "% • " + d + "/" + tot;
-                      }).then(function (metaObj) {
+                      };
+                      var dlProm = backend === "fs"
+                        ? self.downloadHlsToFs(resolved, spec.folderPath, onProg)
+                        : self.downloadHlsToIdb(resolved, spec.id, onProg);
+                      return dlProm.then(function (metaObj) {
                         return self.registerCompletedDownload({
                           id: spec.id, title: spec.title, slug: spec.slug, episode: spec.episode,
+                          totalEpisodes: totalEpKnown,
                           audioMode: spec.audioMode, rowNumber: spec.rowNumber,
-                          storage: "fs_data", folderPath: spec.folderPath, dirPath: spec.folderPath,
+                          storageBackend: backend,
+                          storage: backend === "fs" ? "fs_data" : "idb",
+                          folderPath: backend === "fs" ? spec.folderPath : "",
+                          dirPath: backend === "fs" ? spec.folderPath : "",
+                          chunkPrefix: backend === "idb" ? (spec.id + "::") : "",
                           format: "hls_dat", formatVersion: 2, playlistFile: "m.dat", obfuscated: false,
                           totalBytes: Number((metaObj && metaObj.totalBytes) || 0),
                           bytesDownloaded: Number((metaObj && metaObj.totalBytes) || 0),
-                          duration: (vid && isFinite(vid.duration) ? vid.duration : 0),
+                          duration: durVal,
                         });
                       }).then(function () {
                         btn.textContent = "✓ Downloaded";
                       });
-                    }
-                    btn.textContent = "✓ Queued";
+                    });
                   }).catch(function () {
                     btn.textContent = "↻ Retry Download";
                   });
@@ -8547,73 +8794,97 @@
           },
           resolveOfflineEpisodeSource: function (srv) {
             var self = this;
-            var fsCandidates = this.getFsCandidates().filter(function (c) { return typeof c.plugin.readFile === "function"; });
-            if (!fsCandidates.length) {
-              return Promise.reject(new Error("Offline storage plugin unavailable [stage=fs_init, " + this.getFsDiag() + "]. Update APK to v1.4.18+ for offline playback."));
-            }
-            var candidates = [];
-            var pushCand = function (directory, folderPath, playlistFile) {
-              var fp = String(folderPath || "").replace(/\/+$/, "");
-              var pf = String(playlistFile || "").trim();
-              if (!fp || !pf) return;
-              if (candidates.some(function (c) { return c.directory === directory && c.folderPath === fp && c.playlistFile === pf; })) return;
-              candidates.push({ directory: directory, folderPath: fp, playlistFile: pf });
+            var tryIdb = function () {
+              var idbPrefixes = [];
+              if (srv && srv.chunkPrefix) idbPrefixes.push(String(srv.chunkPrefix));
+              if (srv && srv.id) idbPrefixes.push(String(srv.id) + "::");
+              if (srv && srv.key) idbPrefixes.push(String(srv.key) + "::");
+              var seen = {};
+              idbPrefixes = idbPrefixes.filter(function (p) { if (!p || seen[p]) return false; seen[p] = true; return true; });
+              var pi = 0;
+              var nextP = function () {
+                if (pi >= idbPrefixes.length) return Promise.resolve(null);
+                var pfx = idbPrefixes[pi++];
+                return self.idbGetChunk(pfx + "m.dat")
+                  .then(function (mVal) {
+                    var raw = typeof mVal === "string" ? mVal.trim() : "";
+                    if (raw.indexOf("#EXTM3U") === 0) {
+                      return { backend: "idb", chunkPrefix: pfx, playlistFile: "m.dat", rawM3u8: raw, fsName: "IndexedDB" };
+                    }
+                    return nextP();
+                  })
+                  .catch(nextP);
+              };
+              return nextP();
             };
-            var fpRaw = String((srv && (srv.dirPath || srv.folderPath)) || "");
-            var plPref = String((srv && srv.playlistFile) || "m.dat");
-            if (fpRaw) {
-              pushCand(srv.directory || "DATA", fpRaw, plPref);
-              pushCand(srv.directory || "DATA", fpRaw, plPref === "m.dat" ? "index.m3u8" : "m.dat");
-            }
-            var slug = self.asciiSlug((srv && (srv.title || srv.slug)) || "");
-            var ep = Math.max(1, Math.floor(Number((srv && srv.episode) || 1)));
-            var aud = String((srv && srv.audioMode) || "sub").toLowerCase() === "dub" ? "dub" : "sub";
-            if (slug) {
-              pushCand("DATA", "OfflineAnime/" + slug + "/ep_" + ep + "_" + aud, "m.dat");
-              pushCand("DATA", "OfflineAnime/" + slug + "/Ep-" + ep, "m.dat");
-              pushCand("DATA", "OfflineAnime/" + slug + "/ep_" + ep + "_" + aud, "index.m3u8");
-            }
-            if (srv && srv.id) {
-              pushCand("EXTERNAL", "offline_anime/" + srv.id, "index.m3u8");
-              pushCand("DATA", "offline_anime/" + srv.id, "index.m3u8");
-            }
-            var attempts = [];
-            fsCandidates.forEach(function (fc) {
-              candidates.forEach(function (c) { attempts.push({ fs: fc, loc: c }); });
-            });
-            var idx = 0;
-            var allUnimpl = true;
-            var tryNext = function () {
-              if (idx >= attempts.length) {
-                if (allUnimpl) {
-                  return Promise.reject(new Error("Offline storage plugin unavailable [stage=fs_init, " + self.getFsDiag() + "]. Update APK to v1.4.18+ for offline playback."));
-                }
-                return Promise.reject(new Error("Offline files missing [stage=read_manifest, tried=" + candidates.length + "]. Tap Delete & Re-download."));
+            var tryFs = function () {
+              var fsCandidates = self.getFsCandidates().filter(function (c) { return typeof c.plugin.readFile === "function"; });
+              if (!fsCandidates.length) return Promise.resolve(null);
+              var candidates = [];
+              var pushCand = function (directory, folderPath, playlistFile) {
+                var fp = String(folderPath || "").replace(/\/+$/, "");
+                var pf = String(playlistFile || "").trim();
+                if (!fp || !pf) return;
+                if (candidates.some(function (c) { return c.directory === directory && c.folderPath === fp && c.playlistFile === pf; })) return;
+                candidates.push({ directory: directory, folderPath: fp, playlistFile: pf });
+              };
+              var fpRaw = String((srv && (srv.dirPath || srv.folderPath)) || "");
+              var plPref = String((srv && srv.playlistFile) || "m.dat");
+              if (fpRaw) {
+                pushCand(srv.directory || "DATA", fpRaw, plPref);
+                pushCand(srv.directory || "DATA", fpRaw, plPref === "m.dat" ? "index.m3u8" : "m.dat");
               }
-              var att = attempts[idx++];
-              var c = att.loc;
-              return Promise.resolve()
-                .then(function () {
-                  return att.fs.plugin.readFile({ path: c.folderPath + "/" + c.playlistFile, directory: c.directory, encoding: "utf8" });
-                })
-                .then(function (pRes) {
-                  allUnimpl = false;
-                  var raw = String((pRes && pRes.data) || "").trim();
-                  if (raw.indexOf("#EXTM3U") !== 0) return tryNext();
-                  return { directory: c.directory, folderPath: c.folderPath, playlistFile: c.playlistFile, rawM3u8: raw, fsPlugin: att.fs.plugin, fsName: att.fs.name };
-                })
-                .catch(function (err) {
-                  var msg = String((err && err.message) || "");
-                  if (/not implemented|unimplemented/i.test(msg)) {
-                    // Skip all remaining locations for this unimplemented plugin immediately
-                    while (idx < attempts.length && attempts[idx].fs.plugin === att.fs.plugin) idx += 1;
-                  } else {
-                    allUnimpl = false;
-                  }
-                  return tryNext();
-                });
+              var slug = self.asciiSlug((srv && (srv.title || srv.slug)) || "");
+              var ep = Math.max(1, Math.floor(Number((srv && srv.episode) || 1)));
+              var aud = String((srv && srv.audioMode) || "sub").toLowerCase() === "dub" ? "dub" : "sub";
+              if (slug) {
+                pushCand("DATA", "OfflineAnime/" + slug + "/ep_" + ep + "_" + aud, "m.dat");
+                pushCand("DATA", "OfflineAnime/" + slug + "/Ep-" + ep, "m.dat");
+                pushCand("DATA", "OfflineAnime/" + slug + "/ep_" + ep + "_" + aud, "index.m3u8");
+              }
+              if (srv && srv.id) {
+                pushCand("EXTERNAL", "offline_anime/" + srv.id, "index.m3u8");
+                pushCand("DATA", "offline_anime/" + srv.id, "index.m3u8");
+              }
+              var attempts = [];
+              fsCandidates.forEach(function (fc) {
+                candidates.forEach(function (c) { attempts.push({ fs: fc, loc: c }); });
+              });
+              var idx = 0;
+              var nextFs = function () {
+                if (idx >= attempts.length) return Promise.resolve(null);
+                var att = attempts[idx++];
+                var c = att.loc;
+                return Promise.resolve()
+                  .then(function () {
+                    return att.fs.plugin.readFile({ path: c.folderPath + "/" + c.playlistFile, directory: c.directory, encoding: "utf8" });
+                  })
+                  .then(function (pRes) {
+                    var raw = String((pRes && pRes.data) || "").trim();
+                    if (raw.indexOf("#EXTM3U") !== 0) return nextFs();
+                    return { backend: "fs", directory: c.directory, folderPath: c.folderPath, playlistFile: c.playlistFile, rawM3u8: raw, fsPlugin: att.fs.plugin, fsName: att.fs.name };
+                  })
+                  .catch(function (err) {
+                    var msg = String((err && err.message) || "");
+                    if (/not implemented|unimplemented/i.test(msg)) {
+                      while (idx < attempts.length && attempts[idx].fs.plugin === att.fs.plugin) idx += 1;
+                    }
+                    return nextFs();
+                  });
+              };
+              return nextFs();
             };
-            return tryNext();
+
+            var preferIdb = Boolean(srv && (srv.storageBackend === "idb" || srv.storage === "idb" || srv.chunkPrefix));
+            var first = preferIdb ? tryIdb : tryFs;
+            var second = preferIdb ? tryFs : tryIdb;
+            return first().then(function (hit) {
+              if (hit) return hit;
+              return second();
+            }).then(function (hit2) {
+              if (hit2) return hit2;
+              throw new Error("Saved with older format — tap Delete Offline Copy and re-download once.");
+            });
           },
           mountOfflineIntoOriginalPlayer: function (srv, video, playerState, engineObj, applySeekAndPlay) {
             var self = this;
@@ -8711,20 +8982,25 @@
                 var lines = resolved.rawM3u8.split(/\r?\n/);
                 var fileMap = new Map();
                 var segCount = 0;
+                var mapAsset = function (name) {
+                  return resolved.backend === "idb"
+                    ? { backend: "idb", key: resolved.chunkPrefix + name }
+                    : { backend: "fs", directory: resolved.directory, path: resolved.folderPath + "/" + name };
+                };
                 var rewrittenLines = lines.map(function (ln) {
                   var t = ln.trim();
                   if (!t) return "";
                   if (t.indexOf("#EXT-X-KEY:") === 0 || t.indexOf("#EXT-X-MAP:") === 0) {
                     return t.replace(/URI="([^"]+)"/i, function (_all, uri) {
                       var uriName = self._stripLocalPrefix(uri);
-                      if (uriName) fileMap.set(uriName, { directory: resolved.directory, path: resolved.folderPath + "/" + uriName });
+                      if (uriName) fileMap.set(uriName, mapAsset(uriName));
                       return 'URI="' + (uriName || uri) + '"';
                     });
                   }
                   if (t.charAt(0) !== "#") {
                     var segName = self._stripLocalPrefix(t);
                     if (segName) {
-                      fileMap.set(segName, { directory: resolved.directory, path: resolved.folderPath + "/" + segName });
+                      fileMap.set(segName, mapAsset(segName));
                       segCount += 1;
                       return segName;
                     }
@@ -8734,7 +9010,7 @@
                 if (segCount < 1) {
                   throw new Error("Playlist contains zero segments [stage=read_manifest, file=" + resolved.playlistFile + "].");
                 }
-                var epId = self.asciiSlug(srv.id || srv.key || resolved.folderPath.replace(/[^a-z0-9]+/gi, "_"));
+                var epId = self.asciiSlug(srv.id || srv.key || (resolved.folderPath || resolved.chunkPrefix || "ep").replace(/[^a-z0-9]+/gi, "_"));
                 var virtualUrl = "https://offline.lucifer.local/" + epId + "/index.m3u8";
                 var LoaderCls = self.createZeroNetOfflineHlsLoader(epId, rewrittenLines.join("\n"), fileMap, resolved.fsPlugin);
                 attachHlsWithErrors(virtualUrl, {
@@ -25103,7 +25379,7 @@
               (isMovOpen ? safeExternalUrl(MoviesModule.buildNetMirrorUrl(p.tmdbId || rec?.tmdb_id, p.mediaType, p.season, p.episode)) : "");
             const episodes = p.mediaType === "movie" ? [] : (data?.episodes || []);
             const curEp = p.episode;
-            const totalEp = p.mediaType === "movie" ? 1 : (data?.total_episodes || episodes.length || curEp);
+            const totalEp = p.mediaType === "movie" ? 1 : (Math.max(Number(rec?.episodes_in_season || 0), Number(p.metaItem?.episode_count || 0), Number(data?.total_episodes || 0), Number(episodes.length || 0)) || curEp);
             const showProxyHint = activeSrv && activeSrv.requires_proxy && !isProxyConfigured() && !p.loading && !p.error;
             const pluginCtx = { state: p, server: activeSrv, data, record: rec, engine: this };
             const unitLabel = p.mediaType === "movie"
@@ -25184,8 +25460,8 @@
                   p.loading
                     ? `<div class="player-loading-overlay"><span class="sync-spinner"></span><span>${isMovOpen ? `Preparing stream for ${esc(p.title || "title")}...` : `Loading Episode ${esc(String(curEp))}...`}</span></div>`
                     : p.error
-                    ? `<div class="player-loading-overlay" style="max-width:460px;margin:0 auto;">
-                        <div class="alert-error" style="margin:0;"><strong>Playback could not start inside the app.</strong><div style="margin-top:4px;opacity:0.9;">${esc(sanitizeProviderText(p.error))}</div></div>
+                    ? `<div class="player-loading-overlay" style="max-width:460px;width:100%;box-sizing:border-box;padding:12px;margin:0 auto;">
+                        <div class="alert-error" style="margin:0;width:100%;max-width:100%;box-sizing:border-box;overflow-wrap:anywhere;word-break:break-word;white-space:normal;"><strong>Playback could not start inside the app.</strong><div style="margin-top:4px;opacity:0.9;overflow-wrap:anywhere;word-break:break-word;white-space:normal;">${esc(sanitizeProviderText(p.error))}</div></div>
                         ${window.OmniverseSprintModules.OfflineManager.renderErrorActionsHtml(p,`<div class="btn-group" style="justify-content:center;"><button id="watch-retry-btn" type="button" class="btn-primary">↻ Retry</button>${openExternalUrl?`<a id="watch-open-browser-btn" class="btn-chip btn-chip-cyan" href="${esc(openExternalUrl)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open in Browser ↗</a>`:""}<button id="watch-switch-match-btn" type="button" class="btn-chip btn-chip-indigo">Wrong anime? Switch match</button><button id="watch-err-back-btn" type="button" class="btn-ghost">Back</button></div>`)}
                         ${this.renderSwitchMatchPickerHtml()}
                       </div>`
