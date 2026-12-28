@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.0"; window.__APP_WEB_CODE__ = 24;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.1"; window.__APP_WEB_CODE__ = 25;</script>
     <script>
       (function () {
         try {
@@ -7047,6 +7047,13 @@
               vid.ontimeupdate = function () {
                 var now = Date.now();
                 if (now - lastSavedAt > 3000) { lastSavedAt = now; persistLocal(false); }
+                if (win.OmniverseSprintModules && win.OmniverseSprintModules.WatchHealth) {
+                  win.OmniverseSprintModules.WatchHealth.onVideoTick({
+                    title: item.title, episode: item.episode || 1,
+                    currentTime: vid.currentTime, duration: vid.duration,
+                    paused: vid.paused, source: "offline",
+                  });
+                }
               };
               vid.onpause = function () { persistLocal(false); };
               vid.onended = function () { recordDone(); };
@@ -7078,6 +7085,7 @@
           _leaderboard: null,
           _lbPeriod: "all",
           _lbSort: "hours",
+          _lbMode: "verified",
           _lbLoading: false,
           _lbError: "",
           isOpen: function () { return Boolean(this._open || this._menuOpen); },
@@ -7236,7 +7244,7 @@
           },
           loadLeaderboard: function (forceRefresh) {
             var self = this;
-            var cacheKey = "lb:" + String(this._lbPeriod || "all") + ":" + String(this._lbSort || "hours");
+            var cacheKey = "lb:" + String(this._lbPeriod || "all") + ":" + String(this._lbSort || "hours") + ":" + String(this._lbMode || "verified");
             var cachedEntry = (win.OmniDBCache && typeof win.OmniDBCache.getSync === "function")
               ? win.OmniDBCache.getSync(cacheKey)
               : null;
@@ -7253,7 +7261,7 @@
             this._lbError = "";
             this.render();
             if (win.OmniDBCache) win.OmniDBCache.setHeaderSync(true);
-            callBackend("getLeaderboard", [this._lbPeriod, this._lbSort])
+            callBackend("getLeaderboard", [this._lbPeriod, this._lbSort, this._lbMode || "verified"])
               .then(function (res) {
                 if (!res) return;
                 var prevHash = cachedEntry ? cachedEntry.hash : "";
@@ -7443,8 +7451,13 @@
                 '<button type="button" class="omni-btn ' + (this._lbPeriod === "weekly" ? "omni-btn-primary" : "") + '" data-lb-period="weekly">This Week</button>' +
                 '<button type="button" class="omni-btn ' + (this._lbPeriod === "monthly" ? "omni-btn-primary" : "") + '" data-lb-period="monthly">This Month</button>' +
                 '</div>' +
+                '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:8px;">' +
+                '<div style="display:flex;gap:4px;">' +
+                '<button type="button" class="omni-btn ' + ((this._lbMode || "verified") === "verified" ? "omni-btn-primary" : "") + '" style="min-height:30px;padding:3px 10px;font-size:11px;" data-lb-mode="verified">✓ Verified</button>' +
+                '<button type="button" class="omni-btn ' + (this._lbMode === "catalog" ? "omni-btn-primary" : "") + '" style="min-height:30px;padding:3px 10px;font-size:11px;" data-lb-mode="catalog">Catalog / Backlog</button>' +
+                '</div></div>' +
                 '<div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px;">' +
-                '<div style="font-size:11px;color:#94a3b8;">' + esc(lb.rangeLabel || (this._lbPeriod === "all" ? "All Time (Full Watchlists)" : (this._lbPeriod === "weekly" ? "Current Week (IST)" : "Current Month (IST)"))) + '</div>' +
+                '<div style="font-size:11px;color:#94a3b8;">' + esc(lb.rangeLabel || (this._lbPeriod === "all" ? (this._lbMode === "catalog" ? "All Time (Catalog / Backlog)" : "All Time (Verified Playback)") : (this._lbPeriod === "weekly" ? "Current Week (IST)" : "Current Month (IST)"))) + '</div>' +
                 '<div style="display:flex;gap:4px;">' +
                 '<button type="button" class="omni-btn ' + (this._lbSort === "hours" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="hours">Hours</button>' +
                 '<button type="button" class="omni-btn ' + (this._lbSort === "units" ? "omni-btn-primary" : "") + '" style="min-height:32px;padding:4px 10px;font-size:11px;" data-lb-sort="units">Episodes</button>' +
@@ -7633,6 +7646,9 @@
             });
             el.querySelectorAll("[data-lb-sort]").forEach(function (b) {
               b.onclick = function () { self._lbSort = b.getAttribute("data-lb-sort"); self.loadLeaderboard(); };
+            });
+            el.querySelectorAll("[data-lb-mode]").forEach(function (b) {
+              b.onclick = function () { self._lbMode = b.getAttribute("data-lb-mode") || "verified"; self.loadLeaderboard(true); };
             });
             var expBtn = doc.getElementById("omni-exp-mine");
             if (expBtn) expBtn.onclick = function () {
@@ -9812,6 +9828,285 @@
           return { init: init, threshold: _THRESHOLD, isBlockedTarget: isBlockedTarget };
         })();
 
+        var WatchHealth = (function () {
+          var SCHEMA_VERSION = 1;
+          var LEDGER_KEY = "omniverse_watch_health_ledger_v1";
+          var HEARTBEAT_SEC = 30;
+          var MAX_TICK_SEC = 45;
+          var VERIFIED_RATIO = 0.80;
+          var VERIFIED_MIN_SEC = 900;
+          var _anchor = {};
+          var _lastDiskWrite = 0;
+          var _lastSyncAt = 0;
+          var _driveFileId = "";
+
+          function epKey(title, episode) {
+            var slug = String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+            return (slug || "item") + "::ep" + Math.max(1, Number(episode) || 1);
+          }
+
+          function emptyLedger(userId) {
+            return {
+              version: SCHEMA_VERSION,
+              userId: String(userId || "anon").toLowerCase().replace(/[^a-z0-9_.-]+/g, "_").slice(0, 64),
+              verifiedSeconds: 0,
+              verifiedEpisodes: 0,
+              backlogEpisodes: 0,
+              episodes: {},
+              updatedAt: new Date().toISOString(),
+            };
+          }
+
+          function recomputeTotals(ledger) {
+            var eps = ledger.episodes || {};
+            var totalSec = 0;
+            var totalEp = 0;
+            Object.keys(eps).forEach(function (k) {
+              var e = eps[k];
+              if (!e) return;
+              totalSec += Math.max(0, Math.floor(Number(e.watchedSeconds) || 0));
+              if (e.verified) totalEp += 1;
+            });
+            ledger.verifiedSeconds = Math.max(Number(ledger.verifiedSeconds) || 0, totalSec);
+            ledger.verifiedEpisodes = Math.max(Number(ledger.verifiedEpisodes) || 0, totalEp);
+            ledger.version = SCHEMA_VERSION;
+            return ledger;
+          }
+
+          function readLedger() {
+            try {
+              var raw = win.localStorage && win.localStorage.getItem(LEDGER_KEY);
+              var parsed = raw ? JSON.parse(raw) : null;
+              if (parsed && typeof parsed === "object" && parsed.episodes) return recomputeTotals(parsed);
+            } catch (_e) {}
+            var u = currentUser();
+            return emptyLedger((u && u.gmail) || "anon");
+          }
+
+          function mergeLedgers(localL, remoteL) {
+            var a = localL && typeof localL === "object" ? localL : emptyLedger("anon");
+            var b = remoteL && typeof remoteL === "object" ? remoteL : emptyLedger(a.userId);
+            var out = emptyLedger(a.userId || b.userId);
+            out.episodes = Object.assign({}, b.episodes || {});
+            var aEps = a.episodes || {};
+            Object.keys(aEps).forEach(function (k) {
+              var ae = aEps[k];
+              var be = out.episodes[k];
+              if (!be) { out.episodes[k] = Object.assign({}, ae); return; }
+              var newerTs = (String(ae.updatedAt || "") >= String(be.updatedAt || "")) ? ae.updatedAt : be.updatedAt;
+              out.episodes[k] = Object.assign({}, be, ae, {
+                watchedSeconds: Math.max(Number(ae.watchedSeconds) || 0, Number(be.watchedSeconds) || 0),
+                duration: Math.max(Number(ae.duration) || 0, Number(be.duration) || 0),
+                verified: Boolean(ae.verified || be.verified),
+                updatedAt: newerTs || new Date().toISOString(),
+              });
+            });
+            out.verifiedSeconds = Math.max(Number(a.verifiedSeconds) || 0, Number(b.verifiedSeconds) || 0);
+            out.verifiedEpisodes = Math.max(Number(a.verifiedEpisodes) || 0, Number(b.verifiedEpisodes) || 0);
+            out.backlogEpisodes = Math.max(Number(a.backlogEpisodes) || 0, Number(b.backlogEpisodes) || 0);
+            out.updatedAt = new Date().toISOString();
+            return recomputeTotals(out);
+          }
+
+          function writeAndroidPrivateFile(ledger) {
+            try {
+              var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+              if (!fsPl || typeof fsPl.writeFile !== "function" || !isStrictNativeAndroid()) return Promise.resolve(false);
+              return Promise.resolve(fsPl.writeFile({
+                path: "data/watch_health.json",
+                directory: "DATA",
+                data: JSON.stringify(ledger),
+                encoding: "utf8",
+                recursive: true,
+              })).then(function () { return true; }).catch(function () { return false; });
+            } catch (_e) { return Promise.resolve(false); }
+          }
+
+          function syncIosDriveFile(ledger, accessToken) {
+            var tok = String(accessToken || win.__OMNIVERSE_DRIVE_TOKEN__ || "").trim();
+            if (!tok || typeof win.fetch !== "function" || isStrictNativeAndroid()) return Promise.resolve(false);
+            var fileName = "watch_health_" + (ledger.userId || "user") + ".json";
+            var headers = { Authorization: "Bearer " + tok };
+            var findUrl = _driveFileId
+              ? ""
+              : "https://www.googleapis.com/drive/v3/files?spaces=appDataFolder&q=" + encodeURIComponent("name='" + fileName + "' and trashed=false") + "&fields=files(id)";
+            var resolveId = _driveFileId
+              ? Promise.resolve(_driveFileId)
+              : win.fetch(findUrl, { headers: headers })
+                  .then(function (r) { return r && r.ok ? r.json() : null; })
+                  .then(function (j) {
+                    var id = j && Array.isArray(j.files) && j.files[0] ? j.files[0].id : "";
+                    if (id) _driveFileId = id;
+                    return id;
+                  })
+                  .catch(function () { return ""; });
+            return resolveId.then(function (fid) {
+              var payload = JSON.stringify(ledger);
+              if (fid) {
+                return win.fetch("https://www.googleapis.com/upload/drive/v3/files/" + encodeURIComponent(fid) + "?uploadType=media", {
+                  method: "PATCH",
+                  headers: Object.assign({ "Content-Type": "application/json" }, headers),
+                  body: payload,
+                }).then(function (r) { return Boolean(r && r.ok); });
+              }
+              var boundary = "omni_wh_" + Date.now();
+              var meta = JSON.stringify({ name: fileName, parents: ["appDataFolder"], mimeType: "application/json" });
+              var body = "--" + boundary + "\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n" + meta +
+                "\r\n--" + boundary + "\r\nContent-Type: application/json\r\n\r\n" + payload + "\r\n--" + boundary + "--";
+              return win.fetch("https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id", {
+                method: "POST",
+                headers: Object.assign({ "Content-Type": "multipart/related; boundary=" + boundary }, headers),
+                body: body,
+              })
+                .then(function (r) { return r && r.ok ? r.json() : null; })
+                .then(function (j) { if (j && j.id) { _driveFileId = j.id; return true; } return false; });
+            }).catch(function () { return false; });
+          }
+
+          function persistLedger(ledger, forceDisk) {
+            recomputeTotals(ledger);
+            ledger.updatedAt = new Date().toISOString();
+            try { if (win.localStorage) win.localStorage.setItem(LEDGER_KEY, JSON.stringify(ledger)); } catch (_e) {}
+            if (win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
+              win.OmniDBCache.set("watch_health:v1", ledger, 30 * 24 * 60 * 60 * 1000);
+            }
+            var now = Date.now();
+            if (forceDisk || now - _lastDiskWrite > 25000) {
+              _lastDiskWrite = now;
+              void writeAndroidPrivateFile(ledger);
+              void syncIosDriveFile(ledger);
+            }
+          }
+
+          function getCompactSummary(ledgerOpt) {
+            var l = recomputeTotals(ledgerOpt || readLedger());
+            var u = currentUser();
+            return {
+              email: String((u && u.gmail) || l.userId || "").toLowerCase(),
+              verifiedEpisodes: l.verifiedEpisodes,
+              verifiedSeconds: l.verifiedSeconds,
+              backlogEpisodes: l.backlogEpisodes,
+              updatedAt: l.updatedAt || new Date().toISOString(),
+            };
+          }
+
+          function syncSummary(callFn) {
+            if (win.navigator && win.navigator.onLine === false) return Promise.resolve(false);
+            var fn = callFn || callBackend;
+            if (typeof fn !== "function") return Promise.resolve(false);
+            _lastSyncAt = Date.now();
+            return Promise.resolve(fn("syncVerifiedWatchSummary", [getCompactSummary()]))
+              .then(function () { return true; })
+              .catch(function () { return false; });
+          }
+
+          function onVideoTick(info) {
+            if (!info || !info.title) return null;
+            var visible = !doc || !doc.visibilityState || doc.visibilityState !== "hidden";
+            var key = epKey(info.title, info.episode);
+            var cur = Math.max(0, Number(info.currentTime) || 0);
+            var dur = Math.max(0, Number(info.duration) || 0);
+            if (info.paused || !visible) {
+              _anchor[key] = cur;
+              return null;
+            }
+            var prev = _anchor[key];
+            _anchor[key] = cur;
+            if (prev === undefined) return null;
+            var delta = cur - prev;
+            if (delta <= 0 || delta > MAX_TICK_SEC) return null;
+            return recordHeartbeat({
+              title: info.title,
+              episode: info.episode,
+              duration: dur,
+              deltaSeconds: delta,
+              paused: false,
+              visible: true,
+              source: info.source || "online",
+            });
+          }
+
+          function recordHeartbeat(opts) {
+            var o = opts || {};
+            if (!o.title || o.paused || o.visible === false) return null;
+            var delta = Math.min(MAX_TICK_SEC, Math.max(0, Number(o.deltaSeconds) || 0));
+            if (delta <= 0) return null;
+            var l = readLedger();
+            var key = epKey(o.title, o.episode);
+            var rec = l.episodes[key] || {
+              title: String(o.title),
+              episode: Math.max(1, Number(o.episode) || 1),
+              duration: 0,
+              watchedSeconds: 0,
+              verified: false,
+              source: o.source === "offline" ? "offline" : "online",
+              updatedAt: new Date().toISOString(),
+            };
+            rec.watchedSeconds = Math.floor(Number(rec.watchedSeconds) || 0) + delta;
+            if (Number(o.duration) > 0) rec.duration = Math.max(Number(rec.duration) || 0, Math.floor(Number(o.duration)));
+            rec.source = o.source === "offline" ? "offline" : (rec.source || "online");
+            var meetsRatio = rec.duration >= 60 && rec.watchedSeconds >= rec.duration * VERIFIED_RATIO;
+            var meetsMin = rec.watchedSeconds >= VERIFIED_MIN_SEC;
+            var justVerified = !rec.verified && (meetsRatio || meetsMin);
+            if (justVerified) rec.verified = true;
+            rec.updatedAt = new Date().toISOString();
+            l.episodes[key] = rec;
+            persistLedger(l, justVerified);
+            if (justVerified || Date.now() - _lastSyncAt > 120000) void syncSummary();
+            return { entry: rec, ledger: l, justVerified: justVerified };
+          }
+
+          function recordBacklog(count) {
+            var n = Math.max(0, Math.floor(Number(count) || 1));
+            var l = readLedger();
+            l.backlogEpisodes = (Number(l.backlogEpisodes) || 0) + n;
+            persistLedger(l, true);
+            return l;
+          }
+
+          function attachOnlineMonitor() {
+            if (typeof win.addEventListener === "function") {
+              win.addEventListener("online", function () { void syncSummary(); });
+            }
+            if (typeof doc !== "undefined" && typeof doc.addEventListener === "function" && typeof setInterval === "function") {
+              var _iv = setInterval(function () {
+                var vid = doc.getElementById("watch-video");
+                if (!vid || vid.paused) return;
+                var tEl = doc.querySelector(".watch-title-text h2");
+                var title = tEl ? String(tEl.textContent || "").trim() : "";
+                if (!title) return;
+                onVideoTick({
+                  title: title,
+                  episode: Number(vid.getAttribute("data-ep") || 1),
+                  currentTime: vid.currentTime,
+                  duration: vid.duration,
+                  paused: vid.paused,
+                  source: "online",
+                });
+              }, HEARTBEAT_SEC * 1000);
+              if (_iv && typeof _iv.unref === "function") _iv.unref();
+            }
+          }
+
+          return {
+            SCHEMA_VERSION: SCHEMA_VERSION,
+            HEARTBEAT_SEC: HEARTBEAT_SEC,
+            MAX_TICK_SEC: MAX_TICK_SEC,
+            VERIFIED_RATIO: VERIFIED_RATIO,
+            VERIFIED_MIN_SEC: VERIFIED_MIN_SEC,
+            readLedger: readLedger,
+            mergeLedgers: mergeLedgers,
+            onVideoTick: onVideoTick,
+            recordHeartbeat: recordHeartbeat,
+            recordBacklog: recordBacklog,
+            getCompactSummary: getCompactSummary,
+            writeAndroidPrivateFile: writeAndroidPrivateFile,
+            syncIosDriveFile: syncIosDriveFile,
+            syncSummary: syncSummary,
+            attachOnlineMonitor: attachOnlineMonitor,
+          };
+        })();
+
         win.OmniverseSprintModules = {
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
@@ -9820,6 +10115,7 @@
           DiscoverTop10: DiscoverTop10,
           TasteEngine: TasteEngine,
           PullToRefresh: PullToRefresh,
+          WatchHealth: WatchHealth,
           OmniDBCache: OmniDBCache,
           NavStack: NavStack,
           showExitToast: showExitToast,
@@ -9843,6 +10139,7 @@
             bindSprintPopState();
             wrapMobileClientDuration();
             PullToRefresh.init();
+            WatchHealth.attachOnlineMonitor();
             OfflineManager.attachListener();
             OfflineManager.mountPlayerDownloadButton();
             AppUpdater.init();

@@ -8169,6 +8169,136 @@ test('v1.4.0 Watchlist removes Genre/Year/Rating, adds Downloaded pill, Android 
   assert.equal(iosWin.OmniverseSprintModules.OfflineManager.renderPlayerAudioDlButtonHtml('Solo Leveling', 2), '');
 });
 
+test('v1.4.1 Split Verified Watch-Health: non-scrubbed >=80% or >=15m, Android Directory.Data, iOS per-user Drive file, monotonic merge & Verified Leaderboard default', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  const codeGs = fs.readFileSync(path.join(ROOT, 'apps_script/Code.gs'), 'utf8');
+  const manifest = fs.readFileSync(path.join(ROOT, 'mobile/android/app/src/main/AndroidManifest.xml'), 'utf8');
+
+  assert.ok(!manifest.includes('MANAGE_EXTERNAL_STORAGE'));
+  assert.ok(html.includes('data-lb-mode="verified"'));
+  assert.ok(html.includes('data-lb-mode="catalog"'));
+  assert.ok(codeGs.includes("VERIFIED_SUMMARY_TAB_ = 'VerifiedWatchSummary'"));
+
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  const fsWrites = [];
+  const fetchCalls = [];
+  const summaryCalls = [];
+  const mkWin = (isAndroid) => {
+    const w = {
+      location: { href: 'https://localhost/', search: '', hash: '' },
+      navigator: { userAgent: isAndroid ? 'Android' : 'iPhone', onLine: true },
+      Capacitor: isAndroid ? {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: {
+          Filesystem: { writeFile: (opts) => { fsWrites.push(opts); return Promise.resolve({}); } },
+        },
+      } : undefined,
+      MobileApiClient: {
+        invoke: (action, args) => { if (action === 'syncVerifiedWatchSummary') summaryCalls.push(args[0]); return Promise.resolve({ ok: true }); },
+      },
+      fetch: (url, opts) => { fetchCalls.push({ url, opts }); return Promise.resolve({ ok: true, json: async () => ({ files: [], id: 'drv_123' }) }); },
+      localStorage: {
+        getItem: (k) => ls.has(k) ? ls.get(k) : null,
+        setItem: (k, v) => ls.set(k, String(v)),
+        removeItem: (k) => ls.delete(k),
+      },
+      document: {
+        visibilityState: 'visible',
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        createElement: () => ({ id: '', style: {}, innerHTML: '', classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, appendChild() {}, removeChild() {} }),
+        body: { classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, addEventListener() {} },
+        addEventListener() {},
+      },
+      addEventListener() {},
+    };
+    w.window = w;
+    return w;
+  };
+
+  // Android: Directory.Data write + seek jump ignored + 80% verified + backlog separated
+  const aWin = mkWin(true);
+  vm.runInNewContext(sprintMatch[1], {
+    window: aWin, document: aWin.document, localStorage: aWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const wh = aWin.OmniverseSprintModules.WatchHealth;
+  // First tick sets anchor; huge seek jump (>45s) awards ZERO credit
+  assert.equal(wh.onVideoTick({ title: 'Frieren', episode: 1, currentTime: 0, duration: 100, paused: false, source: 'online' }), null);
+  assert.equal(wh.onVideoTick({ title: 'Frieren', episode: 1, currentTime: 95, duration: 100, paused: false, source: 'online' }), null);
+  assert.equal(wh.readLedger().verifiedEpisodes, 0);
+  // Real non-scrubbed offline playback reaches >= 80% (80s / 100s)
+  wh.recordHeartbeat({ title: 'Frieren', episode: 1, duration: 100, deltaSeconds: 40, paused: false, visible: true, source: 'offline' });
+  const r2 = wh.recordHeartbeat({ title: 'Frieren', episode: 1, duration: 100, deltaSeconds: 40, paused: false, visible: true, source: 'offline' });
+  assert.equal(r2.justVerified, true);
+  assert.equal(wh.readLedger().verifiedEpisodes, 1);
+  // Manual backlog never inflates verifiedEpisodes
+  wh.recordBacklog(10);
+  const sum = wh.getCompactSummary();
+  assert.equal(sum.verifiedEpisodes, 1);
+  assert.equal(sum.backlogEpisodes, 10);
+  // Android wrote to sandboxed Directory.Data -> data/watch_health.json
+  await wh.writeAndroidPrivateFile(wh.readLedger());
+  assert.ok(fsWrites.some((w) => w.directory === 'DATA' && w.path === 'data/watch_health.json'));
+
+  // Monotonic merge prevents stale snapshot from overwriting newer verified totals
+  const merged = wh.mergeLedgers({ version: 1, userId: 'u1', verifiedSeconds: 80, verifiedEpisodes: 1, backlogEpisodes: 5, episodes: { 'f::ep1': { watchedSeconds: 80, duration: 100, verified: true, updatedAt: '2026-12-28T02:00:00Z' } } }, { version: 1, userId: 'u1', verifiedSeconds: 20, verifiedEpisodes: 0, backlogEpisodes: 2, episodes: { 'f::ep1': { watchedSeconds: 20, duration: 100, verified: false, updatedAt: '2026-12-28T01:00:00Z' } } });
+  assert.equal(merged.verifiedSeconds, 80);
+  assert.equal(merged.verifiedEpisodes, 1);
+  assert.equal(merged.episodes['f::ep1'].verified, true);
+
+  // iOS PWA: single per-user Drive file in appDataFolder
+  const iWin = mkWin(false);
+  vm.runInNewContext(sprintMatch[1], {
+    window: iWin, document: iWin.document, localStorage: iWin.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  await iWin.OmniverseSprintModules.WatchHealth.syncIosDriveFile({ version: 1, userId: 'alice_gmail_com', verifiedSeconds: 900, verifiedEpisodes: 1, backlogEpisodes: 0, episodes: {} }, 'tok_test');
+  assert.ok(fetchCalls.some((c) => c.url.includes('spaces=appDataFolder') && c.url.includes('watch_health_alice_gmail_com.json')));
+  assert.ok(fetchCalls.some((c) => c.url.includes('upload/drive/v3/files')));
+
+  // Backend Code.gs monotonic VerifiedWatchSummary + default Verified mode Leaderboard
+  const sheets = new Map();
+  const makeSh = (name, rows = []) => {
+    const data = rows.map((r) => r.slice());
+    return {
+      data, getLastRow: () => data.length, setFrozenRows() {},
+      getRange(r, c, nr = 1, nc = 1) {
+        return {
+          getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (data[r - 1 + i] && data[r - 1 + i][c - 1 + j]) ?? '')),
+          getDisplayValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => String((data[r - 1 + i] && data[r - 1 + i][c - 1 + j]) ?? ''))),
+          setValues(vals) { for (let i = 0; i < vals.length; i++) { while (data.length < r + i) data.push([]); for (let j = 0; j < vals[i].length; j++) data[r - 1 + i][c - 1 + j] = vals[i][j]; } },
+          setFontWeight() {},
+        };
+      },
+    };
+  };
+  sheets.set('Anime Watchlist', makeSh('Anime Watchlist', Array.from({ length: 10 }, () => Array(12).fill(''))));
+  const gsSb = {
+    console, Date, Math, JSON, Array, Object, String, Number, Boolean, RegExp, Error, parseInt, parseFloat, isNaN, isFinite, encodeURIComponent, decodeURIComponent,
+    PropertiesService: { getScriptProperties: () => ({ getProperty: () => null, setProperty() {} }) },
+    CacheService: { getScriptCache: () => ({ get: () => null, put() {}, remove() {} }) },
+    LockService: { getScriptLock: () => ({ tryLock: () => true, waitLock() {}, releaseLock() {} }) },
+    SpreadsheetApp: { getActiveSpreadsheet: () => ({ getSheetByName: (n) => sheets.get(n) || null, insertSheet: (n) => { const s = makeSh(n); sheets.set(n, s); return s; } }) },
+  };
+  vm.runInNewContext(codeGs, gsSb);
+  gsSb.requireUser_ = () => ({ gmail: 'me@test.com', displayName: 'Me', sheetName: 'Anime Watchlist' });
+  gsSb.syncVerifiedWatchSummary({ verifiedEpisodes: 3, verifiedSeconds: 3600, backlogEpisodes: 50 });
+  // Stale lower snapshot must NOT reduce verified totals
+  const mono = gsSb.syncVerifiedWatchSummary({ verifiedEpisodes: 1, verifiedSeconds: 600, backlogEpisodes: 52 });
+  assert.equal(mono.summary.verifiedEpisodes, 3);
+  assert.equal(mono.summary.verifiedSeconds, 3600);
+  const lbRes = gsSb.getLeaderboard('all', 'hours');
+  assert.equal(lbRes.mode, 'verified');
+  assert.equal(lbRes.myRank.verifiedEpisodes, 3);
+  assert.equal(lbRes.myRank.hoursWatched, 1);
+});
+
 
 
 

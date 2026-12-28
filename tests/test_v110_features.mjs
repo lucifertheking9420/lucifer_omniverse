@@ -169,7 +169,7 @@ test('v1.1.0 Multi-user Leaderboard All-Time ranks active users by hours/episode
   };
   vm.runInNewContext(block, sb);
 
-  const res = sb.getLeaderboard('all', 'hours');
+  const res = sb.getLeaderboard('all', 'hours', 'catalog');
   assert.equal(res.ok, true);
   assert.equal(res.period, 'all');
   assert.equal(res.entries.length, 2);

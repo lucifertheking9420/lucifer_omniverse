@@ -2978,8 +2978,78 @@ function readUserWatchlistSummary_(ss, sheetName, fallbackMinutesFromLog) {
   return out;
 }
 
-function getLeaderboard(period, sortBy) {
+var VERIFIED_SUMMARY_TAB_ = 'VerifiedWatchSummary';
+var VERIFIED_SUMMARY_HEADERS_ = ['email', 'verifiedEpisodes', 'verifiedSeconds', 'backlogEpisodes', 'updatedAt'];
+
+function readVerifiedSummaryMap_(ss) {
+  var map = {};
+  if (!ss) return map;
+  var sh = ss.getSheetByName(VERIFIED_SUMMARY_TAB_);
+  if (!sh) return map;
+  var lastRow = typeof sh.getLastRow === 'function' ? sh.getLastRow() : 1;
+  if (lastRow < 2) return map;
+  var vals = sh.getRange(2, 1, lastRow - 1, VERIFIED_SUMMARY_HEADERS_.length).getDisplayValues();
+  for (var i = 0; i < vals.length; i++) {
+    var em = normalizeEmail_(vals[i][0]);
+    if (!em) continue;
+    map[em] = {
+      rowNumber: 2 + i,
+      email: em,
+      verifiedEpisodes: Math.max(0, Number(vals[i][1]) || 0),
+      verifiedSeconds: Math.max(0, Number(vals[i][2]) || 0),
+      backlogEpisodes: Math.max(0, Number(vals[i][3]) || 0),
+      updatedAt: String(vals[i][4] || ''),
+    };
+  }
+  return map;
+}
+
+function syncVerifiedWatchSummary(summary) {
+  var me = requireUser_('syncVerifiedWatchSummary');
+  var email = normalizeEmail_(me.gmail);
+  if (!email) throw makeError_('Authenticated user email required.', 'auth_error', 401);
+  var src = (summary && typeof summary === 'object') ? summary : {};
+  var inEp = Math.max(0, Math.floor(Number(src.verifiedEpisodes) || 0));
+  var inSec = Math.max(0, Math.floor(Number(src.verifiedSeconds) || 0));
+  var inBacklog = Math.max(0, Math.floor(Number(src.backlogEpisodes) || 0));
+  var nowIso = new Date().toISOString();
+
+  return withScriptLock_(function () {
+    var ss = SpreadsheetApp.getActiveSpreadsheet();
+    if (!ss) throw makeError_('No active Spreadsheet bound.', 'configuration_error', 503);
+    var sh = ss.getSheetByName(VERIFIED_SUMMARY_TAB_);
+    if (!sh) {
+      sh = ss.insertSheet(VERIFIED_SUMMARY_TAB_);
+      sh.getRange(1, 1, 1, VERIFIED_SUMMARY_HEADERS_.length).setValues([VERIFIED_SUMMARY_HEADERS_]);
+      try { sh.getRange(1, 1, 1, VERIFIED_SUMMARY_HEADERS_.length).setFontWeight('bold'); } catch (_f) {}
+      try { if (typeof sh.setFrozenRows === 'function') sh.setFrozenRows(1); } catch (_z) {}
+    }
+    var map = readVerifiedSummaryMap_(ss);
+    var prev = map[email];
+    // Monotonic merge so stale offline snapshots never overwrite newer verified totals
+    var nextEp = prev ? Math.max(prev.verifiedEpisodes, inEp) : inEp;
+    var nextSec = prev ? Math.max(prev.verifiedSeconds, inSec) : inSec;
+    var nextBacklog = Math.max(0, inBacklog);
+    var rowVals = [[email, nextEp, nextSec, nextBacklog, nowIso]];
+    if (prev && prev.rowNumber >= 2) sh.getRange(prev.rowNumber, 1, 1, 5).setValues(rowVals);
+    else sh.getRange((sh.getLastRow ? sh.getLastRow() : 1) + 1, 1, 1, 5).setValues(rowVals);
+    return {
+      ok: true,
+      success: true,
+      summary: {
+        email: email,
+        verifiedEpisodes: nextEp,
+        verifiedSeconds: nextSec,
+        backlogEpisodes: nextBacklog,
+        updatedAt: nowIso,
+      },
+    };
+  });
+}
+
+function getLeaderboard(period, sortBy, mode) {
   var me = requireUser_('getLeaderboard');
+  var cleanMode = String(mode || 'verified').trim().toLowerCase() === 'catalog' ? 'catalog' : 'verified';
   var cleanPeriod = String(period || 'all').trim().toLowerCase();
   var isAllTime = (cleanPeriod === 'all' || cleanPeriod === 'alltime' || cleanPeriod === 'all_time' || cleanPeriod === 'overall');
   var cleanSort = String(sortBy || 'hours').trim().toLowerCase() === 'units' || String(sortBy || '').trim().toLowerCase() === 'episodes'
@@ -3033,22 +3103,33 @@ function getLeaderboard(period, sortBy) {
     }
 
     var allEmails = Object.keys(activeByEmail);
+    var verifiedMap = typeof readVerifiedSummaryMap_ === 'function' ? readVerifiedSummaryMap_(ss) : {};
     var allList = [];
     for (var ui = 0; ui < allEmails.length; ui++) {
       var userEm = allEmails[ui];
       if (blockedEmails[userEm]) continue;
       var shName = sheetByEmail[userEm] || (isAdminEmail_(userEm) ? APP_CONFIG.SHEET_NAME : '');
       var summary = readUserWatchlistSummary_(ss, shName, logMinsByEmail[userEm] || 0);
-      var epFinal = Math.max(summary.episodesWatched, logUnitsByEmail[userEm] || 0);
-      var hrsFinal = summary.hoursWatched;
-      if (hrsFinal <= 0 && epFinal > 0) hrsFinal = Number(((epFinal * 24) / 60).toFixed(1));
+      var catEp = Math.max(summary.episodesWatched, logUnitsByEmail[userEm] || 0);
+      var catHrs = summary.hoursWatched;
+      if (catHrs <= 0 && catEp > 0) catHrs = Number(((catEp * 24) / 60).toFixed(1));
+      var vs = verifiedMap[userEm] || { verifiedEpisodes: 0, verifiedSeconds: 0, backlogEpisodes: catEp };
+      var vEp = vs.verifiedEpisodes;
+      var vHrs = Number((vs.verifiedSeconds / 3600).toFixed(1));
+      var rankEp = cleanMode === 'verified' ? vEp : catEp;
+      var rankHrs = cleanMode === 'verified' ? vHrs : catHrs;
       allList.push({
         _email: userEm,
         displayName: activeByEmail[userEm] || 'Viewer',
-        unitsWatched: epFinal,
-        episodesWatched: epFinal,
-        hoursWatched: hrsFinal,
-        animeEpisodes: epFinal,
+        unitsWatched: rankEp,
+        episodesWatched: rankEp,
+        hoursWatched: rankHrs,
+        verifiedEpisodes: vEp,
+        verifiedHours: vHrs,
+        backlogEpisodes: Math.max(0, vs.backlogEpisodes || Math.max(0, catEp - vEp)),
+        catalogEpisodes: catEp,
+        catalogHours: catHrs,
+        animeEpisodes: rankEp,
         moviesCount: 0,
         completedCount: summary.completedCount,
         avgRating: summary.avgRating,
@@ -3076,6 +3157,11 @@ function getLeaderboard(period, sortBy) {
         unitsWatched: allList[ai].unitsWatched,
         episodesWatched: allList[ai].episodesWatched,
         hoursWatched: allList[ai].hoursWatched,
+        verifiedEpisodes: allList[ai].verifiedEpisodes,
+        verifiedHours: allList[ai].verifiedHours,
+        backlogEpisodes: allList[ai].backlogEpisodes,
+        catalogEpisodes: allList[ai].catalogEpisodes,
+        catalogHours: allList[ai].catalogHours,
         animeEpisodes: allList[ai].animeEpisodes,
         moviesCount: allList[ai].moviesCount,
         completedCount: allList[ai].completedCount,
@@ -3103,8 +3189,9 @@ function getLeaderboard(period, sortBy) {
       ok: true,
       success: true,
       period: 'all',
+      mode: cleanMode,
       sortBy: cleanSort,
-      rangeLabel: 'All Time (Full Watchlists)',
+      rangeLabel: cleanMode === 'verified' ? 'All Time (Verified Playback)' : 'All Time (Catalog / Backlog)',
       timezone: 'Asia/Kolkata',
       entries: allSanitized,
       totalParticipants: allSanitized.length,
@@ -3548,6 +3635,7 @@ var RATE_LIMITED_WRITE_ACTIONS_ = {
   saveMovieUserWatchState: true,
   submitUserFeedback: true,
   recordTasteSignals: true,
+  syncVerifiedWatchSummary: true,
 };
 
 function normalizeEmail_(email) {
@@ -5020,8 +5108,11 @@ function dispatchAction_(action, payload) {
     case 'getLeaderboard':
       return getLeaderboard(
         args ? args[0] : (payload && payload.period),
-        args ? args[1] : (payload && payload.sortBy)
+        args ? args[1] : (payload && payload.sortBy),
+        args ? args[2] : (payload && payload.mode)
       );
+    case 'syncVerifiedWatchSummary':
+      return syncVerifiedWatchSummary(args ? args[0] : (payload && payload.summary ? payload.summary : payload));
     case 'wtCreateRoom':
       return wtCreateRoom(args ? args[0] : payload);
     case 'wtJoinRoom':
