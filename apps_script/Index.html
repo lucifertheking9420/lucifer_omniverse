@@ -10749,7 +10749,9 @@
         var PlayerPro = (function () {
           var QCAP_KEY = "omniverse_player_quality_cap_v1";
           var AUTOSKIP_KEY = "omniverse_player_autoskip_v1";
-          var SKIP_CACHE_PREFIX = "skip:v1:";
+          var SKIP_CACHE_PREFIX = "skip:v2:";
+          var SKIP_FOUND_TTL_MS = 24 * 60 * 60 * 1000;
+          var SKIP_NONE_TTL_MS = 2 * 60 * 60 * 1000;
           var QUALITIES = [
             { id: "auto", label: "Auto", height: 0 },
             { id: "1080", label: "1080p", height: 1080 },
@@ -10761,15 +10763,31 @@
           var _activeHls = null;
           var _openSection = "";
           var _skipIntervals = {};
+          var _skipInFlight = {};
           var _skippedOnce = {};
           var _lastUndo = null;
           var _toastTimer = null;
           var _moBound = false;
           var _holdBound = false;
+          var _lastMetaKey = "";
 
           function isIosNative() {
             var ua = String((win.navigator && win.navigator.userAgent) || "");
             return /iPhone|iPad|iPod/i.test(ua);
+          }
+
+          function logSkip(msg, extra) {
+            try {
+              if (win.console && typeof win.console.info === "function") {
+                if (extra !== undefined) win.console.info("[PlayerPro AutoSkip] " + msg, extra);
+                else win.console.info("[PlayerPro AutoSkip] " + msg);
+              }
+            } catch (_e) {}
+          }
+
+          function getStageHost() {
+            if (!doc || typeof doc.querySelector !== "function") return null;
+            return doc.querySelector("#player-stage-inner, #player-stage, .watch-stage-wrap, #watch-player-overlay, #watch-player-content");
           }
 
           function getQualityCap() {
@@ -10803,6 +10821,45 @@
             return Boolean(enabled);
           }
 
+          function normalizeBaseTitle(rawTitle) {
+            return String(rawTitle || "")
+              .replace(/\((?:sub|dub|tv|uncensored|raw|hd|\d{4})\)/gi, " ")
+              .replace(/\b(?:season\s*\d+|s\d+|part\s*\d+|cour\s*\d+|ep(?:isode)?\s*\d+)\b/gi, " ")
+              .replace(/[:\-–—]+\s*$/, "")
+              .replace(/\s{2,}/g, " ")
+              .trim();
+          }
+
+          function resolveSeasonEpisode(seasons, cumulativeEp) {
+            var ep = Math.max(1, Math.floor(Number(cumulativeEp) || 1));
+            var list = Array.isArray(seasons) ? seasons.filter(function (m) {
+              return m && Number(m.idMal) > 0 && Number(m.episodes) > 0;
+            }) : [];
+            if (!list.length) return null;
+            var acc = 0;
+            for (var i = 0; i < list.length; i++) {
+              var count = Number(list[i].episodes);
+              if (ep <= acc + count) {
+                return {
+                  malId: Number(list[i].idMal),
+                  localEp: ep - acc,
+                  title: String((list[i].title && (list[i].title.english || list[i].title.romaji)) || ""),
+                  parentMalId: i > 0 ? Number(list[i - 1].idMal) : 0,
+                  parentEpisodes: i > 0 ? Number(list[i - 1].episodes) : 0,
+                };
+              }
+              acc += count;
+            }
+            var last = list[list.length - 1];
+            return {
+              malId: Number(last.idMal),
+              localEp: Math.max(1, ep - (acc - Number(last.episodes))),
+              title: String((last.title && (last.title.english || last.title.romaji)) || ""),
+              parentMalId: 0,
+              parentEpisodes: 0,
+            };
+          }
+
           function pickMaxLevelForCap(levels, capHeight) {
             if (!Array.isArray(levels) || !levels.length || !capHeight) return -1;
             var bestIdx = -1;
@@ -10812,7 +10869,6 @@
               if (h > 0 && h <= capHeight && h >= bestH) { bestH = h; bestIdx = i; }
             }
             if (bestIdx >= 0) return bestIdx;
-            // If all available levels exceed the cap, choose the lowest available level
             var lowIdx = 0;
             var lowH = Infinity;
             for (var j = 0; j < levels.length; j++) {
@@ -10861,8 +10917,8 @@
           }
 
           function skipKey(slug, ep) {
-            var s = String(slug || "ep").toLowerCase().replace(/[^a-z0-9]+/g, "_");
-            return SKIP_CACHE_PREFIX + s + ":ep" + Math.max(1, Number(ep) || 1);
+            var norm = normalizeBaseTitle(slug || "ep").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "") || "ep";
+            return SKIP_CACHE_PREFIX + norm + ":ep" + Math.max(1, Number(ep) || 1);
           }
 
           function setSkipIntervals(slug, ep, intervals) {
@@ -10870,11 +10926,15 @@
             var clean = {
               op: (intervals && intervals.op && intervals.op.end > intervals.op.start) ? { start: Number(intervals.op.start), end: Number(intervals.op.end) } : null,
               ed: (intervals && intervals.ed && intervals.ed.end > intervals.ed.start) ? { start: Number(intervals.ed.start), end: Number(intervals.ed.end) } : null,
+              malId: Number((intervals && intervals.malId) || 0),
+              localEp: Number((intervals && intervals.localEp) || 0),
+              status: (intervals && intervals.status) || ((intervals && (intervals.op || intervals.ed)) ? "found" : "none"),
+              reason: String((intervals && intervals.reason) || ""),
               savedAt: Date.now(),
             };
             _skipIntervals[key] = clean;
             if (win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
-              win.OmniDBCache.set(key, clean, 24 * 60 * 60 * 1000);
+              win.OmniDBCache.set(key, clean, clean.status === "found" ? SKIP_FOUND_TTL_MS : SKIP_NONE_TTL_MS);
             }
             return clean;
           }
@@ -10889,8 +10949,120 @@
             return null;
           }
 
+          function parseSkipResults(results) {
+            var op = null;
+            var ed = null;
+            var arr = Array.isArray(results) ? results : [];
+            for (var i = 0; i < arr.length; i++) {
+              var r = arr[i];
+              var iv = r && r.interval;
+              if (!iv || !isFinite(iv.startTime) || !isFinite(iv.endTime) || iv.endTime <= iv.startTime) continue;
+              if (r.skipType === "op" && !op) op = { start: Number(iv.startTime), end: Number(iv.endTime) };
+              if (r.skipType === "ed" && !ed) ed = { start: Number(iv.startTime), end: Number(iv.endTime) };
+            }
+            return { op: op, ed: ed };
+          }
+
+          function fetchAniskip(malId, epNum, epLen) {
+            if (typeof fetch !== "function" || !malId || !epNum) return Promise.resolve({ op: null, ed: null });
+            var lenParam = Math.round(Number(epLen) || 0);
+            var tryLen = function (lenVal) {
+              var url = "https://api.aniskip.com/v2/skip-times/" + encodeURIComponent(malId) + "/" + encodeURIComponent(epNum) +
+                "?types[]=op&types[]=ed&episodeLength=" + encodeURIComponent(lenVal);
+              return Promise.resolve(fetch(url))
+                .then(function (r) { return (r && r.ok) ? r.json() : null; })
+                .then(function (j) { return (j && j.found && Array.isArray(j.results)) ? parseSkipResults(j.results) : { op: null, ed: null }; })
+                .catch(function () { return { op: null, ed: null }; });
+            };
+            return tryLen(lenParam).then(function (res) {
+              if ((res.op || res.ed) || lenParam === 0) return res;
+              return tryLen(0);
+            });
+          }
+
+          function resolveSkipIntervals(title, ep, duration, hintObj) {
+            var epNum = Math.max(1, Math.floor(Number(ep) || 1));
+            var cleanTitle = normalizeBaseTitle(title);
+            if (!cleanTitle) return Promise.resolve(null);
+            var key = skipKey(cleanTitle, epNum);
+
+            // 1. Direct embedded chapter/skip hints if provided
+            var h = hintObj && typeof hintObj === "object" ? hintObj : null;
+            if (h && ((h.intro && h.intro.end > h.intro.start) || (h.outro && h.outro.end > h.outro.start))) {
+              var savedHint = setSkipIntervals(cleanTitle, epNum, { op: h.intro || null, ed: h.outro || null, status: "found", reason: "stream_chapters" });
+              logSkip('Loaded embedded skip intervals for "' + cleanTitle + '" Ep ' + epNum, savedHint);
+              refreshSkipUi();
+              return Promise.resolve(savedHint);
+            }
+
+            // 2. Cache hit (memory / IndexedDB)
+            var cached = getSkipIntervals(cleanTitle, epNum);
+            if (cached && (Date.now() - Number(cached.savedAt || 0) < (cached.status === "found" ? SKIP_FOUND_TTL_MS : SKIP_NONE_TTL_MS))) {
+              if (cached.status === "none") logSkip('Cached miss: no OP/ED intervals for "' + cleanTitle + '" Ep ' + epNum + (cached.reason ? (' (' + cached.reason + ')') : ''));
+              return Promise.resolve(cached);
+            }
+
+            if (_skipInFlight[key]) return _skipInFlight[key];
+            if (typeof fetch !== "function") return Promise.resolve(null);
+
+            var gql = "query($s:String){Page(perPage:15){media(search:$s,type:ANIME,format:TV,sort:START_DATE){id idMal title{romaji english} episodes seasonYear}}}";
+            _skipInFlight[key] = Promise.resolve(fetch("https://graphql.anilist.co", {
+              method: "POST",
+              headers: { "Content-Type": "application/json", Accept: "application/json" },
+              body: JSON.stringify({ query: gql, variables: { s: cleanTitle } }),
+            }))
+              .then(function (r) { return (r && r.ok) ? r.json() : null; })
+              .then(function (j) {
+                var media = (j && j.data && j.data.Page && Array.isArray(j.data.Page.media)) ? j.data.Page.media : [];
+                var baseLower = cleanTitle.toLowerCase();
+                var filtered = media.filter(function (m) {
+                  var en = String((m && m.title && m.title.english) || "").toLowerCase();
+                  var ro = String((m && m.title && m.title.romaji) || "").toLowerCase();
+                  return (en && en.indexOf(baseLower) >= 0) || (ro && ro.indexOf(baseLower) >= 0);
+                });
+                var pool = filtered.length ? filtered : media;
+                var mapped = resolveSeasonEpisode(pool, epNum);
+                if (!mapped || !mapped.malId) {
+                  var missMap = setSkipIntervals(cleanTitle, epNum, { op: null, ed: null, status: "none", reason: "no_mal_match" });
+                  logSkip('No MAL ID match for "' + cleanTitle + '" Ep ' + epNum);
+                  return missMap;
+                }
+                return fetchAniskip(mapped.malId, mapped.localEp, duration).then(function (res) {
+                  if (!res.op && !res.ed && mapped.parentMalId && mapped.parentEpisodes > 0) {
+                    return fetchAniskip(mapped.parentMalId, mapped.parentEpisodes + mapped.localEp, duration).then(function (pRes) {
+                      return { mapped: mapped, res: pRes };
+                    });
+                  }
+                  return { mapped: mapped, res: res };
+                }).then(function (pack) {
+                  var r = pack.res;
+                  var m = pack.mapped;
+                  if (r && (r.op || r.ed)) {
+                    var ok = setSkipIntervals(cleanTitle, epNum, { op: r.op, ed: r.ed, malId: m.malId, localEp: m.localEp, status: "found", reason: "resolved" });
+                    logSkip('Resolved skip intervals for "' + cleanTitle + '" Ep ' + epNum + ' (mal=' + m.malId + ' ep=' + m.localEp + ')', { op: ok.op, ed: ok.ed });
+                    return ok;
+                  }
+                  var miss = setSkipIntervals(cleanTitle, epNum, { op: null, ed: null, malId: m.malId, localEp: m.localEp, status: "none", reason: "mal=" + m.malId + " ep=" + m.localEp + " not_indexed" });
+                  logSkip('No OP/ED skip intervals available for "' + cleanTitle + '" Ep ' + epNum + ' (mal=' + m.malId + ' ep=' + m.localEp + ')');
+                  return miss;
+                });
+              })
+              .catch(function (err) {
+                var eMiss = setSkipIntervals(cleanTitle, epNum, { op: null, ed: null, status: "none", reason: "fetch_error" });
+                logSkip('Skip interval lookup failed for "' + cleanTitle + '" Ep ' + epNum + ': ' + String((err && err.message) || err));
+                return eMiss;
+              })
+              .then(function (finalVal) {
+                delete _skipInFlight[key];
+                refreshSkipUi();
+                return finalVal;
+              });
+
+            return _skipInFlight[key];
+          }
+
           function showSkipPill(label, undoFn, seekFn) {
-            var stage = doc && doc.querySelector && doc.querySelector(".watch-stage-wrap, #watch-player-overlay, #watch-player-content");
+            var stage = getStageHost();
             if (!stage || !doc.createElement) return;
             var el = doc.getElementById("pp-skip-pill");
             if (!el) {
@@ -10903,7 +11075,7 @@
             if (undoFn) {
               el.innerHTML = '<span>' + esc(label) + '</span><button id="pp-skip-undo-btn" type="button" class="pp-skip-undo">Undo</button>';
               var ub = doc.getElementById("pp-skip-undo-btn");
-              if (ub) ub.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); undoFn(); if (el.parentNode) el.parentNode.removeChild(el); };
+              if (ub) ub.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); undoFn(); if (el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); };
               _toastTimer = setTimeout(function () { if (el && el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); }, 4500);
               if (_toastTimer && typeof _toastTimer.unref === "function") _toastTimer.unref();
             } else {
@@ -10916,7 +11088,7 @@
           function checkAutoSkip(video, slug, ep) {
             if (!video || !isFinite(video.currentTime)) return null;
             var iv = getSkipIntervals(slug, ep);
-            if (!iv) return null;
+            if (!iv || (!iv.op && !iv.ed)) return null;
             var cur = Number(video.currentTime);
             var kinds = [["op", "Intro"], ["ed", "Outro"]];
             for (var i = 0; i < kinds.length; i++) {
@@ -10943,6 +11115,59 @@
             return null;
           }
 
+          function formatSec(sec) {
+            var s = Math.max(0, Math.floor(Number(sec) || 0));
+            return Math.floor(s / 60) + ":" + (s % 60 < 10 ? "0" : "") + (s % 60);
+          }
+
+          function getActiveMeta() {
+            var meta = win.__ACTIVE_STREAM_META__ || {};
+            var title = String(meta.title || meta.animeSlug || "").trim();
+            if (!title) {
+              var h2 = doc && doc.querySelector && doc.querySelector(".watch-title-text h2");
+              if (h2) title = String(h2.textContent || "").trim();
+            }
+            var ep = Math.max(1, Number(meta.episode) || 1);
+            if (!meta.episode && doc) {
+              var vid = doc.getElementById("watch-video");
+              var attrEp = vid && vid.getAttribute && Number(vid.getAttribute("data-ep") || 0);
+              if (attrEp > 0) ep = attrEp;
+            }
+            return { title: title, episode: ep, slug: meta.animeSlug || title };
+          }
+
+          function attachVideo(video, playerObj) {
+            if (!video) return;
+            var p = playerObj || {};
+            var title = String(p.title || "").trim();
+            var ep = Math.max(1, Number(p.episode) || 1);
+            var slug = String(p.slug || title || "episode").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
+            var existing = win.__ACTIVE_STREAM_META__ || {};
+            win.__ACTIVE_STREAM_META__ = Object.assign({}, existing, {
+              animeSlug: slug || existing.animeSlug || "",
+              title: title || existing.title || "",
+              episode: ep || existing.episode || 1,
+            });
+            var mKey = skipKey(title || slug, ep);
+            if (_lastMetaKey !== mKey && title) {
+              _lastMetaKey = mKey;
+              void resolveSkipIntervals(title, ep, video.duration || 0, p.data || null);
+            }
+            if (typeof video.addEventListener === "function" && (!video.getAttribute || video.getAttribute("data-pp-tu") !== "1")) {
+              if (typeof video.setAttribute === "function") video.setAttribute("data-pp-tu", "1");
+              video.addEventListener("timeupdate", function () {
+                var m = getActiveMeta();
+                if (m.title) checkAutoSkip(video, m.title, m.episode);
+              });
+              video.addEventListener("loadedmetadata", function () {
+                var m = getActiveMeta();
+                if (m.title && !getSkipIntervals(m.title, m.episode)) {
+                  void resolveSkipIntervals(m.title, m.episode, video.duration || 0, null);
+                }
+              });
+            }
+          }
+
           function attachHold2x() {
             if (_holdBound || !doc || typeof doc.addEventListener !== "function") return;
             _holdBound = true;
@@ -10954,14 +11179,14 @@
               var target = ev && ev.target;
               if (!target || typeof target.closest !== "function") return;
               if (target.closest("#player-settings-popover, #player-controls-bar, button, select, input")) return;
-              if (!target.closest("#watch-video, .watch-stage-wrap")) return;
+              if (!target.closest("#watch-video, #player-stage, #player-stage-inner, .watch-stage-wrap")) return;
               var vid = doc.getElementById("watch-video");
               if (!vid || vid.paused) return;
               savedRate = vid.playbackRate || 1;
               timer = setTimeout(function () {
                 holding = true;
                 vid.playbackRate = 2;
-                var host = doc.querySelector(".watch-stage-wrap");
+                var host = getStageHost();
                 if (host && doc.createElement) {
                   pill = doc.getElementById("pp-hold2x-pill");
                   if (!pill) {
@@ -10980,7 +11205,7 @@
                 holding = false;
                 var vid = doc.getElementById("watch-video");
                 if (vid) vid.playbackRate = savedRate;
-                if (pill && pill.parentNode) pill.parentNode.removeChild(pill);
+                if (pill && pill.parentNode && typeof pill.parentNode.removeChild === "function") pill.parentNode.removeChild(pill);
                 pill = null;
               }
             };
@@ -10991,6 +11216,53 @@
             doc.addEventListener("mouseup", stop, { passive: true });
           }
 
+          function refreshSkipUi() {
+            var pop = doc && doc.getElementById && doc.getElementById("player-settings-popover");
+            if (!pop) return;
+            var meta = getActiveMeta();
+            var iv = meta.title ? getSkipIntervals(meta.title, meta.episode) : null;
+            var noteEl = doc.getElementById("pp-skip-status-note");
+            var opBtn = doc.getElementById("pp-manual-skip-op");
+            var edBtn = doc.getElementById("pp-manual-skip-ed");
+            if (opBtn) {
+              opBtn.disabled = !(iv && iv.op);
+              opBtn.textContent = (iv && iv.op) ? ("Skip Intro (" + formatSec(iv.op.start) + "–" + formatSec(iv.op.end) + ")") : "Skip Intro";
+            }
+            if (edBtn) {
+              edBtn.disabled = !(iv && iv.ed);
+              edBtn.textContent = (iv && iv.ed) ? ("Skip Outro (" + formatSec(iv.ed.start) + "–" + formatSec(iv.ed.end) + ")") : "Skip Outro";
+            }
+            if (noteEl) {
+              if (iv && (iv.op || iv.ed)) {
+                noteEl.textContent = "OP/ED skip ready for Ep " + meta.episode + ".";
+              } else if (iv && iv.status === "none") {
+                noteEl.textContent = "No OP/ED timestamps indexed for Ep " + meta.episode + " yet.";
+              } else {
+                noteEl.textContent = "Hold video to fast-forward 2x.";
+              }
+            }
+          }
+
+          function getCurrentPlaybackRate() {
+            var vid = doc && doc.getElementById && doc.getElementById("watch-video");
+            var r = (vid && Number(vid.playbackRate)) || 1;
+            return SPEEDS.indexOf(r) >= 0 ? r : 1;
+          }
+
+          function applyPlaybackRate(rate) {
+            var safe = SPEEDS.indexOf(Number(rate)) >= 0 ? Number(rate) : 1;
+            try {
+              var pc = win.OmniverseModules && win.OmniverseModules.Player && win.OmniverseModules.Player.Controls;
+              if (pc && typeof pc.setPlaybackRate === "function") {
+                pc.setPlaybackRate(safe);
+                return safe;
+              }
+            } catch (_e) {}
+            var vid = doc && doc.getElementById && doc.getElementById("watch-video");
+            if (vid) vid.playbackRate = safe;
+            return safe;
+          }
+
           function enhanceSettingsDrawer() {
             var pop = doc && doc.getElementById && doc.getElementById("player-settings-popover");
             if (!pop || pop.getAttribute("data-pp-yt") === "1") return;
@@ -10998,6 +11270,10 @@
             var capId = getQualityCap();
             var capLabel = isIosNative() ? "Auto (iOS WebKit)" : (capId === "auto" ? "Auto" : capId + "p");
             var skipOn = getAutoSkip();
+            var curRate = getCurrentPlaybackRate();
+            var meta = getActiveMeta();
+            var iv = meta.title ? getSkipIntervals(meta.title, meta.episode) : null;
+
             var qSec = doc.createElement("div");
             qSec.className = "player-settings-row";
             qSec.innerHTML =
@@ -11007,20 +11283,57 @@
                 return '<button type="button" class="ctrl-btn ' + (capId === q.id ? "active" : "") + '" data-pp-qcap="' + q.id + '"' + (isIosNative() && q.id !== "auto" ? " disabled" : "") + '>' + esc(q.label) + '</button>';
               }).join("") +
               '</div>';
-            var sRow = doc.createElement("div");
-            sRow.className = "player-settings-row";
-            sRow.innerHTML =
-              '<button id="pp-row-autoskip" type="button" class="pp-yt-row"><span>Auto-Skip OP/ED</span><span id="pp-val-autoskip" class="pp-yt-val">' + (skipOn ? "ON" : "OFF") + '</span></button>';
-            pop.insertBefore(sRow, pop.firstChild);
+
+            var spdSec = doc.createElement("div");
+            spdSec.className = "player-settings-row";
+            spdSec.innerHTML =
+              '<button id="pp-row-speed" type="button" class="pp-yt-row"><span>Playback speed</span><span id="pp-val-speed" class="pp-yt-val">' + curRate + 'x • Skip ' + (skipOn ? "ON" : "OFF") + '</span></button>' +
+              '<div id="pp-sub-speed" class="pp-yt-sub' + (_openSection === "speed" ? "" : " hidden") + '" style="flex-direction:column;gap:6px;">' +
+                '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+                SPEEDS.map(function (spd) {
+                  return '<button type="button" class="ctrl-btn ' + (curRate === spd ? "active" : "") + '" data-pp-speed="' + spd + '">' + spd + 'x</button>';
+                }).join("") +
+                '</div>' +
+                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.18);">' +
+                  '<span style="font-size:11px;color:#cbd5e1;">Auto-Skip OP/ED</span>' +
+                  '<button id="pp-btn-autoskip" type="button" class="ctrl-btn ' + (skipOn ? "active" : "") + '">' + (skipOn ? "ON" : "OFF") + '</button>' +
+                '</div>' +
+                '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
+                  '<button id="pp-manual-skip-op" type="button" class="ctrl-btn" ' + ((iv && iv.op) ? "" : "disabled") + '>' + ((iv && iv.op) ? ("Skip Intro (" + formatSec(iv.op.start) + "–" + formatSec(iv.op.end) + ")") : "Skip Intro") + '</button>' +
+                  '<button id="pp-manual-skip-ed" type="button" class="ctrl-btn" ' + ((iv && iv.ed) ? "" : "disabled") + '>' + ((iv && iv.ed) ? ("Skip Outro (" + formatSec(iv.ed.start) + "–" + formatSec(iv.ed.end) + ")") : "Skip Outro") + '</button>' +
+                '</div>' +
+                '<div id="pp-skip-status-note" style="font-size:10px;color:#94a3b8;">Hold video to fast-forward 2x.</div>' +
+              '</div>';
+
+            pop.insertBefore(spdSec, pop.firstChild);
             pop.insertBefore(qSec, pop.firstChild);
+
+            var syncSpeedLabel = function () {
+              var vl = doc.getElementById("pp-val-speed");
+              if (vl) vl.textContent = getCurrentPlaybackRate() + "x • Skip " + (getAutoSkip() ? "ON" : "OFF");
+            };
 
             var rq = doc.getElementById("pp-row-quality");
             if (rq) rq.onclick = function (e) {
               if (e && e.stopPropagation) e.stopPropagation();
               _openSection = _openSection === "quality" ? "" : "quality";
               var sq = doc.getElementById("pp-sub-quality");
+              var ss = doc.getElementById("pp-sub-speed");
               if (sq && sq.classList) sq.classList.toggle("hidden", _openSection !== "quality");
+              if (ss && ss.classList) ss.classList.toggle("hidden", _openSection !== "speed");
             };
+
+            var rs = doc.getElementById("pp-row-speed");
+            if (rs) rs.onclick = function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              _openSection = _openSection === "speed" ? "" : "speed";
+              var sq = doc.getElementById("pp-sub-quality");
+              var ss = doc.getElementById("pp-sub-speed");
+              if (ss && ss.classList) ss.classList.toggle("hidden", _openSection !== "speed");
+              if (sq && sq.classList) sq.classList.toggle("hidden", _openSection !== "quality");
+              if (_openSection === "speed") refreshSkipUi();
+            };
+
             pop.querySelectorAll("[data-pp-qcap]").forEach(function (b) {
               b.onclick = function (e) {
                 if (e && e.stopPropagation) e.stopPropagation();
@@ -11032,13 +11345,52 @@
                 });
               };
             });
-            var rs = doc.getElementById("pp-row-autoskip");
-            if (rs) rs.onclick = function (e) {
+
+            pop.querySelectorAll("[data-pp-speed]").forEach(function (b) {
+              b.onclick = function (e) {
+                if (e && e.stopPropagation) e.stopPropagation();
+                var chosen = applyPlaybackRate(Number(b.getAttribute("data-pp-speed")));
+                pop.querySelectorAll("[data-pp-speed]").forEach(function (x) {
+                  if (x.classList) x.classList.toggle("active", Number(x.getAttribute("data-pp-speed")) === chosen);
+                });
+                syncSpeedLabel();
+              };
+            });
+
+            var askBtn = doc.getElementById("pp-btn-autoskip");
+            if (askBtn) askBtn.onclick = function (e) {
               if (e && e.stopPropagation) e.stopPropagation();
               var next = setAutoSkip(!getAutoSkip());
-              var vl = doc.getElementById("pp-val-autoskip");
-              if (vl) vl.textContent = next ? "ON" : "OFF";
+              askBtn.textContent = next ? "ON" : "OFF";
+              if (askBtn.classList) askBtn.classList.toggle("active", next);
+              syncSpeedLabel();
             };
+
+            var opBtn = doc.getElementById("pp-manual-skip-op");
+            if (opBtn) opBtn.onclick = function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              var m = getActiveMeta();
+              var curIv = getSkipIntervals(m.title, m.episode);
+              var vid = doc.getElementById("watch-video");
+              if (vid && curIv && curIv.op) {
+                var fromT = Number(vid.currentTime || 0);
+                vid.currentTime = curIv.op.end;
+                showSkipPill("Skipped Intro", function () { vid.currentTime = fromT; });
+              }
+            };
+            var edBtn = doc.getElementById("pp-manual-skip-ed");
+            if (edBtn) edBtn.onclick = function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              var m = getActiveMeta();
+              var curIv = getSkipIntervals(m.title, m.episode);
+              var vid = doc.getElementById("watch-video");
+              if (vid && curIv && curIv.ed) {
+                var fromT = Number(vid.currentTime || 0);
+                vid.currentTime = curIv.ed.end;
+                showSkipPill("Skipped Outro", function () { vid.currentTime = fromT; });
+              }
+            };
+            refreshSkipUi();
           }
 
           function init() {
@@ -11051,8 +11403,8 @@
             var _skIv = setInterval(function () {
               var vid = doc.getElementById("watch-video");
               if (!vid || vid.paused) return;
-              var meta = win.__ACTIVE_STREAM_META__ || {};
-              checkAutoSkip(vid, meta.animeSlug || meta.title || "", meta.episode || 1);
+              var meta = getActiveMeta();
+              if (meta.title) checkAutoSkip(vid, meta.title, meta.episode);
             }, 1000);
             if (_skIv && typeof _skIv.unref === "function") _skIv.unref();
           }
@@ -11060,6 +11412,9 @@
           return {
             QUALITIES: QUALITIES,
             SPEEDS: SPEEDS,
+            normalizeBaseTitle: normalizeBaseTitle,
+            resolveSeasonEpisode: resolveSeasonEpisode,
+            parseSkipResults: parseSkipResults,
             getQualityCap: getQualityCap,
             setQualityCap: setQualityCap,
             getAutoSkip: getAutoSkip,
@@ -11067,8 +11422,10 @@
             pickMaxLevelForCap: pickMaxLevelForCap,
             applyQualityCap: applyQualityCap,
             attachHls: attachHls,
+            attachVideo: attachVideo,
             setSkipIntervals: setSkipIntervals,
             getSkipIntervals: getSkipIntervals,
+            resolveSkipIntervals: resolveSkipIntervals,
             checkAutoSkip: checkAutoSkip,
             enhanceSettingsDrawer: enhanceSettingsDrawer,
             attachHold2x: attachHold2x,
@@ -23740,15 +24097,6 @@
                         ${PlayerPlugins.collectHtml("onRenderStageSlots", pluginCtx)}
                       </div>
                       <div id="player-settings-popover" class="player-settings-popover ${p.settingsOpen ? "" : "hidden"}" role="dialog" aria-label="Player Settings">
-                        <div class="player-settings-row">
-                          <div class="player-settings-label"><span>Playback Speed</span><span id="settings-speed-val">${p.playbackRate}x</span></div>
-                          <div class="player-settings-pills">
-                            ${PLAYBACK_SPEEDS.map(
-                              (spd) =>
-                                `<button type="button" class="ctrl-btn ${p.playbackRate === spd ? "active" : ""}" data-speed-rate="${spd}">${spd}x</button>`
-                            ).join("")}
-                          </div>
-                        </div>
                         <div class="player-settings-inline">
                           <span class="player-settings-label">Aspect Ratio</span>
                           <button id="ctrl-aspect-btn" type="button" class="ctrl-btn ${p.aspectFit === "cover" ? "active" : ""}">${p.aspectFit === "cover" ? "Fill" : "Fit"}</button>
@@ -24092,6 +24440,7 @@
             video.volume = state.player.volume;
             video.muted = state.player.muted;
             video.playbackRate = state.player.playbackRate || 1;
+            window.OmniverseSprintModules?.PlayerPro?.attachVideo?.(video, state.player);
 
             const applySeekAndPlay = () => {
               if (state.player.pendingSeekTime !== null && Number.isFinite(state.player.pendingSeekTime)) {

@@ -8774,6 +8774,117 @@ test('v1.4.6 Admin Releases: cache-busted GitHub sync, rate-limit diagnostics + 
   assert.ok(upd._error.includes('Permission denied'));
 });
 
+test('v1.4.7 PlayerPro: Dr. Stone Ep 77 season mapping, AniSkip resolver + miss logging, iOS timeupdate hook & unified Playback speed drawer', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.equal(html.includes('id="settings-speed-val"'), false, 'Old top-level Playback Speed chip grid must be removed');
+  assert.ok(html.includes('id="pp-row-speed"'), 'Unified YouTube-style Playback speed row must exist');
+  assert.ok(html.includes('id="pp-sub-speed"'), 'Unified Playback speed sub-menu must exist');
+  assert.ok(html.includes('PlayerPro?.attachVideo?.'), 'mountMedia must attach PlayerPro on both Android HLS and iOS Mode A');
+  assert.ok(html.includes('#player-stage-inner, #player-stage'), 'Stage selector must match real #player-stage DOM');
+
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  const infoLogs = [];
+  const fetchUrls = [];
+  let aniskipMode = 'found';
+  const stageChildren = [];
+  const stageEl = { appendChild: (el) => stageChildren.push(el), removeChild: () => {} };
+  const vidListeners = {};
+  const fakeVid = {
+    currentTime: 90,
+    duration: 1440,
+    paused: false,
+    playbackRate: 1,
+    _attrs: {},
+    getAttribute: (k) => fakeVid._attrs[k] || null,
+    setAttribute: (k, v) => { fakeVid._attrs[k] = v; },
+    addEventListener: (ev, fn) => { vidListeners[ev] = fn; },
+  };
+  const w = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'iPhone', onLine: true },
+    console: { info: (...a) => infoLogs.push(a.join(' ')), log() {}, warn() {}, error() {} },
+    localStorage: { getItem: (k) => ls.has(k) ? ls.get(k) : null, setItem: (k, v) => ls.set(k, String(v)), removeItem: (k) => ls.delete(k) },
+    document: {
+      visibilityState: 'visible',
+      getElementById: (id) => (id === 'watch-video' ? fakeVid : (stageChildren.find((c) => c.id === id) || null)),
+      querySelector: (sel) => sel.includes('player-stage') ? stageEl : null,
+      querySelectorAll: () => [],
+      createElement: () => ({ id: '', className: '', innerHTML: '', textContent: '', parentNode: stageEl, style: {}, classList: { add() {}, remove() {}, toggle() {} }, setAttribute() {}, getAttribute: () => null, querySelectorAll: () => [], insertBefore() {}, appendChild: (c) => stageChildren.push(c), removeChild() {} }),
+      body: { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {} },
+      addEventListener() {},
+    },
+    addEventListener() {},
+  };
+  w.window = w;
+  vm.runInNewContext(sprintMatch[1], {
+    window: w, document: w.document, localStorage: w.localStorage, console: w.console,
+    fetch: (url) => {
+      fetchUrls.push(String(url));
+      if (String(url).includes('graphql.anilist.co')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({
+            data: {
+              Page: {
+                media: [
+                  { id: 105333, idMal: 38691, episodes: 24, title: { english: 'Dr. STONE' } },
+                  { id: 113936, idMal: 40852, episodes: 11, title: { english: 'Dr. STONE: STONE WARS' } },
+                  { id: 131518, idMal: 48549, episodes: 11, title: { english: 'Dr. STONE New World' } },
+                  { id: 162670, idMal: 55644, episodes: 11, title: { english: 'Dr. STONE New World Part 2' } },
+                  { id: 172019, idMal: 57592, episodes: 12, title: { english: 'Dr. STONE SCIENCE FUTURE' } },
+                  { id: 185000, idMal: 61322, episodes: 12, title: { english: 'Dr. STONE SCIENCE FUTURE Cour 2' } },
+                ],
+              },
+            },
+          }),
+        });
+      }
+      if (aniskipMode === 'miss') {
+        return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({ found: false, results: [] }) });
+      }
+      return Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          found: true,
+          results: [
+            { skipType: 'op', interval: { startTime: 85, endTime: 175 } },
+            { skipType: 'ed', interval: { startTime: 1320, endTime: 1410 } },
+          ],
+        }),
+      });
+    },
+    Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+
+  const pp = w.OmniverseSprintModules.PlayerPro;
+  assert.equal(pp.normalizeBaseTitle('Dr. Stone Season 4 (DUB)'), 'Dr. Stone');
+  const mapped77 = pp.resolveSeasonEpisode([
+    { idMal: 38691, episodes: 24, title: { english: 'Dr. STONE' } },
+    { idMal: 40852, episodes: 11, title: { english: 'Dr. STONE: STONE WARS' } },
+    { idMal: 48549, episodes: 11, title: { english: 'Dr. STONE New World' } },
+    { idMal: 55644, episodes: 11, title: { english: 'Dr. STONE New World Part 2' } },
+    { idMal: 57592, episodes: 12, title: { english: 'Dr. STONE SCIENCE FUTURE' } },
+    { idMal: 61322, episodes: 12, title: { english: 'Dr. STONE SCIENCE FUTURE Cour 2' } },
+  ], 77);
+  assert.equal(mapped77.malId, 61322);
+  assert.equal(mapped77.localEp, 8);
+
+  // Resolve found intervals -> attachVideo wires timeupdate on iOS -> skips OP automatically once
+  pp.attachVideo(fakeVid, { title: 'Dr. Stone', slug: 'dr-stone', episode: 77 });
+  assert.equal(typeof vidListeners.timeupdate, 'function');
+  await new Promise((r) => setTimeout(r, 20));
+  assert.ok(fetchUrls.some((u) => u.includes('/skip-times/61322/8')));
+  vidListeners.timeupdate();
+  assert.equal(fakeVid.currentTime, 175);
+
+  // Missing intervals -> logs clear debug state instead of failing silently
+  aniskipMode = 'miss';
+  await pp.resolveSkipIntervals('Dr. Stone', 78, 1440, null);
+  assert.ok(infoLogs.some((l) => l.includes('No OP/ED skip intervals available') && l.includes('Ep 78')));
+});
+
 
 
 
