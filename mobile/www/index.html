@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.20"; window.__APP_WEB_CODE__ = 44;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.21"; window.__APP_WEB_CODE__ = 45;</script>
     <script>
       (function () {
         try {
@@ -8205,11 +8205,17 @@
             if (!this._netListenersAttached) {
               this._netListenersAttached = true;
               var selfN = this;
-              var syncNow = function () { void selfN.syncAllOffline(); };
-              if (typeof win.addEventListener === "function") win.addEventListener("online", syncNow);
+              var syncNow = function () {
+                if (typeof NetSyncController !== "undefined" && NetSyncController) NetSyncController.scheduleReconnect("offline_mgr", 750);
+                else void selfN.syncAllOffline();
+              };
+              if (typeof win.addEventListener === "function") {
+                // Consolidated through NetSyncController (debounced single-flight reconnect)
+                if (typeof NetSyncController !== "undefined" && NetSyncController) NetSyncController.init();
+              }
               try {
                 var netPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Network;
-                if (netPl && typeof netPl.addListener === "function") {
+                if (netPl && typeof netPl.addListener === "function" && !(typeof NetSyncController !== "undefined" && NetSyncController)) {
                   netPl.addListener("networkStatusChange", function (st) { if (st && st.connected) syncNow(); });
                 }
                 var appPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.App;
@@ -8244,6 +8250,8 @@
             });
           },
           syncAllOffline: function () {
+            var _syncCheck = (win.OmniverseSprintModules && win.OmniverseSprintModules.NetSyncController);
+            if (_syncCheck && _syncCheck.isOffline()) return Promise.resolve(0);
             if (win.navigator && win.navigator.onLine === false) return Promise.resolve(0);
             var self = this;
             var all = this.readAllEpisodeStates();
@@ -8316,6 +8324,7 @@
             } catch (_e) {}
           },
           flushQueue: function () {
+            if (typeof NetSyncController !== "undefined" && NetSyncController && NetSyncController.isOffline()) return Promise.resolve(0);
             if (win.navigator && win.navigator.onLine === false) return Promise.resolve(0);
             var q = this.getQueue();
             if (!q.length) return Promise.resolve(0);
@@ -12384,6 +12393,7 @@
           }
 
           function syncSummary(callFn) {
+            if (typeof NetSyncController !== "undefined" && NetSyncController && NetSyncController.isOffline()) return Promise.resolve(false);
             if (win.navigator && win.navigator.onLine === false) return Promise.resolve(false);
             var fn = callFn || callBackend;
             if (typeof fn !== "function") return Promise.resolve(false);
@@ -12498,7 +12508,11 @@
 
           function attachOnlineMonitor() {
             if (typeof win.addEventListener === "function") {
-              win.addEventListener("online", function () { void syncSummary(); });
+              if (typeof NetSyncController !== "undefined" && NetSyncController) {
+                NetSyncController.init();
+              } else {
+                win.addEventListener("online", function () { void syncSummary(); });
+              }
             }
             if (typeof doc !== "undefined" && typeof doc.addEventListener === "function" && typeof setInterval === "function") {
               var _iv = setInterval(function () {
@@ -13250,7 +13264,202 @@
           };
         })();
 
+        var NetSyncController = (function () {
+          var DEBOUNCE_MS = 750;
+          var PROBE_TIMEOUT_MS = 3800;
+          var _bound = false;
+          var _isOffline = Boolean(win && win.navigator && win.navigator.onLine === false);
+          var _syncPromise = null;
+          var _debounceTimer = null;
+          var _lastSyncAt = 0;
+          var _lastSyncStats = null;
+          var _listeners = [];
+
+          function isOffline() {
+            return Boolean(_isOffline);
+          }
+
+          function emit(eventName, detail) {
+            _listeners.forEach(function (fn) {
+              try { fn(eventName, detail); } catch (_e) {}
+            });
+          }
+
+          function updateBanner(offline) {
+            try {
+              var el = doc && doc.getElementById("offline-status-banner");
+              if (el && el.classList) el.classList.toggle("hidden", !offline);
+            } catch (_e) {}
+          }
+
+          function enterOffline(reason) {
+            if (_debounceTimer) { clearTimeout(_debounceTimer); _debounceTimer = null; }
+            _isOffline = true;
+            win.__OMNI_IS_OFFLINE__ = true;
+            updateBanner(true);
+            emit("offline", { reason: reason || "event" });
+          }
+
+          function probeReachability() {
+            if (win.navigator && win.navigator.onLine === false) return Promise.resolve(false);
+            if (typeof win.__OMNI_NET_PROBE__ === "function") {
+              return Promise.resolve()
+                .then(function () { return win.__OMNI_NET_PROBE__(); })
+                .then(Boolean)
+                .catch(function () { return false; });
+            }
+            if (typeof win.fetch !== "function") return Promise.resolve(true);
+            var probeUrl = String(win.__OMNI_PROBE_URL__ || "");
+            var isNoCors = false;
+            if (!probeUrl) {
+              var loc = win.location;
+              if (loc && /^https?:$/i.test(loc.protocol) && loc.hostname && loc.hostname !== "localhost" && loc.hostname !== "127.0.0.1") {
+                probeUrl = loc.origin + loc.pathname + "?_netp=" + Date.now();
+              } else {
+                probeUrl = "https://lucifertheking9420.github.io/lucifer_omniverse/?_netp=" + Date.now();
+                isNoCors = true;
+              }
+            }
+            var ctrl = (typeof win.AbortController === "function") ? new win.AbortController() : null;
+            var timedOut = false;
+            var timer = setTimeout(function () {
+              timedOut = true;
+              try { if (ctrl) ctrl.abort(); } catch (_ae) {}
+            }, PROBE_TIMEOUT_MS);
+            if (timer && typeof timer.unref === "function") timer.unref();
+            var opts = { method: "HEAD", cache: "no-store" };
+            if (isNoCors) opts.mode = "no-cors";
+            if (ctrl) opts.signal = ctrl.signal;
+            return Promise.resolve(win.fetch(probeUrl, opts))
+              .then(function () {
+                clearTimeout(timer);
+                return !timedOut;
+              })
+              .catch(function () {
+                clearTimeout(timer);
+                return false;
+              });
+          }
+
+          function flushAllQueues(reason) {
+            if (_syncPromise) return _syncPromise;
+            if (_isOffline || (win.navigator && win.navigator.onLine === false)) {
+              return Promise.resolve({ skipped: true, reason: "offline" });
+            }
+            var stats = { reason: reason || "reconnect", offlineProgress: 0, watchHealth: false, iosDrive: false, at: Date.now() };
+            emit("sync_start", stats);
+            _syncPromise = Promise.resolve()
+              .then(function () {
+                if (OfflineManager && typeof OfflineManager.syncAllOffline === "function") {
+                  return Promise.resolve(OfflineManager.syncAllOffline())
+                    .then(function (n) { stats.offlineProgress = Number(n || 0); })
+                    .catch(function () {});
+                }
+              })
+              .then(function () {
+                if (typeof WatchHealth !== "undefined" && WatchHealth && typeof WatchHealth.syncSummary === "function") {
+                  return Promise.resolve(WatchHealth.syncSummary())
+                    .then(function (ok) { stats.watchHealth = Boolean(ok); })
+                    .catch(function () {});
+                }
+              })
+              .then(function () {
+                var isIos = Boolean(win.navigator && /iPhone|iPad|iPod/i.test(String(win.navigator.userAgent || "")));
+                if (isIos && typeof WatchHealth !== "undefined" && WatchHealth && typeof WatchHealth.syncIosDriveFile === "function") {
+                  return Promise.resolve(WatchHealth.syncIosDriveFile())
+                    .then(function (ok) { stats.iosDrive = Boolean(ok); })
+                    .catch(function () {});
+                }
+              })
+              .then(function () {
+                _lastSyncAt = Date.now();
+                _lastSyncStats = stats;
+                // Refresh non-blocking UI only when NOT actively playing offline local media
+                if (!(OfflineManager && OfflineManager._playing)) {
+                  try { if (typeof win.__omniverseRefreshWatchlistUi === "function") win.__omniverseRefreshWatchlistUi(); } catch (_ue) {}
+                }
+                emit("sync_done", stats);
+                return stats;
+              })
+              .finally(function () {
+                _syncPromise = null;
+              });
+            return _syncPromise;
+          }
+
+          function scheduleReconnect(reason, delayMs) {
+            if (_debounceTimer) clearTimeout(_debounceTimer);
+            var wait = typeof delayMs === "number" ? delayMs : DEBOUNCE_MS;
+            _debounceTimer = setTimeout(function () {
+              _debounceTimer = null;
+              void probeReachability().then(function (reachable) {
+                if (!reachable) {
+                  _isOffline = true;
+                  win.__OMNI_IS_OFFLINE__ = true;
+                  updateBanner(true);
+                  emit("probe_failed", { reason: reason || "probe" });
+                  return;
+                }
+                var wasOffline = _isOffline;
+                _isOffline = false;
+                win.__OMNI_IS_OFFLINE__ = false;
+                updateBanner(false);
+                if (wasOffline) emit("online", { reason: reason || "probe_ok" });
+                void flushAllQueues(reason || "reconnect");
+              });
+            }, wait);
+            if (_debounceTimer && typeof _debounceTimer.unref === "function") _debounceTimer.unref();
+          }
+
+          function init() {
+            if (_bound || !win) return;
+            _bound = true;
+            _isOffline = Boolean(win.navigator && win.navigator.onLine === false);
+            win.__OMNI_IS_OFFLINE__ = _isOffline;
+            updateBanner(_isOffline);
+            if (typeof win.addEventListener === "function") {
+              win.addEventListener("offline", function () { enterOffline("window_offline"); });
+              win.addEventListener("online", function () { scheduleReconnect("window_online", DEBOUNCE_MS); });
+            }
+            if (doc && typeof doc.addEventListener === "function") {
+              try {
+                doc.addEventListener("visibilitychange", function () {
+                  if (doc.visibilityState !== "visible") return;
+                  if (win.navigator && win.navigator.onLine === false) {
+                    enterOffline("visibility_offline");
+                  } else if (_isOffline || Date.now() - _lastSyncAt > 15000) {
+                    scheduleReconnect("visibilitychange", DEBOUNCE_MS);
+                  }
+                });
+              } catch (_ve) {}
+            }
+            try {
+              var netPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Network;
+              if (netPl && typeof netPl.addListener === "function") {
+                netPl.addListener("networkStatusChange", function (st) {
+                  if (!st || st.connected === false) enterOffline("capacitor_network_offline");
+                  else scheduleReconnect("capacitor_network_online", DEBOUNCE_MS);
+                });
+              }
+            } catch (_ne) {}
+          }
+
+          return {
+            DEBOUNCE_MS: DEBOUNCE_MS,
+            PROBE_TIMEOUT_MS: PROBE_TIMEOUT_MS,
+            init: init,
+            isOffline: isOffline,
+            enterOffline: enterOffline,
+            probeReachability: probeReachability,
+            scheduleReconnect: scheduleReconnect,
+            flushAllQueues: flushAllQueues,
+            onStateChange: function (fn) { if (typeof fn === "function") _listeners.push(fn); },
+            getState: function () { return { isOffline: _isOffline, syncing: Boolean(_syncPromise), lastSyncAt: _lastSyncAt, lastSyncStats: _lastSyncStats }; },
+          };
+        })();
+
         win.OmniverseSprintModules = {
+          NetSyncController: NetSyncController,
           AnnouncementBanner: AnnouncementBanner,
           SelfServiceHub: SelfServiceHub,
           OfflineManager: OfflineManager,
@@ -13282,6 +13491,7 @@
             PlayerExtras.attachPostMessageProbe();
             bindSprintPopState();
             wrapMobileClientDuration();
+            NetSyncController.init();
             PullToRefresh.init();
             WatchHealth.attachOnlineMonitor();
             PlayerPro.init();
@@ -13310,10 +13520,7 @@
                 }
               }, true);
             }
-            if (!win.navigator || win.navigator.onLine !== false) void OfflineManager.flushQueue();
-            if (typeof win.addEventListener === "function") {
-              win.addEventListener("online", function () { void OfflineManager.flushQueue(); });
-            }
+            if (!NetSyncController.isOffline()) void NetSyncController.flushAllQueues("boot");
           },
         };
         if (doc.readyState === "loading") doc.addEventListener("DOMContentLoaded", function () { win.OmniverseSprintModules.init(); });
@@ -13793,7 +14000,8 @@
             if (!el) return false;
             var w = winObj || win;
             var nav = w && w.navigator ? w.navigator : typeof navigator !== "undefined" ? navigator : null;
-            var isOffline = Boolean(AppConfig.FEATURES.OFFLINE_BANNER && nav && nav.onLine === false);
+            var nsc = w && w.OmniverseSprintModules && w.OmniverseSprintModules.NetSyncController;
+            var isOffline = Boolean(AppConfig.FEATURES.OFFLINE_BANNER && ((nsc && nsc.isOffline()) || (nav && nav.onLine === false)));
             var hasSyncErr = Boolean(!isOffline && this._syncError);
             el.classList.toggle("hidden", !isOffline && !hasSyncErr);
             if (hasSyncErr) {

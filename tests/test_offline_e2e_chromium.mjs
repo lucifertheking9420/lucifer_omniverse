@@ -557,6 +557,98 @@ test('Step 3 Zero-Network Real-Media E2E: OfflineHlsLoader blocks ALL XHR/fetch/
     assert.ok(delRes.afterOne.used.includes('535.1 MB') && delRes.afterOne.saved.includes('2 saved') && delRes.afterOne.deletedNative.includes('dl_mha_89'));
     assert.ok(delRes.afterAll.used.includes('0 B') && delRes.afterAll.saved.includes('0 saved') && delRes.afterAll.cnt === 0 && delRes.afterAll.clearedNative === true);
 
+    // 8. Live restart-free Offline <-> Online switching & debounced single-flight sync queue drain
+    const netSyncRes = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const nsc = window.OmniverseSprintModules.NetSyncController;
+        const om = window.OmniverseSprintModules.OfflineManager;
+        const banner = document.getElementById('offline-status-banner');
+        const states = [];
+        nsc.onStateChange((ev) => states.push(ev));
+
+        // 1. Offline boot state
+        const offlineAtBoot = nsc.isOffline();
+        const bannerVisibleAtBoot = Boolean(banner && !banner.classList.contains('hidden'));
+
+        // 2. Enqueue pending episode progress while offline; confirm syncAllOffline refuses to send
+        om.enqueueProgress({ title: 'Solo Mini Series', rowNumber: 22, mediaType: 'anime', nextEp: 2, durationMinutes: 24 });
+        const qBefore = om.getQueue().length;
+        const syncedWhileOffline = await om.syncAllOffline();
+
+        // 3. Flaky reconnect (probe fails) stays offline!
+        let onlineFlag = true;
+        Object.defineProperty(navigator, 'onLine', { get: () => onlineFlag, configurable: true });
+        window.__OMNI_NET_PROBE__ = async () => false;
+        window.dispatchEvent(new Event('online'));
+        await new Promise((r) => setTimeout(r, 900));
+        const stillOfflineAfterFailedProbe = nsc.isOffline();
+        const bannerStillVisibleAfterFail = Boolean(banner && !banner.classList.contains('hidden'));
+
+        // 4. Real reconnect: mock MobileApiClient + google.script.run counter & fire rapid online + visibilitychange bursts
+        let backendCalls = 0;
+        const origMobile = window.MobileApiClient;
+        window.MobileApiClient = Object.assign({}, origMobile || {}, {
+          isConfigured: () => true,
+          invoke: (action) => { backendCalls += 1; return new Promise((res) => setTimeout(() => res({ ok: true, action }), 40)); },
+        });
+        window.google = {
+          script: {
+            run: {
+              withSuccessHandler(cb) {
+                return {
+                  withFailureHandler() {
+                    return {
+                      updateAnime: () => { backendCalls += 1; setTimeout(() => cb({ ok: true }), 40); },
+                      updateMovie: () => { backendCalls += 1; setTimeout(() => cb({ ok: true }), 40); },
+                      syncVerifiedWatchSummary: () => { backendCalls += 1; setTimeout(() => cb({ ok: true }), 40); },
+                    };
+                  },
+                };
+              },
+            },
+          },
+        };
+        window.__OMNI_NET_PROBE__ = async () => true;
+        window.dispatchEvent(new Event('offline'));
+        const bannerAfterOfflineEvt = Boolean(banner && !banner.classList.contains('hidden'));
+        window.dispatchEvent(new Event('online'));
+        await new Promise((r) => setTimeout(r, 100));
+        window.dispatchEvent(new Event('online'));
+        document.dispatchEvent(new Event('visibilitychange'));
+        await new Promise((r) => setTimeout(r, 1100));
+        window.MobileApiClient = origMobile;
+
+        const onlineAfterReconnect = !nsc.isOffline();
+        const bannerHiddenAfterReconnect = Boolean(banner && banner.classList.contains('hidden'));
+        const qAfter = om.getQueue().length;
+        // 5. Re-offline toggle works immediately without restart
+        onlineFlag = false;
+        window.dispatchEvent(new Event('offline'));
+        const backOfflineImmediate = nsc.isOffline() && Boolean(banner && !banner.classList.contains('hidden'));
+
+        return JSON.stringify({
+          offlineAtBoot, bannerVisibleAtBoot, qBefore, syncedWhileOffline,
+          stillOfflineAfterFailedProbe, bannerStillVisibleAfterFail,
+          bannerAfterOfflineEvt, onlineAfterReconnect, bannerHiddenAfterReconnect,
+          qAfter, backendCalls, backOfflineImmediate, states,
+        });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('Live NetSyncController E2E:', netSyncRes);
+    assert.equal(netSyncRes.offlineAtBoot, true);
+    assert.equal(netSyncRes.bannerVisibleAtBoot, true);
+    assert.equal(netSyncRes.qBefore, 1);
+    assert.equal(netSyncRes.syncedWhileOffline, 0);
+    assert.equal(netSyncRes.stillOfflineAfterFailedProbe, true);
+    assert.equal(netSyncRes.bannerStillVisibleAfterFail, true);
+    assert.equal(netSyncRes.bannerAfterOfflineEvt, true);
+    assert.equal(netSyncRes.onlineAfterReconnect, true);
+    assert.equal(netSyncRes.bannerHiddenAfterReconnect, true);
+    assert.equal(netSyncRes.qAfter, 0);
+    assert.ok(netSyncRes.backendCalls >= 1, 'Expected reconnect flush to invoke backend');
+    assert.equal(netSyncRes.backOfflineImmediate, true);
+
     assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
   } finally {
     try { ws?.close(); } catch {}
