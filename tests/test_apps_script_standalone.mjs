@@ -8885,6 +8885,110 @@ test('v1.4.7 PlayerPro: Dr. Stone Ep 77 season mapping, AniSkip resolver + miss 
   assert.ok(infoLogs.some((l) => l.includes('No OP/ED skip intervals available') && l.includes('Ep 78')));
 });
 
+test('v1.4.8 Offline Cold Boot & DownloadsIndex: Coming Soon gate, instant Watchlist persistence, reopen check, last-view restore & offline zero-network boot', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const ls = new Map();
+  let wlRefreshCount = 0;
+  let fsWrites = 0;
+
+  const makeCtx = (online, extraWin = {}) => {
+    const w = Object.assign({
+      location: { href: 'https://localhost/', search: '', hash: '' },
+      navigator: { userAgent: 'Android', onLine: online },
+      Capacitor: {
+        isNativePlatform: () => true,
+        getPlatform: () => 'android',
+        Plugins: {
+          Filesystem: {
+            writeFile: () => { fsWrites += 1; return Promise.resolve({ uri: 'file:///data/episode_state.json' }); },
+          },
+        },
+      },
+      localStorage: {
+        getItem: (k) => ls.has(k) ? ls.get(k) : null,
+        setItem: (k, v) => ls.set(k, String(v)),
+        removeItem: (k) => ls.delete(k),
+      },
+      __omniverseRefreshWatchlistUi: () => { wlRefreshCount += 1; },
+      document: {
+        visibilityState: 'visible',
+        getElementById: () => null,
+        querySelector: () => null,
+        querySelectorAll: () => [],
+        body: { classList: { add() {}, remove() {}, toggle() {}, contains: () => false }, addEventListener() {} },
+        addEventListener() {},
+      },
+      addEventListener() {},
+    }, extraWin);
+    w.window = w;
+    vm.runInNewContext(sprintMatch[1], {
+      window: w, document: w.document, localStorage: w.localStorage,
+      console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+      setTimeout, clearTimeout, setInterval, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+    });
+    return w;
+  };
+
+  // (a) Coming Soon gate renders disabled, non-clickable button when flag is false
+  const wGated = makeCtx(true, { __OFFLINE_DOWNLOADS_ENABLED__: false });
+  const gatedHtml = wGated.OmniverseSprintModules.OfflineManager.renderPlayerAudioDlButtonHtml('Dr. Stone', 1);
+  assert.ok(gatedHtml.includes('Download (Coming Soon)'));
+  assert.ok(gatedHtml.includes('disabled'));
+  assert.ok(gatedHtml.includes('aria-disabled="true"'));
+
+  // (b) 100% completion persists canonical downloadsIndex + episode_state.json + instant 0-frame Watchlist refresh
+  const w1 = makeCtx(true);
+  const om1 = w1.OmniverseSprintModules.OfflineManager;
+  await om1.registerCompletedDownload({
+    title: 'Dr. Stone', slug: 'dr-stone', episode: 77, audioMode: 'sub', rowNumber: 12,
+    folderPath: 'OfflineAnime/dr_stone/Ep-77', format: 'hls', duration: 1440,
+  });
+  assert.ok(wlRefreshCount >= 1, 'Watchlist UI must refresh instantaneously on download completion');
+  assert.equal(fsWrites, 1, 'episode_state.json must flush to Directory.Data');
+  assert.equal(om1.hasDownloaded('Dr. Stone', 77, 'sub'), true);
+  assert.equal(om1.isRecordDownloaded({ name: 'Dr. Stone', row_number: 12 }), true);
+
+  // Seed broken 0% downloading entry to confirm cold restart ignores it
+  const rawIdx = JSON.parse(ls.get('omniverse_downloads_index_v1'));
+  rawIdx['bleach:ep1:sub'] = { id: 'dl_bleach_1', title: 'Bleach', episode: 1, status: 'downloading', percent: 0 };
+  ls.set('omniverse_downloads_index_v1', JSON.stringify(rawIdx));
+
+  // Save last view (Watchlist -> Downloaded) and cached bootstrap snapshot
+  w1.OmniDBCache.set('bootstrap:anime', { records: [{ row_number: 12, name: 'Dr. Stone', status: 'Ongoing' }] }, 9999999);
+  om1.saveLastView({ domain: 'anime', tab: 'watchlist', watchlistFilter: 'Downloaded' });
+
+  // (c) Simulate cold boot completely OFFLINE (zero network calls)
+  let networkCalls = 0;
+  let renderedCount = 0;
+  const wOff = makeCtx(false);
+  const omOff = wOff.OmniverseSprintModules.OfflineManager;
+  const stOff = { domain: 'anime', tab: 'dashboard', watchlistFilter: 'All', loading: true, loadError: null, domainData: { anime: {} } };
+  const okBoot = omOff.hydrateColdStart(stOff, { readBootstrap: () => null }, { getCacheKey: () => 'k' }, (x) => x);
+  assert.equal(okBoot, true, 'Offline cold start must hydrate from OmniDBCache even when ClientCache misses');
+  assert.equal(stOff.tab, 'watchlist', 'Last route (watchlist) must restore on offline cold boot');
+  assert.equal(stOff.watchlistFilter, 'Downloaded', 'Last watchlist filter must restore on offline cold boot');
+  assert.equal(stOff.loading, false);
+  assert.equal(omOff.hasDownloaded('Dr. Stone', 77, 'sub'), true, 'Reopen check must suppress re-download after cold boot');
+  assert.equal(omOff.findDownloadForEpisode('Bleach', 1, 'sub'), null, 'Broken 0% downloading entry must be ignored on cold boot');
+
+  // loadBootstrapSWR while offline must render cached data & make ZERO network calls
+  await wOff.OmniDBCache.loadBootstrapSWR({
+    dom: 'anime', refresh: true, state: stOff, bucket: stOff.domainData.anime,
+    normalizeBootstrapPayload: (x) => x,
+    MoviesModule: { getBootRpc: () => 'getAppBootstrapData', getCacheKey: () => 'k', getWatchStateKey: () => 'w' },
+    ClientCache: { writeBootstrap() {}, readUserWatchState: () => ({}), mergeRemoteUserWatchState: (x) => x, reconcileUserWatchStateWithRecords: (_, x) => x },
+    gasCall: () => { networkCalls += 1; return Promise.reject(new Error('offline')); },
+    Reliability: { setSyncError() {} }, SheetHealthScanner: { recordLastSync: () => '' },
+    ReleaseTracker: { checkOngoingReleases: () => Promise.resolve() }, DetailModal: { render() {} },
+    AuthGate: { handleAuthError: () => false, formatError: (e) => String(e) },
+    pushToast() {}, render: () => { renderedCount += 1; },
+  });
+  assert.equal(networkCalls, 0, 'Offline cold boot with cache must skip network fetch');
+  assert.equal(stOff.loadError, null, 'Must never show error/blank screen when cached offline');
+  assert.ok(renderedCount >= 1);
+});
+
 
 
 

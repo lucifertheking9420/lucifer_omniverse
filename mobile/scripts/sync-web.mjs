@@ -586,7 +586,7 @@ export function buildMobileHtml(rawHtml) {
       '                state.proxyConfigLoaded = true;\n' +
       '              }\n' +
       '            } catch {}\n' +
-      '            if (window.MobileApiClient && !window.MobileApiClient.hasSession() && !(window.MobileApiClient.getConfig().apiKey)) {\n' +
+      '            if (window.MobileApiClient && !window.MobileApiClient.hasSession() && !(window.MobileApiClient.getConfig().apiKey) && !(cachedBoot && navigator.onLine === false)) {\n' +
       '              state.loading = false;\n' +
       '              render();\n' +
       '              if (typeof AuthGate !== "undefined" && typeof AuthGate.showLogin === "function") {\n' +

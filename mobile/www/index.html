@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.7"; window.__APP_WEB_CODE__ = 31;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.8"; window.__APP_WEB_CODE__ = 32;</script>
     <script>
       (function () {
         try {
@@ -6995,12 +6995,19 @@
         };
         var OfflineManager = {
           _downloads: [],
+          _downloadsIndex: {},
           _totalBytes: 0,
           _listenerAttached: false,
           _netListenersAttached: false,
           _playing: null,
           _CONSENT_KEY: "omniverse_offline_storage_consent_v1",
           _EP_STATE_KEY: "omniverse_offline_episodes_state_v1",
+          _DL_INDEX_KEY: "omniverse_downloads_index_v1",
+          DOWNLOADS_ENABLED: true,
+          isDownloadsEnabled: function () {
+            if (typeof win.__OFFLINE_DOWNLOADS_ENABLED__ === "boolean") return win.__OFFLINE_DOWNLOADS_ENABLED__;
+            return Boolean(this.DOWNLOADS_ENABLED);
+          },
           isAvailable: function () { return Boolean(getOfflinePlugin()); },
           hasConsent: function () {
             try { return win.localStorage && win.localStorage.getItem(this._CONSENT_KEY) === "true"; } catch (_e) { return false; }
@@ -7008,8 +7015,187 @@
           setConsent: function (v) {
             try { if (win.localStorage) win.localStorage.setItem(this._CONSENT_KEY, v ? "true" : "false"); } catch (_e) {}
           },
+          _normSlug: function (raw) {
+            return String(raw || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 64);
+          },
+          canonicalDownloadKey: function (titleOrSlug, episode, audioMode) {
+            var slug = this._normSlug(titleOrSlug) || "episode";
+            var ep = Math.max(1, Math.floor(Number(episode) || 1));
+            var aud = String(audioMode || "sub").toLowerCase().trim() === "dub" ? "dub" : "sub";
+            return slug + ":ep" + ep + ":" + aud;
+          },
+          hydrateDownloadsIndex: function () {
+            var map = {};
+            try {
+              var raw = win.localStorage && win.localStorage.getItem(this._DL_INDEX_KEY);
+              if (raw) {
+                var parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === "object") map = parsed;
+              }
+            } catch (_e) {}
+            if ((!map || !Object.keys(map).length) && win.OmniDBCache && typeof win.OmniDBCache.getSync === "function") {
+              var hit = win.OmniDBCache.getSync("downloads:index:v1");
+              if (hit && hit.data && typeof hit.data === "object") map = hit.data;
+            }
+            var cleanMap = {};
+            var seen = {};
+            var list = [];
+            Object.keys(map || {}).forEach(function (k) {
+              var d = map[k];
+              if (!d || typeof d !== "object") return;
+              // Do not resurrect stale broken 0% "downloading" states on cold boot
+              if ((d.status === "downloading" || d.status === "queued") && Number(d.percent || 0) === 0) return;
+              cleanMap[k] = d;
+              var idKey = String(d.id || k);
+              if (seen[idKey]) return;
+              seen[idKey] = true;
+              list.push(d);
+            });
+            this._downloadsIndex = cleanMap;
+            this._downloads = list;
+            return this._downloadsIndex;
+          },
+          persistDownloadsIndex: function () {
+            try {
+              if (win.localStorage) win.localStorage.setItem(this._DL_INDEX_KEY, JSON.stringify(this._downloadsIndex || {}));
+            } catch (err) {
+              try { if (win.console && win.console.warn) win.console.warn("[OfflineManager] Failed saving downloadsIndex:", err); } catch (_ce) {}
+            }
+            if (win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
+              win.OmniDBCache.set("downloads:index:v1", this._downloadsIndex || {}, 365 * 24 * 60 * 60 * 1000);
+            }
+          },
+          notifyWatchlistUi: function () {
+            this.updatePlayerDlButton();
+            try { if (typeof win.__omniverseRefreshWatchlistUi === "function") win.__omniverseRefreshWatchlistUi(); } catch (_e) {}
+            try { if (SelfServiceHub._open && SelfServiceHub._tab === "downloads") SelfServiceHub.render(); } catch (_e2) {}
+          },
+          writeEpisodeStateFile: function (entry) {
+            try {
+              var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+              if (!fsPl || typeof fsPl.writeFile !== "function" || !isStrictNativeAndroid()) return Promise.resolve(false);
+              var slug = this._normSlug(entry.slug || entry.title || "episode").slice(0, 36);
+              var ep = Math.max(1, Number(entry.episode) || 1);
+              var folder = entry.folderPath || ("OfflineAnime/" + slug + "/Ep-" + ep);
+              return Promise.resolve(fsPl.writeFile({
+                path: folder + "/episode_state.json",
+                directory: "DATA",
+                data: JSON.stringify(entry),
+                encoding: "utf8",
+                recursive: true,
+              })).then(function () { return true; }).catch(function (err) {
+                try { if (win.console && win.console.warn) win.console.warn("[OfflineManager] episode_state.json write failed:", err); } catch (_ce) {}
+                return false;
+              });
+            } catch (_e) { return Promise.resolve(false); }
+          },
+          registerCompletedDownload: function (meta) {
+            if (!meta || !meta.title) return Promise.resolve(null);
+            var ep = Math.max(1, Math.floor(Number(meta.episode) || 1));
+            var aud = String(meta.audioMode || "sub").toLowerCase().trim() === "dub" ? "dub" : "sub";
+            var slug = this._normSlug(meta.slug || meta.title);
+            var key = this.canonicalDownloadKey(slug || meta.title, ep, aud);
+            var folderPath = String(meta.folderPath || ("OfflineAnime/" + slug.slice(0, 36) + "/Ep-" + ep));
+            var entry = Object.assign({}, meta, {
+              id: String(meta.id || ("dl_" + slug.slice(0, 36) + "_ep" + ep + "_" + aud)),
+              title: String(meta.title),
+              slug: slug,
+              episode: ep,
+              audioMode: aud,
+              rowNumber: Number(meta.rowNumber || 0),
+              folderPath: folderPath,
+              storage: String(meta.storage || "fs_data"),
+              format: String(meta.format || "hls"),
+              status: "completed",
+              percent: 100,
+              completedAt: meta.completedAt || new Date().toISOString(),
+            });
+            this._downloadsIndex[key] = entry;
+            var updated = false;
+            for (var i = 0; i < this._downloads.length; i++) {
+              if (this._downloads[i] && this._downloads[i].id === entry.id) {
+                this._downloads[i] = entry;
+                updated = true;
+                break;
+              }
+            }
+            if (!updated) this._downloads.unshift(entry);
+            this.persistDownloadsIndex();
+            var stEntry = this.saveEpisodeState({
+              rowNumber: entry.rowNumber,
+              title: entry.title,
+              slug: slug,
+              episode: ep,
+              audioMode: aud,
+              duration: Number(meta.duration || 0),
+              completed: false,
+              synced: true,
+              folderPath: folderPath,
+            });
+            // Instant 0-frame Watchlist + Player UI patch before disk flush completes
+            this.notifyWatchlistUi();
+            return this.writeEpisodeStateFile(stEntry || entry).then(function () { return entry; });
+          },
+          hasDownloaded: function (title, episode, audioMode) {
+            var ex = this.findDownloadForEpisode(title, episode, audioMode);
+            return Boolean(ex && ex.status === "completed");
+          },
+          hydrateColdStart: function (stateObj, clientCache, moviesMod, normFn) {
+            this.hydrateDownloadsIndex();
+            var self = this;
+            if (!this._lifecycleBound && stateObj) {
+              this._lifecycleBound = true;
+              try {
+                var appPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.App;
+                if (appPl && typeof appPl.addListener === "function") {
+                  appPl.addListener("appStateChange", function (st) { if (!st || !st.isActive) self.saveLastView(stateObj); });
+                }
+                if (typeof win.addEventListener === "function") {
+                  win.addEventListener("pagehide", function () { self.saveLastView(stateObj); });
+                }
+              } catch (_e) {}
+            }
+            var ui = (win.OmniDBCache && typeof win.OmniDBCache.readUiState === "function") ? win.OmniDBCache.readUiState() : null;
+            if (ui && typeof ui === "object") {
+              if (ui.domain === "anime" || ui.domain === "movies") stateObj.domain = ui.domain;
+              if (ui.tab && ["dashboard", "watchlist", "discover", "together", "hub", "health"].indexOf(ui.tab) >= 0) {
+                stateObj.tab = ui.tab;
+              }
+              if (typeof ui.watchlistFilter === "string" && ui.watchlistFilter) {
+                stateObj.watchlistFilter = ui.watchlistFilter;
+              }
+            }
+            var dom = stateObj.domain || "anime";
+            var cachedBoot = (clientCache && moviesMod && typeof clientCache.readBootstrap === "function")
+              ? clientCache.readBootstrap(moviesMod.getCacheKey(dom))
+              : null;
+            if (!cachedBoot && win.OmniDBCache && typeof win.OmniDBCache.getSync === "function") {
+              var idbBoot = win.OmniDBCache.getSync("bootstrap:" + dom);
+              if (idbBoot && idbBoot.data) cachedBoot = idbBoot.data;
+            }
+            if (cachedBoot && typeof normFn === "function") {
+              stateObj.bootstrap = normFn(Object.assign({}, cachedBoot, { domain: dom }));
+              if (stateObj.domainData && stateObj.domainData[dom]) stateObj.domainData[dom].bootstrap = stateObj.bootstrap;
+              stateObj.loading = false;
+              stateObj.loadError = null;
+              return true;
+            }
+            return false;
+          },
+          saveLastView: function (stateObj) {
+            try {
+              if (!stateObj || !win.OmniDBCache || typeof win.OmniDBCache.saveUiState !== "function") return;
+              win.OmniDBCache.saveUiState({
+                domain: stateObj.domain || "anime",
+                tab: stateObj.tab || "dashboard",
+                watchlistFilter: stateObj.watchlistFilter || "All",
+                selectedAnime: (stateObj.detail && stateObj.detail.open) ? Number(stateObj.detail.rowNumber || 0) : 0,
+                resumePosition: (stateObj.player && stateObj.player.open) ? { title: stateObj.player.title || "", episode: Number(stateObj.player.episode || 1), time: Number(stateObj.player.currentTime || 0) } : null,
+              });
+            } catch (_e) {}
+          },
           _epKey: function (title, episode) {
-            var slug = String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+            var slug = this._normSlug(title);
             return slug + "/Ep-" + Math.max(1, Number(episode) || 1);
           },
           readAllEpisodeStates: function () {
@@ -7030,13 +7216,14 @@
             var next = {
               rowNumber: Number(entry.rowNumber != null ? entry.rowNumber : (prev.rowNumber || 0)),
               title: String(entry.title || prev.title || ""),
-              slug: String(entry.slug || prev.slug || "").trim(),
+              slug: String(entry.slug || prev.slug || this._normSlug(entry.title)).trim(),
               episode: Math.max(1, Number(entry.episode || prev.episode || 1)),
               totalEpisodes: Number(entry.totalEpisodes != null ? entry.totalEpisodes : (prev.totalEpisodes || 0)),
               audioMode: String(entry.audioMode || prev.audioMode || "sub"),
               currentTime: Math.max(0, Number(entry.currentTime != null ? entry.currentTime : (prev.currentTime || 0))),
               duration: Math.max(0, Number(entry.duration != null ? entry.duration : (prev.duration || 0))),
               completed: Boolean(entry.completed != null ? entry.completed : prev.completed),
+              folderPath: String(entry.folderPath || prev.folderPath || ""),
               updatedAt: new Date().toISOString(),
               synced: entry.synced === true,
               mediaType: String(entry.mediaType || prev.mediaType || "anime"),
@@ -7049,30 +7236,49 @@
             return this.readAllEpisodeStates()[this._epKey(title, episode)] || null;
           },
           getCompletedDownloads: function () {
-            return (this._downloads || []).filter(function (d) { return d && d.status === "completed"; });
+            var seen = {};
+            var out = [];
+            var idx = this._downloadsIndex || {};
+            Object.keys(idx).forEach(function (k) {
+              var d = idx[k];
+              if (d && d.status === "completed") { seen[String(d.id || k)] = true; out.push(d); }
+            });
+            (this._downloads || []).forEach(function (d) {
+              if (d && d.status === "completed" && !seen[String(d.id || "")]) out.push(d);
+            });
+            return out;
           },
           isRecordDownloaded: function (rec) {
             if (!rec) return false;
-            var rName = String(rec.name || rec.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+            var rSlug = this._normSlug(rec.slug || rec.name || rec.title || "");
             var rRow = Number(rec.row_number || 0);
             var done = this.getCompletedDownloads();
             for (var i = 0; i < done.length; i++) {
               var d = done[i];
               if (rRow > 0 && Number(d.rowNumber || 0) === rRow) return true;
-              var dName = String(d.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-              if (rName && dName && dName === rName) return true;
+              var dSlug = this._normSlug(d.slug || d.title || "");
+              if (rSlug && dSlug && dSlug === rSlug) return true;
             }
             return false;
           },
-          findDownloadForEpisode: function (title, episode) {
-            var norm = String(title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-            var ep = Math.max(1, Number(episode) || 1);
+          findDownloadForEpisode: function (title, episode, audioMode) {
+            var ep = Math.max(1, Math.floor(Number(episode) || 1));
+            var slug = this._normSlug(title);
+            if (!slug) return null;
+            var idx = this._downloadsIndex || {};
+            if (audioMode) {
+              var exact = idx[this.canonicalDownloadKey(slug, ep, audioMode)];
+              if (exact) return exact;
+            }
+            var subHit = idx[this.canonicalDownloadKey(slug, ep, "sub")];
+            if (subHit && subHit.status === "completed") return subHit;
+            var dubHit = idx[this.canonicalDownloadKey(slug, ep, "dub")];
+            if (dubHit && dubHit.status === "completed") return dubHit;
             var arr = this._downloads || [];
             for (var i = 0; i < arr.length; i++) {
               var d = arr[i];
               if (!d) continue;
-              var dn = String(d.title || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-              if (dn === norm && Math.max(1, Number(d.episode) || 1) === ep) return d;
+              if (this._normSlug(d.slug || d.title) === slug && Math.max(1, Number(d.episode) || 1) === ep) return d;
             }
             return null;
           },
@@ -7105,13 +7311,16 @@
           },
           renderPlayerAudioDlButtonHtml: function (title, episode) {
             if (!isStrictNativeAndroid()) return "";
+            if (!this.isDownloadsEnabled()) {
+              return '<button id="watch-offline-dl-btn" type="button" class="pill-btn" disabled aria-disabled="true" data-dl-disabled="1" data-dl-title="' + esc(title || "") + '" data-dl-ep="' + esc(episode || 1) + '">Download (Coming Soon)</button>';
+            }
             var existing = this.findDownloadForEpisode(title, episode);
             var label = "⬇ Download";
             var cls = "pill-btn";
             if (existing) {
               if (existing.status === "completed") { label = "✓ Downloaded"; cls = "pill-btn active"; }
-              else if (existing.status === "downloading" || existing.status === "queued") {
-                label = "Downloading " + (Number(existing.percent) || 0) + "%";
+              else if ((existing.status === "downloading" || existing.status === "queued") && Number(existing.percent || 0) > 0) {
+                label = "Downloading " + Number(existing.percent) + "%";
                 cls = "pill-btn active";
               }
             }
@@ -7120,13 +7329,20 @@
           updatePlayerDlButton: function () {
             var btn = doc.getElementById("watch-offline-dl-btn");
             if (!btn) return;
+            if (!this.isDownloadsEnabled()) {
+              btn.textContent = "Download (Coming Soon)";
+              btn.disabled = true;
+              if (btn.setAttribute) btn.setAttribute("aria-disabled", "true");
+              if (btn.classList) btn.classList.remove("active");
+              return;
+            }
             var t = btn.getAttribute("data-dl-title") || "";
             var ep = Number(btn.getAttribute("data-dl-ep") || 1);
             var ex = this.findDownloadForEpisode(t, ep);
             if (!ex) { btn.textContent = "⬇ Download"; btn.classList && btn.classList.remove("active"); return; }
             if (ex.status === "completed") { btn.textContent = "✓ Downloaded"; btn.classList && btn.classList.add("active"); }
-            else if (ex.status === "downloading" || ex.status === "queued") {
-              btn.textContent = "Downloading " + (Number(ex.percent) || 0) + "%";
+            else if ((ex.status === "downloading" || ex.status === "queued") && Number(ex.percent || 0) > 0) {
+              btn.textContent = "Downloading " + Number(ex.percent) + "%";
               btn.classList && btn.classList.add("active");
             }
           },
@@ -7163,9 +7379,13 @@
                 }
               }
               if (!found) self._downloads.unshift(Object.assign({}, ev));
-              self.updatePlayerDlButton();
-              if (ev.status === "completed") void self.refresh();
-              else if (SelfServiceHub._open && SelfServiceHub._tab === "downloads") SelfServiceHub.render();
+              if (ev.status === "completed") {
+                void self.registerCompletedDownload(ev);
+                void self.refresh();
+              } else {
+                self.updatePlayerDlButton();
+                if (SelfServiceHub._open && SelfServiceHub._tab === "downloads") SelfServiceHub.render();
+              }
             });
           },
           syncAllOffline: function () {
@@ -7198,14 +7418,33 @@
           },
           refresh: function () {
             this.attachListener();
+            this.hydrateDownloadsIndex();
             var p = getOfflinePlugin();
-            if (!p) return Promise.resolve({ downloads: [], totalBytes: 0 });
+            if (!p) return Promise.resolve({ downloads: this._downloads, totalBytes: this._totalBytes });
             var self = this;
             return Promise.resolve(p.listDownloads())
               .then(function (res) {
-                self._downloads = (res && Array.isArray(res.downloads)) ? res.downloads : [];
+                var nativeList = (res && Array.isArray(res.downloads)) ? res.downloads : [];
+                var byId = {};
+                nativeList.forEach(function (d) {
+                  if (!d) return;
+                  byId[String(d.id || "")] = d;
+                  if (d.status === "completed" && d.title) {
+                    var k = self.canonicalDownloadKey(d.slug || d.title, d.episode || 1, d.audioMode || "sub");
+                    self._downloadsIndex[k] = Object.assign({}, self._downloadsIndex[k] || {}, d);
+                  }
+                });
+                // Preserve FS-backed completed entries that native plugin list doesn't know about
+                Object.keys(self._downloadsIndex || {}).forEach(function (k) {
+                  var d = self._downloadsIndex[k];
+                  if (d && d.status === "completed" && !byId[String(d.id || "")]) {
+                    nativeList.push(d);
+                  }
+                });
+                self._downloads = nativeList;
                 self._totalBytes = Number((res && res.totalBytes) || 0);
-                if (SelfServiceHub._open && SelfServiceHub._tab === "downloads") SelfServiceHub.render();
+                self.persistDownloadsIndex();
+                self.notifyWatchlistUi();
                 return res;
               })
               .catch(function () { return { downloads: self._downloads, totalBytes: self._totalBytes }; });
@@ -7613,6 +7852,10 @@
               if (!btn || btn._omniDlBound) return;
               btn._omniDlBound = true;
               self.updatePlayerDlButton();
+              if (!self.isDownloadsEnabled()) {
+                btn.onclick = null;
+                return;
+              }
               btn.onclick = function () {
                 var title = btn.getAttribute("data-dl-title") || "Episode";
                 var episode = Math.max(1, Number(btn.getAttribute("data-dl-ep") || 1));
@@ -7661,8 +7904,14 @@
                       return self.downloadHlsToFs(resolved, folderPath, function (pct, d, tot) {
                         btn.textContent = "Downloading " + pct + "% • " + d + "/" + tot;
                       }).then(function () {
+                        return self.registerCompletedDownload({
+                          id: id, title: title, slug: slug, episode: episode,
+                          audioMode: meta.audioMode || "sub", rowNumber: meta.rowNumber || 0,
+                          storage: "fs_data", folderPath: folderPath, format: "hls",
+                          duration: (vid && isFinite(vid.duration) ? vid.duration : 0),
+                        });
+                      }).then(function () {
                         btn.textContent = "✓ Downloaded";
-                        self._downloads.unshift({ id: id, title: title, episode: episode, status: "completed", percent: 100, storage: "fs_data", folderPath: folderPath, format: "hls" });
                       });
                     }
                     btn.textContent = "✓ Queued";
@@ -7678,7 +7927,10 @@
             bindInlineBtn();
           },
           playOffline: function (item) {
-            if (!item || !item.localPlayUrl) return;
+            if (!item) return;
+            var playUrl = item.localPlayUrl || (item.storage === "fs_data" && item.folderPath ? ("offline://local/index.m3u8") : "");
+            if (!playUrl) return;
+            item = Object.assign({}, item, { localPlayUrl: playUrl });
             this._playing = item;
             var overlay = ensureEl("omni-offline-player", "omni-offline-player hidden");
             if (!overlay) return;
@@ -9254,6 +9506,25 @@
               state.loading = !hadBoot;
               state.loadError = null;
               if (hadBoot) this.setHeaderSync(true); else render();
+            }
+            const isOfflineNow = Boolean(win.navigator && win.navigator.onLine === false);
+            if (isOfflineNow && hadBoot) {
+              if (dom === state.domain) {
+                state.loading = false;
+                state.loadError = null;
+                Reliability.setSyncError(null);
+                this.setHeaderSync(false);
+                render();
+              }
+              return;
+            }
+            if (isOfflineNow && !hadBoot) {
+              if (dom === state.domain) {
+                state.loading = false;
+                state.loadError = "You are offline and no watchlist snapshot is cached yet. Reconnect once to sync.";
+                render();
+              }
+              return;
             }
             let changed = !hadBoot;
             try {
@@ -19300,6 +19571,7 @@
           }
           state.tab = next.tab;
           state.watchlistFilter = next.watchlistFilter;
+          window.OmniverseSprintModules?.OfflineManager?.saveLastView?.(state);
           if (next.tab === "health" && state.domain === "anime" && !state.health && !state.healthLoading) {
             void loadHealth();
           }
@@ -21621,6 +21893,7 @@
           }
           onEl("mobile-back-btn", "onclick", () => applyBack(false));
           window.__omniverseTriggerPullRefresh = () => (state.tab === "health" ? loadHealth() : loadBootstrap(true));
+          window.__omniverseRefreshWatchlistUi = () => { if (state.tab === "watchlist" || state.tab === "dashboard") render(); };
           onEl("fab-add-btn", "onclick", () => openAnimeModal(null, null));
           onEl("proxy-settings-btn", "onclick", () => void openProxyModal());
 
@@ -21883,7 +22156,8 @@
               onRefresh: () => { if (state.player.open) PlayerEngine.render(); },
             });
           } catch {}
-          const cachedBoot = ClientCache.readBootstrap(MoviesModule.getCacheKey(state.domain));
+          window.OmniverseSprintModules?.OfflineManager?.hydrateColdStart?.(state, ClientCache, MoviesModule, normalizeBootstrapPayload);
+          const cachedBoot = state.bootstrap || ClientCache.readBootstrap(MoviesModule.getCacheKey(state.domain));
           const startMobileBootstrap = () => {
             try {
               const savedProxy = window.MobileApiClient?.getProxyConfig?.();
@@ -21892,7 +22166,7 @@
                 state.proxyConfigLoaded = true;
               }
             } catch {}
-            if (window.MobileApiClient && !window.MobileApiClient.hasSession() && !(window.MobileApiClient.getConfig().apiKey)) {
+            if (window.MobileApiClient && !window.MobileApiClient.hasSession() && !(window.MobileApiClient.getConfig().apiKey) && !(cachedBoot && navigator.onLine === false)) {
               state.loading = false;
               render();
               if (typeof AuthGate !== "undefined" && typeof AuthGate.showLogin === "function") {
