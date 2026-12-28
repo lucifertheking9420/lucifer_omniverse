@@ -612,6 +612,12 @@ test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB dow
     if (reqPath === '/media/aes.key') { res.writeHead(200, { 'Content-Type': 'application/octet-stream' }); res.end(aesKey); return; }
     if (reqPath === '/media/aes_0.ts') { res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.end(enc0); return; }
     if (reqPath === '/media/aes_1.ts') { res.writeHead(200, { 'Content-Type': 'video/mp2t' }); res.end(enc1); return; }
+    if (reqPath === '/media/en.srt') { res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' }); res.end('1\n00:00:00,000 --> 00:00:02,000\nHello offline SUB!\n'); return; }
+    if (reqPath === '/media/sub_master.m3u8') {
+      res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl' });
+      res.end('#EXTM3U\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="en.srt"\n#EXT-X-STREAM-INF:BANDWIDTH=400000,RESOLUTION=640x360,SUBTITLES="subs"\nplain.m3u8\n');
+      return;
+    }
     const rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
     const full = path.join(WWW_DIR, rel);
     if (!full.startsWith(WWW_DIR) || !fs.existsSync(full) || fs.statSync(full).isDirectory()) {
@@ -727,28 +733,33 @@ test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB dow
     await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/index.html` }, sessionId);
     await new Promise((r) => setTimeout(r, 500));
 
-    // Download BOTH unencrypted & AES-128 episodes via IDB backend on shell v1.2.1!
+    // Download BOTH unencrypted+SRT subtitle (Ep 1) & AES-128 without subtitles (Ep 2) via IDB backend on shell v1.2.1!
     const dlIdb = JSON.parse((await cdp('Runtime.evaluate', {
       expression: `(async () => {
         const om = window.OmniverseSprintModules.OfflineManager;
         const backend = await om.selectStorageBackend(true);
-        const plainTxt = await (await fetch('http://127.0.0.1:${port}/media/plain.m3u8')).text();
+        const masterTxt = await (await fetch('http://127.0.0.1:${port}/media/sub_master.m3u8')).text();
         const aesTxt = await (await fetch('http://127.0.0.1:${port}/media/aes.m3u8')).text();
         const spec1 = om.buildDownloadSpec({ title: 'Solo Mini Series', episode: 1, audioMode: 'sub', rowNumber: 22 });
         const spec2 = om.buildDownloadSpec({ title: 'Solo Mini Series', episode: 2, audioMode: 'sub', rowNumber: 22 });
-        const m1 = await om.downloadHlsToIdb({ url: 'http://127.0.0.1:${port}/media/plain.m3u8', format: 'hls', manifestText: plainTxt }, spec1.id);
+        const m1 = await om.downloadHlsToIdb({
+          url: 'http://127.0.0.1:${port}/media/sub_master.m3u8', format: 'hls', manifestText: masterTxt,
+          subtitles: [{ url: 'http://127.0.0.1:${port}/media/en.srt', label: 'English', lang: 'en', format: 'srt' }],
+        }, spec1.id);
         await om.registerCompletedDownload({
           id: spec1.id, title: 'Solo Mini Series', slug: spec1.slug, episode: 1, totalEpisodes: 0,
           audioMode: 'sub', rowNumber: 22, storageBackend: backend, storage: 'idb', chunkPrefix: spec1.id + '::',
-          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', totalBytes: m1.totalBytes,
+          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', subtitles: m1.subtitles, totalBytes: m1.totalBytes,
         });
         const m2 = await om.downloadHlsToIdb({ url: 'http://127.0.0.1:${port}/media/aes.m3u8', format: 'hls', manifestText: aesTxt }, spec2.id);
         await om.registerCompletedDownload({
           id: spec2.id, title: 'Solo Mini Series', slug: spec2.slug, episode: 2, totalEpisodes: 8,
           audioMode: 'sub', rowNumber: 22, storageBackend: backend, storage: 'idb', chunkPrefix: spec2.id + '::',
-          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', totalBytes: m2.totalBytes,
+          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', subtitles: m2.subtitles, totalBytes: m2.totalBytes,
         });
-        return JSON.stringify({ backend, count: om.getCompletedDownloads().length, b1: m1.totalBytes, b2: m2.totalBytes });
+        const savedVtt = await om.idbGetChunk(spec1.id + '::sub_0.vtt');
+        const assVtt = om.convertToWebVtt('[Script Info]\\nDialogue: 0,0:00:01.20,0:00:03.50,Default,,0,0,0,,{\\\\i1}ASS line\\\\Ntwo', 'track.ass');
+        return JSON.stringify({ backend, count: om.getCompletedDownloads().length, b1: m1.totalBytes, b2: m2.totalBytes, subs1: m1.subtitles, subs2: m2.subtitles, savedVtt, assVtt });
       })()`,
       awaitPromise: true, returnByValue: true,
     }, sessionId)).result.value);
@@ -756,6 +767,11 @@ test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB dow
     assert.equal(dlIdb.backend, 'idb', 'shell v1.2.1 without Filesystem must select idb');
     assert.equal(dlIdb.count, 2);
     assert.ok(dlIdb.b1 > 1000 && dlIdb.b2 > 1000);
+    assert.equal(dlIdb.subs1.length, 1);
+    assert.equal(dlIdb.subs1[0].file, 'sub_0.vtt');
+    assert.ok(dlIdb.savedVtt && dlIdb.savedVtt.startsWith('WEBVTT') && dlIdb.savedVtt.includes('00:00:00.000 --> 00:00:02.000') && dlIdb.savedVtt.includes('Hello offline SUB!'));
+    assert.ok(dlIdb.assVtt.startsWith('WEBVTT') && dlIdb.assVtt.includes('00:00:01.200 --> 00:00:03.500') && dlIdb.assVtt.includes('ASS line\ntwo'));
+    assert.equal(dlIdb.subs2.length, 0);
 
     // FULL OFFLINE RELOAD (simulates app force-close & Airplane Mode reopen on shell v1.2.1!)
     await cdp('Page.navigate', { url: `http://127.0.0.1:${port}/index.html` }, sessionId);
@@ -793,24 +809,42 @@ test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB dow
         window.Hls = OrigHls;
         const header = document.getElementById('watch-player-content')?.querySelector('.watch-title-text')?.innerText || '';
         const errTxt = document.getElementById('watch-player-content')?.querySelector('.alert-error')?.innerText || '';
+        await new Promise((r) => setTimeout(r, 80));
+        const vid = document.getElementById('watch-video');
+        const trackEls = vid ? [...vid.querySelectorAll('track[data-omni-offline-sub="1"]')] : [];
+        const trackSrcs = trackEls.map((t) => String(t.getAttribute('src') || ''));
+        const modeBefore = (vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '';
+        const tOff = om.toggleOfflineSubtitles(vid, false);
+        const modeOff = (vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '';
+        const tOn = om.toggleOfflineSubtitles(vid, true);
+        const modeOn = (vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '';
+        const subNotice = document.getElementById('omni-offline-sub-notice')?.textContent || '';
         window.OmniverseModules.Player.Engine.close(false);
-        return JSON.stringify({ backend: local.storageBackend, ready, dur, evs, header, errTxt });
+        return JSON.stringify({ backend: local.storageBackend, ready, dur, evs, header, errTxt, trackCount: trackEls.length, trackSrcs, modeBefore, modeOff, modeOn, tOff, tOn, subNotice });
       })()`,
       awaitPromise: true, returnByValue: true,
     }, sessionId)).result.value);
 
     const p1 = await playIdb(1);
     const p2 = await playIdb(2);
-    console.log('shell v1.2.1 IDB plain Ep 1:', p1);
-    console.log('shell v1.2.1 IDB AES-128 Ep 2:', p2);
+    console.log('shell v1.2.1 IDB plain Ep 1 (with SUB):', p1);
+    console.log('shell v1.2.1 IDB AES-128 Ep 2 (no SUB):', p2);
     assert.equal(p1.backend, 'idb');
     assert.ok(p1.ready >= 2 && p1.dur > 0 && p1.evs.fragLoaded && p1.evs.fragBuffered);
     assert.deepEqual(p1.evs.fatalErrs, []);
     assert.equal(p1.errTxt, '');
     assert.ok(p1.header.includes('Ep 1/8'), `Expected true total Ep 1/8 from cached watchlist, got: ${p1.header}`);
+    assert.equal(p1.trackCount, 1, 'Ep 1 must attach offline <track> element');
+    assert.ok(p1.trackSrcs[0].startsWith('blob:'), `Offline track must use blob: URL, got: ${p1.trackSrcs[0]}`);
+    assert.equal(p1.modeBefore, 'showing');
+    assert.equal(p1.modeOff, 'hidden');
+    assert.equal(p1.modeOn, 'showing');
     assert.ok(p2.ready >= 2 && p2.dur > 0 && p2.evs.fragLoaded && p2.evs.fragBuffered);
     assert.deepEqual(p2.evs.fatalErrs, []);
     assert.ok(p2.evs.loadSrcs[0].startsWith('https://offline.lucifer.local/'));
+    assert.equal(p2.trackCount, 0);
+    assert.equal(p2.tOff.reason, 'no_offline_sub');
+    assert.equal(p2.subNotice, 'No offline SUB saved');
 
     // 360px Mobile CSS Overflow Check on REAL rendered legacy error card
     const wrapRes = JSON.parse((await cdp('Runtime.evaluate', {
