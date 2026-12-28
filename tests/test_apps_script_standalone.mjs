@@ -8353,6 +8353,114 @@ test('v1.4.2 WatchHealth content-aware 60% / chapter OP-ED-recap-preview / short
   assert.equal(after.backlogEpisodes, before.backlogEpisodes + 15);
 });
 
+test('v1.4.3 Offline 4-layer resolver: proxied blob hls.js capture, EMBED server auto-fallback, master->media + #EXT-X-KEY rewrite & custom offline hls.js loader', async () => {
+  const html = fs.readFileSync(path.join(ROOT, 'apps_script/Index.html'), 'utf8');
+  assert.ok(!html.includes('Direct stream unavailable on this server — switch to Server 1 HLS to download offline.'));
+  assert.ok(html.includes('captureHls'));
+  assert.ok(html.includes('__ACTIVE_HLS_MANIFEST_URL__'));
+
+  const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const files = new Map();
+  const proxyBase = 'https://lucifer-hls-proxy.workers.dev/proxy';
+  const masterUrl = `${proxyBase}?url=${encodeURIComponent('https://cdn.example/master.m3u8')}&referer=https%3A%2F%2Fref.example%2F&token=tok1`;
+  const media720 = '#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXT-X-KEY:METHOD=AES-128,URI="keys/k.key"\n#EXTINF:6.0,\nseg0.ts\n#EXTINF:6.0,\nseg1.ts\n#EXT-X-ENDLIST';
+  const masterText = '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=854x480\n480/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720\n720/index.m3u8\n';
+  const fetched = [];
+  const w = {
+    location: { href: 'https://localhost/', search: '', hash: '' },
+    navigator: { userAgent: 'Android', onLine: true },
+    btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+    atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    google: {
+      script: {
+        run: {
+          withSuccessHandler(fn) { this._ok = fn; return this; },
+          withFailureHandler() { return this; },
+          watchResolveEpisode() {
+            this._ok({ ok: true, servers: [{ server_label: 'Server 1', playback_mode: 'hls', stream_url: masterUrl, referer: 'https://ref.example/' }] });
+          },
+        },
+      },
+    },
+    Capacitor: {
+      isNativePlatform: () => true,
+      getPlatform: () => 'android',
+      Plugins: {
+        Filesystem: {
+          writeFile: async (o) => { files.set(`${o.directory}:${o.path}`, o.data); return {}; },
+          readFile: async (o) => {
+            const v = files.get(`${o.directory}:${o.path}`);
+            if (v === undefined) throw new Error('ENOENT');
+            return { data: v };
+          },
+        },
+      },
+    },
+    fetch: async (u) => {
+      fetched.push(u);
+      const inner = new URL(u).searchParams.get('url') || u;
+      if (inner.includes('master.m3u8')) return { ok: true, headers: { get: () => 'application/vnd.apple.mpegurl' }, text: async () => masterText };
+      if (inner.includes('720/index.m3u8')) return { ok: true, headers: { get: () => 'application/vnd.apple.mpegurl' }, text: async () => media720 };
+      if (inner.includes('k.key')) return { ok: true, headers: { get: () => 'application/octet-stream' }, arrayBuffer: async () => new Uint8Array([1, 2, 3, 4]).buffer };
+      return { ok: true, headers: { get: () => 'video/mp2t' }, arrayBuffer: async () => new Uint8Array([71, 64, 17, 16]).buffer };
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    document: {
+      visibilityState: 'visible',
+      getElementById: () => null,
+      querySelector: () => ({ currentSrc: 'blob:https://localhost/abc-123', getAttribute: () => 'blob:https://localhost/abc-123' }),
+      querySelectorAll: () => [],
+      body: { classList: { add() {}, remove() {}, toggle() {} }, addEventListener() {} },
+      addEventListener() {},
+    },
+    addEventListener() {},
+  };
+  w.window = w;
+  vm.runInNewContext(sprintMatch[1], {
+    window: w, document: w.document, localStorage: w.localStorage,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error, Buffer, Uint8Array,
+    setTimeout, clearTimeout, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const om = w.OmniverseSprintModules.OfflineManager;
+
+  // 1. Proxied blob: video element still resolves via captured hls.js manifest
+  const fakeEvents = {};
+  om.captureHls({ on: (ev, cb) => { fakeEvents[ev] = cb; } }, masterUrl, { slug: 'frieren', title: 'Frieren', episode: 3, audioType: 'sub', data: { servers: [] } }, { playback_mode: 'hls' });
+  assert.equal(w.__ACTIVE_HLS_MANIFEST_URL__, masterUrl);
+  const r1 = await om.resolveStreamForDownload('Frieren', 3, 'sub');
+  assert.equal(r1.format, 'hls');
+  assert.equal(r1.url, masterUrl);
+
+  // 2. Master -> 720p media + #EXT-X-KEY + segment download + local index.m3u8 rewrite
+  const progress = [];
+  const dlInfo = await om.downloadHlsToFs(r1, 'OfflineAnime/frieren/Ep-3', (pct, d, tot) => progress.push(`${pct}:${d}/${tot}`));
+  assert.equal(dlInfo.format, 'hls');
+  assert.equal(dlInfo.segmentCount, 2);
+  assert.equal(dlInfo.hasKey, true);
+  assert.ok(fetched.every((u) => u.startsWith(proxyBase)), 'All variant/key/segment fetches must stay on proxy URL');
+  const rewritten = files.get('DATA:OfflineAnime/frieren/Ep-3/index.m3u8');
+  assert.ok(rewritten.includes('URI="key.bin"'));
+  assert.ok(rewritten.includes('seg_0000.ts') && rewritten.includes('seg_0001.ts'));
+  assert.ok(files.has('DATA:OfflineAnime/frieren/Ep-3/key.bin'));
+  assert.equal(progress.at(-1), '100:2/2');
+
+  // 3. Custom offline hls.js loader reads index.m3u8 & binary segment from Directory.Data
+  const Loader = om.createOfflineFsLoader('OfflineAnime/frieren/Ep-3');
+  const loaderInst = new Loader();
+  const m3u8Loaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/index.m3u8' }, {}, { onSuccess: res, onError: rej }));
+  assert.ok(m3u8Loaded.data.includes('#EXTM3U'));
+  const segLoaded = await new Promise((res, rej) => loaderInst.load({ url: 'offline://local/seg_0000.ts' }, {}, { onSuccess: res, onError: rej }));
+  assert.equal(segLoaded.data.byteLength, 4);
+
+  // 4. Silent multi-server fallback when Download triggered from EMBED server (no active HLS URL)
+  w.__ACTIVE_HLS_MANIFEST_URL__ = '';
+  w.__ACTIVE_HLS_LEVEL_URL__ = '';
+  w.__ACTIVE_STREAM_META__ = { animeSlug: 'frieren', audioMode: 'sub', servers: [{ server_label: 'Server 3', playback_mode: 'embed', embed_url: 'https://embed.example/x' }] };
+  const rEmbedFallback = await om.resolveStreamForDownload('Frieren', 3, 'sub');
+  assert.equal(rEmbedFallback.format, 'hls');
+  assert.equal(rEmbedFallback.url, masterUrl);
+});
+
 
 
 

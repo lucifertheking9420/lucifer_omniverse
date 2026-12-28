@@ -6827,6 +6827,312 @@
               return flushed;
             });
           },
+          _DL_CONCURRENCY: 4,
+          _DL_RETRIES: 3,
+          captureHls: function (hls, manifestUrl, playerObj, activeSrv) {
+            try {
+              if (!manifestUrl || /^blob:/i.test(manifestUrl)) return;
+              win.__ACTIVE_HLS_MANIFEST_URL__ = String(manifestUrl);
+              var p = playerObj || {};
+              var srv = activeSrv || {};
+              var slug = String(p.slug || p.title || "episode").toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 48);
+              var proxyBase = "";
+              try {
+                if (/\/proxy\b|\?url=/i.test(manifestUrl)) {
+                  var pu = new URL(manifestUrl);
+                  proxyBase = pu.origin + pu.pathname + "?token=" + encodeURIComponent(pu.searchParams.get("token") || "");
+                }
+              } catch (_ue) {}
+              win.__ACTIVE_STREAM_META__ = {
+                animeSlug: slug,
+                title: String(p.title || ""),
+                episode: Math.max(1, Number(p.episode) || 1),
+                audioMode: String(p.audioType || "sub"),
+                rowNumber: Number(p.rowNumber || 0),
+                totalEpisodes: Number(p.data && p.data.total_episodes || 0),
+                referer: String(srv.referer || ""),
+                origin: String(srv.origin || ""),
+                proxyBase: proxyBase,
+                playbackMode: String(srv.playback_mode || "hls"),
+                servers: (p.data && Array.isArray(p.data.servers)) ? p.data.servers : [],
+              };
+              if (hls && typeof hls.on === "function" && win.Hls && win.Hls.Events) {
+                if (win.Hls.Events.MANIFEST_LOADED) {
+                  hls.on(win.Hls.Events.MANIFEST_LOADED, function (_ev, data) {
+                    if (data && data.url && !/^blob:/i.test(data.url)) win.__ACTIVE_HLS_MANIFEST_URL__ = String(data.url);
+                  });
+                }
+                if (win.Hls.Events.LEVEL_LOADED) {
+                  hls.on(win.Hls.Events.LEVEL_LOADED, function (_ev, data) {
+                    var lu = data && (data.url || (data.details && data.details.url));
+                    if (lu && !/^blob:/i.test(lu)) win.__ACTIVE_HLS_LEVEL_URL__ = String(lu);
+                  });
+                }
+              }
+            } catch (_ce) {}
+          },
+          resolveProxiedRef: function (baseUrl, relUri) {
+            var rel = String(relUri || "").trim();
+            if (!rel) return "";
+            if (/^https?:\/\//i.test(rel)) {
+              try {
+                var baseU = new URL(baseUrl);
+                if (baseU.searchParams.has("url") && !/token=/i.test(rel)) {
+                  var out = new URL(baseU.origin + baseU.pathname);
+                  out.searchParams.set("url", rel);
+                  ["referer", "origin", "token"].forEach(function (k) {
+                    if (baseU.searchParams.has(k)) out.searchParams.set(k, baseU.searchParams.get(k));
+                  });
+                  return out.toString();
+                }
+              } catch (_e1) {}
+              return rel;
+            }
+            try {
+              var bu = new URL(baseUrl);
+              if (bu.searchParams.has("url")) {
+                var innerTarget = bu.searchParams.get("url");
+                var resolvedInner = new URL(rel, innerTarget).toString();
+                var wrapped = new URL(bu.origin + bu.pathname);
+                wrapped.searchParams.set("url", resolvedInner);
+                ["referer", "origin", "token"].forEach(function (k) {
+                  if (bu.searchParams.has(k)) wrapped.searchParams.set(k, bu.searchParams.get(k));
+                });
+                return wrapped.toString();
+              }
+              return new URL(rel, baseUrl).toString();
+            } catch (_e2) {
+              return rel;
+            }
+          },
+          parseMasterPlaylist: function (manifestText, baseUrl) {
+            var lines = String(manifestText || "").split(/\r?\n/);
+            var variants = [];
+            for (var i = 0; i < lines.length; i++) {
+              var ln = lines[i].trim();
+              if (ln.indexOf("#EXT-X-STREAM-INF:") === 0) {
+                var resMatch = ln.match(/RESOLUTION=(\d+)x(\d+)/i);
+                var bwMatch = ln.match(/BANDWIDTH=(\d+)/i);
+                var height = resMatch ? Number(resMatch[2]) : 0;
+                var bw = bwMatch ? Number(bwMatch[1]) : 0;
+                for (var j = i + 1; j < lines.length; j++) {
+                  var nextLn = lines[j].trim();
+                  if (nextLn && nextLn.charAt(0) !== "#") {
+                    variants.push({ url: this.resolveProxiedRef(baseUrl, nextLn), height: height, bandwidth: bw });
+                    i = j;
+                    break;
+                  }
+                }
+              }
+            }
+            if (!variants.length) return null;
+            // Prefer 720p, else closest <= 1080p, else highest bandwidth
+            variants.sort(function (a, b) {
+              var da = a.height ? Math.abs(a.height - 720) : 9999;
+              var db = b.height ? Math.abs(b.height - 720) : 9999;
+              if (da !== db) return da - db;
+              return b.bandwidth - a.bandwidth;
+            });
+            return variants[0];
+          },
+          parseMediaPlaylist: function (manifestText, baseUrl) {
+            var lines = String(manifestText || "").split(/\r?\n/);
+            var segments = [];
+            var keyUrl = "";
+            var mapUrl = "";
+            for (var i = 0; i < lines.length; i++) {
+              var ln = lines[i].trim();
+              if (!ln) continue;
+              if (ln.indexOf("#EXT-X-KEY:") === 0) {
+                var km = ln.match(/URI="([^"]+)"/i);
+                if (km && km[1]) keyUrl = this.resolveProxiedRef(baseUrl, km[1]);
+              } else if (ln.indexOf("#EXT-X-MAP:") === 0) {
+                var mm = ln.match(/URI="([^"]+)"/i);
+                if (mm && mm[1]) mapUrl = this.resolveProxiedRef(baseUrl, mm[1]);
+              } else if (ln.charAt(0) !== "#") {
+                segments.push(this.resolveProxiedRef(baseUrl, ln));
+              }
+            }
+            return { segments: segments, keyUrl: keyUrl, mapUrl: mapUrl };
+          },
+          rewriteLocalPlaylist: function (manifestText, segCount, hasKey, hasMap) {
+            var lines = String(manifestText || "").split(/\r?\n/);
+            var out = [];
+            var segIdx = 0;
+            for (var i = 0; i < lines.length; i++) {
+              var ln = lines[i].trim();
+              if (!ln) { out.push(""); continue; }
+              if (ln.indexOf("#EXT-X-KEY:") === 0 && hasKey) {
+                out.push(ln.replace(/URI="[^"]+"/i, 'URI="key.bin"'));
+              } else if (ln.indexOf("#EXT-X-MAP:") === 0 && hasMap) {
+                out.push(ln.replace(/URI="[^"]+"/i, 'URI="init.mp4"'));
+              } else if (ln.charAt(0) !== "#" && segIdx < segCount) {
+                out.push("seg_" + String(segIdx).padStart(4, "0") + ".ts");
+                segIdx += 1;
+              } else {
+                out.push(lines[i]);
+              }
+            }
+            return out.join("\n");
+          },
+          _bytesToBase64: function (u8) {
+            var bin = "";
+            for (var i = 0; i < u8.length; i += 0x8000) {
+              bin += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+            }
+            return typeof win.btoa === "function" ? win.btoa(bin) : Buffer.from(u8).toString("base64");
+          },
+          _base64ToBytes: function (b64) {
+            var bin = typeof win.atob === "function" ? win.atob(b64) : Buffer.from(b64, "base64").toString("binary");
+            var arr = new Uint8Array(bin.length);
+            for (var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+            return arr;
+          },
+          _fetchWithRetry: function (url, opts, retries) {
+            var self = this;
+            var maxR = retries || this._DL_RETRIES;
+            var attempt = function (n) {
+              return win.fetch(url, opts || {}).then(function (r) {
+                if (!r || !r.ok) throw new Error("HTTP " + (r ? r.status : 0));
+                return r;
+              }).catch(function (err) {
+                if (n >= maxR) throw err;
+                return new Promise(function (res) { setTimeout(res, 400 * Math.pow(2, n)); }).then(function () { return attempt(n + 1); });
+              });
+            };
+            return attempt(0);
+          },
+          resolveStreamForDownload: function (title, episode, audioMode) {
+            var self = this;
+            var meta = win.__ACTIVE_STREAM_META__ || {};
+            var candidates = [];
+            var pushCand = function (url, mode, srv) {
+              if (!url || /^blob:/i.test(url) || !/^https?:\/\//i.test(url)) return;
+              if (candidates.some(function (c) { return c.url === url; })) return;
+              candidates.push({ url: url, mode: mode || "hls", referer: (srv && srv.referer) || meta.referer || "", origin: (srv && srv.origin) || meta.origin || "" });
+            };
+            // Layer 1 & 2: Live captured hls.js manifest / level URL (accepting Cloudflare Worker proxy URLs!)
+            pushCand(win.__ACTIVE_HLS_LEVEL_URL__, "hls");
+            pushCand(win.__ACTIVE_HLS_MANIFEST_URL__, "hls");
+            // Active video element direct MP4 (never blob:)
+            var vid = doc && doc.querySelector && doc.querySelector("#watch-video, video");
+            var vSrc = vid && (vid.currentSrc || vid.getAttribute && vid.getAttribute("src")) || "";
+            if (vSrc && /^https?:\/\//i.test(vSrc)) pushCand(vSrc, /\.mp4(\?|$)/i.test(vSrc) ? "mp4" : "hls");
+            // Layer 3a: Known servers from active episode metadata
+            var srvs = Array.isArray(meta.servers) ? meta.servers : [];
+            srvs.filter(function (s) { return s && s.stream_url && s.playback_mode === "hls"; }).forEach(function (s) { pushCand(s.stream_url, "hls", s); });
+            srvs.filter(function (s) { return s && s.stream_url && s.playback_mode === "mp4"; }).forEach(function (s) { pushCand(s.stream_url, "mp4", s); });
+
+            var testCandidates = function (list) {
+              var i = 0;
+              var next = function () {
+                if (i >= list.length) return Promise.resolve(null);
+                var c = list[i++];
+                return self._fetchWithRetry(c.url, {}, 1).then(function (r) {
+                  var ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
+                  if (ct.indexOf("video/mp4") >= 0) return { url: c.url, format: "mp4", referer: c.referer, origin: c.origin };
+                  return r.text().then(function (txt) {
+                    if (txt && txt.trim().indexOf("#EXTM3U") === 0) {
+                      return { url: c.url, format: "hls", manifestText: txt, referer: c.referer, origin: c.origin };
+                    }
+                    return next();
+                  });
+                }).catch(next);
+              };
+              return next();
+            };
+
+            return testCandidates(candidates).then(function (hit) {
+              if (hit) return hit;
+              // Layer 3b: Silent multi-server background resolve (never interrupts active playback)
+              if (typeof callBackend !== "function") return null;
+              return Promise.resolve(callBackend("watchResolveEpisode", [meta.animeSlug || "", episode, audioMode || "sub", title, {}]))
+                .then(function (res) {
+                  var extra = [];
+                  var rSrvs = (res && Array.isArray(res.servers)) ? res.servers : [];
+                  rSrvs.forEach(function (s) {
+                    if (!s || !s.stream_url) return;
+                    if (s.playback_mode === "hls" || s.playback_mode === "mp4") extra.push({ url: s.stream_url, mode: s.playback_mode, referer: s.referer || "", origin: s.origin || "" });
+                  });
+                  return testCandidates(extra);
+                }).catch(function () { return null; });
+            });
+          },
+          downloadHlsToFs: function (resolved, folderPath, onProgress) {
+            var self = this;
+            var fsPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem;
+            if (!fsPl || typeof fsPl.writeFile !== "function") return Promise.reject(new Error("Filesystem plugin unavailable."));
+            var loadMedia = function () {
+              var master = self.parseMasterPlaylist(resolved.manifestText, resolved.url);
+              if (!master) return Promise.resolve({ url: resolved.url, text: resolved.manifestText });
+              return self._fetchWithRetry(master.url, {}, 2).then(function (r) {
+                return r.text().then(function (t) { return { url: master.url, text: t }; });
+              });
+            };
+            return loadMedia().then(function (media) {
+              var parsed = self.parseMediaPlaylist(media.text, media.url);
+              if (!parsed.segments.length) throw new Error("No media segments found in playlist.");
+              var doneCount = 0;
+              var totalCount = parsed.segments.length;
+              var dlOne = function (url, name) {
+                return self._fetchWithRetry(url, {}, self._DL_RETRIES).then(function (r) { return r.arrayBuffer(); }).then(function (buf) {
+                  return fsPl.writeFile({ path: folderPath + "/" + name, directory: "DATA", data: self._bytesToBase64(new Uint8Array(buf)) });
+                });
+              };
+              var pre = [];
+              if (parsed.keyUrl) pre.push(dlOne(parsed.keyUrl, "key.bin"));
+              if (parsed.mapUrl) pre.push(dlOne(parsed.mapUrl, "init.mp4"));
+              return Promise.all(pre).then(function () {
+                var idx = 0;
+                var worker = function () {
+                  if (idx >= totalCount) return Promise.resolve();
+                  var cur = idx++;
+                  var segName = "seg_" + String(cur).padStart(4, "0") + ".ts";
+                  return dlOne(parsed.segments[cur], segName).then(function () {
+                    doneCount += 1;
+                    if (onProgress) onProgress(Math.round((doneCount / totalCount) * 100), doneCount, totalCount);
+                    return worker();
+                  });
+                };
+                var pool = [];
+                for (var w = 0; w < Math.min(self._DL_CONCURRENCY, totalCount); w++) pool.push(worker());
+                return Promise.all(pool);
+              }).then(function () {
+                var rewritten = self.rewriteLocalPlaylist(media.text, totalCount, Boolean(parsed.keyUrl), Boolean(parsed.mapUrl));
+                return fsPl.writeFile({ path: folderPath + "/index.m3u8", directory: "DATA", data: rewritten, encoding: "utf8" })
+                  .then(function () { return { format: "hls", segmentCount: totalCount, hasKey: Boolean(parsed.keyUrl), hasMap: Boolean(parsed.mapUrl) }; });
+              });
+            });
+          },
+          createOfflineFsLoader: function (folderPath, fsPlugin) {
+            var self = this;
+            var fs = fsPlugin || (win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.Filesystem);
+            return function OfflineFsLoader() {
+              this.stats = { loading: {}, parsing: {}, buffering: {}, loaded: 0, total: 0 };
+              this.destroy = function () {};
+              this.abort = function () {};
+              this.load = function (ctx, _cfg, callbacks) {
+                var raw = String((ctx && ctx.url) || "").split("?")[0];
+                var file = raw.split("/").pop() || "index.m3u8";
+                var isText = /\.m3u8$/i.test(file);
+                Promise.resolve(fs.readFile({
+                  path: folderPath + "/" + file,
+                  directory: "DATA",
+                  encoding: isText ? "utf8" : undefined,
+                })).then(function (res) {
+                  var data = isText ? String(res.data || "") : self._base64ToBytes(String(res.data || "")).buffer;
+                  var len = isText ? data.length : data.byteLength;
+                  if (callbacks && typeof callbacks.onSuccess === "function") {
+                    callbacks.onSuccess({ url: ctx.url, data: data }, { loaded: len, total: len, loading: { start: 0, first: 1, end: 2 } }, ctx, null);
+                  }
+                }).catch(function (err) {
+                  if (callbacks && typeof callbacks.onError === "function") {
+                    callbacks.onError({ code: 404, text: err && err.message ? err.message : "Offline read failed" }, ctx, null);
+                  }
+                });
+              };
+            };
+          },
           mountPlayerDownloadButton: function () {
             var self = this;
             if (!isStrictNativeAndroid() || typeof MutationObserver === "undefined" || !doc.body) return;
@@ -6836,46 +7142,61 @@
               btn._omniDlBound = true;
               self.updatePlayerDlButton();
               btn.onclick = function () {
-                var pl = getOfflinePlugin();
-                if (!pl) { win.alert("Offline downloads require the Android APK."); return; }
                 var title = btn.getAttribute("data-dl-title") || "Episode";
                 var episode = Math.max(1, Number(btn.getAttribute("data-dl-ep") || 1));
                 var ex = self.findDownloadForEpisode(title, episode);
+                var pl = getOfflinePlugin();
                 if (ex && ex.status === "completed") {
-                  if (typeof win.confirm === "function" && win.confirm("Delete downloaded " + title + " Ep " + episode + " to free space?")) {
+                  if (pl && typeof win.confirm === "function" && win.confirm("Delete downloaded " + title + " Ep " + episode + " to free space?")) {
                     Promise.resolve(pl.deleteDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
                   }
                   return;
                 }
                 if (ex && (ex.status === "downloading" || ex.status === "queued")) {
-                  Promise.resolve(pl.cancelDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
-                  return;
-                }
-                var vid = doc.querySelector("#watch-video, #watch-player-overlay video, video");
-                var src = (vid && (vid.currentSrc || vid.getAttribute("src"))) || "";
-                if (!src || !/^https?:\/\//i.test(src) || !/\.(m3u8|mp4)(\?|$)/i.test(src)) {
-                  win.alert("Direct stream unavailable on this server — switch to Server 1 HLS to download offline.");
+                  if (pl) Promise.resolve(pl.cancelDownload({ id: ex.id })).then(function () { return self.refresh(); }).then(function () { self.updatePlayerDlButton(); });
                   return;
                 }
                 self.promptConsentAndRun(function () {
-                  var slug = String(title).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 32);
+                  btn.textContent = "Resolving stream...";
+                  var meta = win.__ACTIVE_STREAM_META__ || {};
+                  var slug = String(meta.animeSlug || title).toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 36);
                   var id = "dl_" + slug + "_ep" + episode;
-                  self.saveEpisodeState({ title: title, slug: slug, episode: episode, currentTime: 0, duration: (vid && isFinite(vid.duration) ? vid.duration : 0), completed: false, synced: true });
-                  btn.textContent = "Downloading 0%";
-                  Promise.resolve(pl.startDownload({
-                    id: id,
-                    title: title,
-                    episode: episode,
-                    audioMode: "sub",
-                    mediaType: "anime",
-                    streamUrl: src,
-                    referer: "https://megaplay.buzz/",
-                    origin: "https://megaplay.buzz",
-                  })).then(function () {
-                    void self.refresh();
-                  }).catch(function (e) {
-                    btn.textContent = "⬇ Download";
-                    win.alert(e && e.message ? e.message : "Download failed.");
+                  var folderPath = "OfflineAnime/" + slug + "/Ep-" + episode;
+                  self.resolveStreamForDownload(title, episode, meta.audioMode || "sub").then(function (resolved) {
+                    if (!resolved) {
+                      btn.textContent = "↻ Retry Download";
+                      if (typeof win.alert === "function") win.alert("No downloadable stream found across available servers. Tap Retry.");
+                      return;
+                    }
+                    var vid = doc.querySelector("#watch-video, video");
+                    self.saveEpisodeState({
+                      title: title, slug: slug, episode: episode,
+                      currentTime: 0, duration: (vid && isFinite(vid.duration) ? vid.duration : 0),
+                      completed: false, synced: true,
+                    });
+                    // Prefer native OfflineDownloaderPlugin when present (bypasses WebView CORS & runs in background)
+                    if (pl && typeof pl.startDownload === "function") {
+                      btn.textContent = "Downloading 0%";
+                      return Promise.resolve(pl.startDownload({
+                        id: id, title: title, episode: episode,
+                        audioMode: meta.audioMode || "sub", mediaType: "anime",
+                        streamUrl: resolved.url,
+                        referer: resolved.referer || "",
+                        origin: resolved.origin || "",
+                      })).then(function () { void self.refresh(); });
+                    }
+                    if (resolved.format === "hls") {
+                      return self.downloadHlsToFs(resolved, folderPath, function (pct, d, tot) {
+                        btn.textContent = "Downloading " + pct + "% • " + d + "/" + tot;
+                      }).then(function () {
+                        btn.textContent = "✓ Downloaded";
+                        self._downloads.unshift({ id: id, title: title, episode: episode, status: "completed", percent: 100, storage: "fs_data", folderPath: folderPath, format: "hls" });
+                      });
+                    }
+                    btn.textContent = "✓ Queued";
+                  }).catch(function (err) {
+                    btn.textContent = "↻ Retry Download";
+                    if (typeof win.alert === "function") win.alert((err && err.message) || "Download failed — tap Retry.");
                   });
                 });
               };
@@ -6934,10 +7255,17 @@
               void self.syncAllOffline();
             };
             if (vid) {
-              var url = item.localPlayUrl;
-              if (/\.m3u8(\?|$)/i.test(url) && win.Hls && win.Hls.isSupported()) {
+              var url = item.localPlayUrl || (item.storage === "fs_data" ? ("offline://local/index.m3u8") : "");
+              if ((item.storage === "fs_data" || /\.m3u8(\?|$)/i.test(url)) && win.Hls && win.Hls.isSupported()) {
                 try {
-                  var hls = new win.Hls({ enableWorker: false });
+                  var hlsCfg = { enableWorker: false };
+                  if (item.storage === "fs_data" && item.folderPath) {
+                    var ld = self.createOfflineFsLoader(item.folderPath);
+                    hlsCfg.loader = ld;
+                    hlsCfg.pLoader = ld;
+                    hlsCfg.fLoader = ld;
+                  }
+                  var hls = new win.Hls(hlsCfg);
                   hls.loadSource(url);
                   hls.attachMedia(vid);
                   vid._omniHls = hls;
@@ -17740,9 +18068,7 @@
           });
         }
 
-        /* buildQuickAddPayload moved cleanly to OmniverseModules.Utils above */
 
-        /* ---------------- Navigation & Mobile Gesture Back ---------------- */
         let internalBrowserDepth = 0;
 
         function canGoBack() {
@@ -23093,6 +23419,7 @@
               state.player.hlsInstance = hls;
               hls.loadSource(mediaUrl);
               hls.attachMedia(video);
+              window.OmniverseSprintModules?.OfflineManager?.captureHls?.(hls,mediaUrl,state.player,activeSrv);
               hls.on(window.Hls.Events.MANIFEST_PARSED, applySeekAndPlay);
               hls.on(window.Hls.Events.ERROR, (_, errData) => {
                 if (!errData?.fatal) return;
