@@ -7518,8 +7518,8 @@ test('v1.3.0 3-Stage Taste Engine: Day-0 cold start, Dragon Ball Z first-click u
   const cssSlice = html.slice(html.indexOf('.omni-vibe-strip'), html.indexOf('.omni-taste-card-meta') + 120);
   assert.ok(cssSlice.includes('var(--accent-soft)') && cssSlice.includes('var(--accent-border)') && cssSlice.includes('var(--accent-pair)'));
   assert.ok(!/#(?:06b6d4|22d3ee|14b8a6|10b981|38bdf8|0ea5e9)/i.test(cssSlice), 'Taste Engine CSS must not hardcode cyan/teal/green');
-  assert.ok(html.includes('adm-taste-run-btn') && html.includes('adm-taste-trigger-btn'));
-  assert.ok(html.includes('Daily Taste Engine (12:00 AM IST)'));
+  assert.ok(html.includes('adm-taste-run-btn') && !html.includes('adm-taste-trigger-btn'));
+  assert.ok(html.includes('Taste Engine (Watch-Driven)'));
 
   // 2. Frontend TasteEngine Day-0 cold start & Dragon Ball Z first-click hook
   const sprintMatch = html.match(/<script id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
@@ -9438,6 +9438,156 @@ test('v1.4.24 Peek Watchlist 1-step back + wrap AND PlayerPro skipSegments timel
   assert.equal(pp.checkAutoSkip(fakeVid, 'Test Show', 3), null);
   assert.equal(pills['pp-skip-pill'], undefined);
   pp.stopSkipPoll();
+});
+
+test('v1.4.25 Admin System: Cloudflare Worker Usage card, zero Taste toast, and watch-driven per-user Taste Engine', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+
+  // Static checks: toast removed, Master Sheet Integrity card removed, Watch-Driven Taste card present, CF RPC admin-gated
+  assert.ok(!html.includes('Taste refresh complete'), 'Transient Taste refresh complete toast must be removed');
+  assert.ok(!html.includes('Master Sheet Integrity'), 'Master Sheet Integrity card must be replaced in System tab');
+  assert.ok(html.includes('Cloudflare Worker Usage'));
+  assert.ok(html.includes('Taste Engine (Watch-Driven)'));
+  assert.ok(html.includes('Real-time (on anime click/watch)'));
+  assert.ok(html.includes('Switch / Preview Fresh Login'));
+  assert.ok(codeGs.includes('getCloudflareWorkerUsage: true'));
+  assert.ok(codeGs.includes('function getCloudflareWorkerUsage('));
+  assert.ok(codeGs.includes('function refreshUserTasteForAnime('));
+  assert.ok(codeGs.includes("case 'getCloudflareWorkerUsage':"));
+  assert.ok(codeGs.includes("case 'refreshUserTasteForAnime':"));
+
+  // 1. Backend getCloudflareWorkerUsage: unconfigured returns { configured: false }; configured queries GraphQL & caches without leaking token
+  const cfCache = new Map();
+  let fetchCalls = 0;
+  const { sandbox } = createAppsScriptSandbox({
+    fetchHandler: (url, opts) => {
+      fetchCalls += 1;
+      assert.equal(url, 'https://api.cloudflare.com/client/v4/graphql');
+      assert.ok(opts && opts.headers && opts.headers.Authorization === 'Bearer secret_cf_tok');
+      return {
+        status: 200,
+        json: {
+          data: {
+            viewer: {
+              accounts: [{
+                workersInvocationsAdaptive: [{ sum: { requests: 14230, subrequests: 28900, errors: 12 } }],
+              }],
+            },
+          },
+        },
+      };
+    },
+  });
+  sandbox.requireAdmin_ = () => ({ gmail: 'owner@example.com', role: 'admin' });
+  sandbox.CacheService = {
+    getScriptCache: () => ({
+      get: (k) => (cfCache.has(k) ? cfCache.get(k) : null),
+      put: (k, v) => { cfCache.set(k, v); },
+    }),
+  };
+  let mockProps = {};
+  sandbox.PropertiesService = {
+    getScriptProperties: () => ({ getProperty: (k) => mockProps[k] || '' }),
+  };
+
+  const unconf = sandbox.getCloudflareWorkerUsage(false);
+  assert.equal(unconf.configured, false);
+  assert.ok(unconf.message.includes('CF_ACCOUNT_ID'));
+  assert.equal(fetchCalls, 0);
+
+  mockProps = { CF_ACCOUNT_ID: 'acct123', CF_ANALYTICS_TOKEN: 'secret_cf_tok' };
+  const live = sandbox.getCloudflareWorkerUsage(false);
+  assert.equal(live.configured, true);
+  assert.equal(live.requests, 14230);
+  assert.equal(live.subrequests, 28900);
+  assert.equal(live.errors, 12);
+  assert.equal(live.quota, 100000);
+  assert.ok(!JSON.stringify(live).includes('secret_cf_tok'), 'Must never expose CF token');
+  const cachedHit = sandbox.getCloudflareWorkerUsage(false);
+  assert.equal(cachedHit.cached, true);
+  assert.equal(fetchCalls, 1, 'Second read must hit CacheService');
+
+  // 2. Frontend AdminConsole System tab renders both configured (14,230 / 100,000) and unconfigured states + zero success toast
+  const coreMatch = html.match(/<script\s+id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const overlayEl = { innerHTML: '', classList: { add() {}, remove() {}, toggle() {} }, querySelectorAll: () => [] };
+  const runBtn = { onclick: null, disabled: false, textContent: '' };
+  const toasts = [];
+  const cWin = {
+    document: {
+      hidden: false,
+      getElementById: (id) => (id === 'admin-console-overlay' ? overlayEl : (id === 'adm-taste-run-btn' ? runBtn : null)),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    history: { pushState() {}, back() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { onLine: true },
+    OmniDBCache: { getSync: () => null, getAsync: () => Promise.resolve(null), set: (k, d, t) => ({ savedAt: Date.now(), ttlMs: t, data: d }), hash: JSON.stringify, setHeaderSync() {} },
+    OmniverseSprintModules: { AppUpdater: { isAdminReleaseControlVisible: () => false }, TasteEngine: { hydrateFeed: () => Promise.resolve() } },
+    addEventListener() {},
+  };
+  cWin.window = cWin;
+  vm.runInNewContext(coreMatch[1], {
+    window: cWin, document: cWin.document, localStorage: cWin.localStorage, navigator: cWin.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+
+  const adm = cWin.OmniverseModules.AdminConsole;
+  adm._open = true;
+  adm._tab = 'health';
+  adm._diag = { status: 'healthy', capacity: { used_slots: 50, total_slots: 69 } };
+  adm._tasteStatus = { mode: 'watch_driven', lastRunAt: '2026-12-29T07:00:00Z', usersProcessed: 3, status: 'ok' };
+  adm.configure({
+    state: { currentUser: { gmail: 'owner@example.com', role: 'admin' } },
+    pushToast: (kind, msg) => toasts.push({ kind, msg }),
+    gasCall: (rpc) => {
+      if (rpc === 'runTasteRefreshNow') return Promise.resolve({ ok: true, usersProcessed: 3, status: 'ok', lastRunAt: '2026-12-29T07:05:00Z' });
+      return Promise.resolve({ ok: true });
+    },
+  });
+
+  adm._cfUsage = live;
+  adm.render();
+  assert.ok(overlayEl.innerHTML.includes('14,230 / 100,000'), 'Must display formatted CF request quota');
+  assert.ok(overlayEl.innerHTML.includes('14.2%'), 'Must display CF usage percentage');
+  assert.ok(overlayEl.innerHTML.includes('Resets 00:00 UTC'));
+  assert.ok(overlayEl.innerHTML.includes('cf-usage-fill'));
+  assert.ok(overlayEl.innerHTML.includes('Switch / Preview Fresh Login'));
+  assert.ok(overlayEl.innerHTML.includes('Real-time (on anime click/watch)'));
+
+  adm._cfUsage = unconf;
+  adm.render();
+  assert.ok(overlayEl.innerHTML.includes('CF_ACCOUNT_ID &amp; CF_ANALYTICS_TOKEN'));
+
+  // Clicking Run Taste Refresh Now succeeds silently with ZERO toast popup
+  runBtn.onclick();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(toasts.length, 0, 'Successful taste refresh must NOT show a toast popup');
+
+  // 3. TasteEngine watch-driven refresh debounces & honors cooldown without blocking UI
+  const sprintMatch = html.match(/<script\s+id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const sWin = {
+    document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, body: { appendChild() {}, querySelectorAll: () => [] } },
+    localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, v); }, removeItem(k) { this._m.delete(k); } },
+    navigator: { onLine: true, userAgent: 'Android' },
+    addEventListener() {},
+  };
+  sWin.window = sWin;
+  let tasteCalls = 0;
+  vm.runInNewContext(sprintMatch[1], {
+    window: sWin, document: sWin.document, localStorage: sWin.localStorage, navigator: sWin.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout: (fn) => { fn(); return 1; }, clearTimeout, setInterval: () => 1, clearInterval,
+    encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const te = sWin.OmniverseSprintModules.TasteEngine;
+  const mockRpc = (rpc) => { if (rpc === 'refreshUserTasteForAnime') tasteCalls += 1; return Promise.resolve({ ok: true, feed: { forYou: [{ title: 'Boruto' }] } }); };
+  assert.equal(te.triggerWatchRefresh({ title: 'Naruto', genres: ['Action'] }, mockRpc), true);
+  assert.equal(tasteCalls, 1, 'First click/watch on Naruto must trigger refreshUserTasteForAnime');
+  assert.equal(te.triggerWatchRefresh({ title: 'Naruto', genres: ['Action'] }, mockRpc), false, 'Rapid repeat click must respect cooldown');
+  assert.equal(tasteCalls, 1);
 });
 
 

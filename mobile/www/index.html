@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.24"; window.__APP_WEB_CODE__ = 48;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.25"; window.__APP_WEB_CODE__ = 49;</script>
     <script>
       (function () {
         try {
@@ -530,6 +530,26 @@
         padding: 8px 0;
         border-top: 1px solid rgba(255, 255, 255, 0.06);
         font-size: 12px;
+      }
+      .cf-usage-bar {
+        width: 100%;
+        height: 8px;
+        border-radius: 999px;
+        background: rgba(148, 163, 184, 0.18);
+        overflow: hidden;
+        margin: 8px 0 6px;
+      }
+      .cf-usage-fill {
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, var(--cyan, #22d3ee), #06b6d4);
+        transition: width 0.25s ease;
+      }
+      .cf-usage-fill.is-warn {
+        background: linear-gradient(90deg, #f59e0b, #fbbf24);
+      }
+      .cf-usage-fill.is-crit {
+        background: linear-gradient(90deg, #e11d48, #ff2a4b);
       }
 
       .brand-text h1 {
@@ -11871,6 +11891,45 @@
             try { Promise.resolve(callBackend("recordTasteSignals", [sig])).catch(function () {}); } catch (_e) {}
           }
 
+          var _watchRefreshTimer = null;
+          var _watchRefreshCooldown = {};
+          var WATCH_REFRESH_DEBOUNCE_MS = 1200;
+          var WATCH_REFRESH_COOLDOWN_MS = 3 * 60 * 1000;
+
+          function triggerWatchRefresh(item, callBackend) {
+            var fn = typeof callBackend === "function" ? callBackend : null;
+            var t = item && (item.title || item.name);
+            if (!fn || !t) return false;
+            if (win && win.navigator && win.navigator.onLine === false) return false;
+            var nk = normalizeTitle(t);
+            if (!nk) return false;
+            var now = Date.now();
+            if (_watchRefreshCooldown[nk] && (now - _watchRefreshCooldown[nk]) < WATCH_REFRESH_COOLDOWN_MS) {
+              return false;
+            }
+            var genres = Array.isArray(item && item.genres) ? item.genres.slice(0, 6) : [];
+            if (_watchRefreshTimer) clearTimeout(_watchRefreshTimer);
+            _watchRefreshTimer = setTimeout(function () {
+              _watchRefreshTimer = null;
+              _watchRefreshCooldown[nk] = Date.now();
+              Promise.resolve(fn("refreshUserTasteForAnime", [String(t).slice(0, 120), genres], ""))
+                .then(function (res) {
+                  if (res && res.ok && res.feed) {
+                    var prevH = OmniDBCache.hash(state.dailyFeed);
+                    var nextH = OmniDBCache.hash(res.feed);
+                    state.dailyFeed = res.feed;
+                    OmniDBCache.set(FEED_KEY, res.feed, 6 * 60 * 60 * 1000);
+                    if (prevH !== nextH && typeof win.__omniverseRefreshDashboard === "function") {
+                      win.__omniverseRefreshDashboard();
+                    }
+                  }
+                })
+                .catch(function () {});
+            }, WATCH_REFRESH_DEBOUNCE_MS);
+            if (_watchRefreshTimer && typeof _watchRefreshTimer.unref === "function") _watchRefreshTimer.unref();
+            return true;
+          }
+
           function recordClick(item, callBackend) {
             var t = item && (item.title || item.name);
             if (!t) return;
@@ -11879,6 +11938,7 @@
             sig.watchHistory = pushUnique(sig.watchHistory, t, 20);
             writeSignals(sig);
             syncSignalsBg(sig, callBackend);
+            triggerWatchRefresh(item, callBackend);
           }
 
           function recordSearch(query, callBackend) {
@@ -12284,6 +12344,7 @@
             scoreCandidate: scoreCandidate,
             recordClick: recordClick,
             recordSearch: recordSearch,
+            triggerWatchRefresh: triggerWatchRefresh,
             expandFirstClick: expandFirstClick,
             hydrateFeed: hydrateFeed,
             renderDashboardShelves: renderDashboardShelves,
@@ -13282,6 +13343,9 @@
             if (_lastMetaKey !== mKey && title) {
               _lastMetaKey = mKey;
               void resolveSkipIntervals(title, ep, video.duration || 0, p.data || null);
+              if (win.OmniverseSprintModules && win.OmniverseSprintModules.TasteEngine && typeof win.OmniverseSprintModules.TasteEngine.triggerWatchRefresh === "function" && typeof callBackend === "function") {
+                win.OmniverseSprintModules.TasteEngine.triggerWatchRefresh({ title: title, genres: (p.metaItem && p.metaItem.genres) || (p.data && p.data.genres) || [] }, callBackend);
+              }
             } else if (title) {
               syncSkipSegments(p, getSkipIntervals(title, ep));
               renderSeekMarkers(video, title, ep);
@@ -20323,10 +20387,12 @@
                 Promise.resolve(callFn("runBackendDiagnostics", [], "")),
                 Promise.resolve(callFn("listAppUsers", [], "")),
                 Promise.resolve(callFn("getTasteRefreshStatus", [], "")).catch(function () { return null; }),
+                Promise.resolve(callFn("getCloudflareWorkerUsage", [false], "")).catch(function () { return null; }),
               ]).then(function (pair) {
                 self._diag = pair[0] || null;
                 var ur = pair[1] || {};
                 self._tasteStatus = pair[2] || null;
+                self._cfUsage = pair[3] || null;
                 self._users = Array.isArray(ur.users) ? ur.users : [];
                 self._duplicateAdminTabs = Array.isArray(ur.duplicateAdminTabs) ? ur.duplicateAdminTabs : [];
                 self._counts = { total: ur.totalCount || self._users.length, active: ur.activeCount || 0, blocked: ur.blockedCount || 0 };
@@ -20509,8 +20575,40 @@
             } else if (this._tab === "health") {
               var d = this._diag || {};
               var cap = d.capacity || {};
-              var f = d.formulas || {};
-              var k = d.kpis || {};
+              var cf = this._cfUsage || null;
+              var cfCardHtml = (function (u) {
+                var quota = Number((u && u.quota) || 100000);
+                if (!u) {
+                  return '<div class="admin-card"><h3 style="margin:0 0 8px;">Cloudflare Worker Usage</h3>' +
+                    '<div class="admin-user-sub">Loading live worker quota...</div></div>';
+                }
+                if (u.configured === false) {
+                  return '<div class="admin-card"><h3 style="margin:0 0 8px;">Cloudflare Worker Usage</h3>' +
+                    '<div class="admin-user-sub" style="color:#cbd5e1;">' + esc(u.message || "Add CF_ACCOUNT_ID & CF_ANALYTICS_TOKEN in Apps Script Properties to view live quota.") + '</div>' +
+                    '<div class="peek-row" style="margin-top:8px;"><span>Free Daily Quota</span><strong>' + esc(quota.toLocaleString ? quota.toLocaleString("en-US") : String(quota)) + ' / day</strong></div>' +
+                    '<div class="admin-user-sub" style="margin-top:4px;">Resets 00:00 UTC</div></div>';
+                }
+                if (u.error) {
+                  return '<div class="admin-card"><h3 style="margin:0 0 8px;">Cloudflare Worker Usage</h3>' +
+                    '<div class="admin-user-sub" style="color:#fda4af;">' + esc(u.error) + '</div>' +
+                    '<div class="admin-user-sub" style="margin-top:4px;">Resets 00:00 UTC</div></div>';
+                }
+                var reqs = Math.max(0, Number(u.requests || 0));
+                var subs = Math.max(0, Number(u.subrequests || 0));
+                var errs = Math.max(0, Number(u.errors || 0));
+                var pct = quota > 0 ? Math.min(100, (reqs / quota) * 100) : 0;
+                var pctTxt = pct.toFixed(pct >= 10 || pct === 0 ? 1 : 2) + "%";
+                var fillCls = pct >= 90 ? "is-crit" : (pct >= 75 ? "is-warn" : "");
+                var fmtN = function (n) { return (n && typeof n.toLocaleString === "function") ? n.toLocaleString("en-US") : String(n); };
+                return '<div class="admin-card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">' +
+                  '<h3 style="margin:0;">Cloudflare Worker Usage</h3>' +
+                  '<span class="btn-chip ' + (pct >= 90 ? "status-pill-blocked" : (pct >= 75 ? "" : "btn-chip-cyan")) + '" style="padding:2px 8px;font-size:10px;">' + esc(pctTxt) + '</span></div>' +
+                  '<div class="cf-usage-bar"><div class="cf-usage-fill ' + fillCls + '" style="width:' + pct.toFixed(2) + '%;"></div></div>' +
+                  '<div class="peek-row"><span>Requests Today (UTC)</span><strong class="tabular-nums">' + esc(fmtN(reqs) + " / " + fmtN(quota)) + '</strong></div>' +
+                  '<div class="peek-row"><span>Subrequests</span><strong class="tabular-nums">' + esc(fmtN(subs)) + '</strong></div>' +
+                  '<div class="peek-row"><span>Errors</span><strong class="tabular-nums">' + esc(fmtN(errs)) + '</strong></div>' +
+                  '<div class="admin-user-sub" style="margin-top:6px;">Resets 00:00 UTC' + (u.cached ? ' • Cached' : '') + '</div></div>';
+              })(cf);
               body +=
                 dupBanner +
                 '<div class="admin-kpi-grid">' +
@@ -20519,25 +20617,20 @@
                 '<div class="admin-kpi-tile"><div class="val">' + esc((cap.used_slots || 0) + '/' + (cap.total_slots || 69)) + '</div><div class="lbl">Master Slots (R9-77)</div></div>' +
                 '<div class="admin-kpi-tile"><div class="val">' + esc(d.status || 'healthy') + '</div><div class="lbl">Diagnostics</div></div>' +
                 '</div>' +
-                '<div class="admin-card"><h3 style="margin:0 0 8px;">Master Sheet Integrity</h3>' +
-                '<div class="peek-row"><span>B9 Cover Rules</span><strong>' + (f.b9_valid ? 'Healthy (' + (f.b9_regex_rules_count || 0) + ')' : 'Check') + '</strong></div>' +
-                '<div class="peek-row"><span>F/G Progress Formulas</span><strong>' + (f.fg_healthy ? 'Healthy' : 'Check') + '</strong></div>' +
-                '<div class="peek-row"><span>KPI Cells (A5:J5)</span><strong>' + (k.valid ? 'Valid' : 'Check') + '</strong></div>' +
-                '<div class="admin-actions-row" style="margin-top:14px;">' +
-                '<button id="adm-preview-login" type="button" class="btn-chip status-pill-blocked">Switch / Preview Fresh Login</button>' +
-                '</div></div>' +
+                cfCardHtml +
                 (function (ts) {
                   var lastTxt = ts && ts.lastRunAt ? String(ts.lastRunAt).replace("T", " ").slice(0, 16) + " UTC" : "Not run yet";
-                  var trigTxt = ts && ts.triggerCount === 1 ? "Active (12:00 AM IST)" : (ts && ts.triggerCount > 1 ? ts.triggerCount + " triggers (re-install)" : "Not installed");
-                  return '<div class="admin-card"><h3 style="margin:0 0 8px;">Daily Taste Engine (12:00 AM IST)</h3>' +
-                    '<div class="peek-row"><span>Last Midnight Run</span><strong>' + esc(lastTxt) + '</strong></div>' +
-                    '<div class="peek-row"><span>Trigger Schedule</span><strong>' + esc(trigTxt) + '</strong></div>' +
+                  return '<div class="admin-card"><h3 style="margin:0 0 8px;">Taste Engine (Watch-Driven)</h3>' +
+                    '<div class="peek-row"><span>Mode</span><strong>Real-time (on anime click/watch)</strong></div>' +
+                    '<div class="peek-row"><span>Last Run</span><strong>' + esc(lastTxt) + '</strong></div>' +
                     '<div class="peek-row"><span>Users Processed</span><strong>' + esc((ts && ts.usersProcessed) || 0) + ' • ' + esc((ts && ts.status) || 'idle') + '</strong></div>' +
                     '<div class="admin-actions-row" style="margin-top:12px;">' +
                     '<button id="adm-taste-run-btn" type="button" class="btn-chip btn-chip-cyan">Run Taste Refresh Now</button>' +
-                    '<button id="adm-taste-trigger-btn" type="button" class="btn-ghost">Install 12:00 AM IST Trigger</button>' +
                     '</div></div>';
-                })(this._tasteStatus);
+                })(this._tasteStatus) +
+                '<div class="admin-card" style="padding:10px 14px;"><div class="admin-actions-row" style="margin-top:0;justify-content:flex-end;">' +
+                '<button id="adm-preview-login" type="button" class="btn-chip status-pill-blocked">Switch / Preview Fresh Login</button>' +
+                '</div></div>';
             } else {
               body +=
                 dupBanner +
@@ -20802,9 +20895,9 @@
                 if (!callFn) return;
                 tasteRunBtn.disabled = true;
                 tasteRunBtn.textContent = "Running Taste Refresh...";
-                Promise.resolve(callFn("runTasteRefreshNow", [], "Refreshing personalized taste shelves..."))
+                Promise.resolve(callFn("runTasteRefreshNow", [], ""))
                   .then(function (res) {
-                    if (self._hooks.pushToast) self._hooks.pushToast("success", "Taste refresh complete (" + ((res && res.usersProcessed) || 0) + " user(s)).");
+                    if (res && typeof res === "object") self._tasteStatus = Object.assign({}, self._tasteStatus || {}, res);
                     if (win.OmniverseSprintModules && win.OmniverseSprintModules.TasteEngine) void win.OmniverseSprintModules.TasteEngine.hydrateFeed(callFn);
                     return self.refresh();
                   })
@@ -20812,23 +20905,6 @@
                     if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Taste refresh failed.");
                     tasteRunBtn.disabled = false;
                     tasteRunBtn.textContent = "Run Taste Refresh Now";
-                  });
-              };
-            }
-            var tasteTrigBtn = win.document.getElementById("adm-taste-trigger-btn");
-            if (tasteTrigBtn) {
-              tasteTrigBtn.onclick = function () {
-                var callFn = self._hooks.gasCall;
-                if (!callFn) return;
-                tasteTrigBtn.disabled = true;
-                Promise.resolve(callFn("installMidnightTasteTrigger", [], "Installing 12:00 AM IST trigger..."))
-                  .then(function (res) {
-                    if (self._hooks.pushToast) self._hooks.pushToast("success", "12:00 AM IST trigger installed (count: " + ((res && res.triggerCount) || 1) + ").");
-                    return self.refresh();
-                  })
-                  .catch(function (err) {
-                    if (self._hooks.pushToast) self._hooks.pushToast("error", err && err.message ? err.message : "Trigger install failed.");
-                    tasteTrigBtn.disabled = false;
                   });
               };
             }

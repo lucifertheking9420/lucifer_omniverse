@@ -3617,6 +3617,7 @@ var ADMIN_ONLY_ACTIONS_ = {
   runTasteRefreshNow: true,
   installMidnightTasteTrigger: true,
   getTasteRefreshStatus: true,
+  getCloudflareWorkerUsage: true,
 };
 
 var RATE_LIMITED_WRITE_ACTIONS_ = {
@@ -5257,6 +5258,13 @@ function dispatchAction_(action, payload) {
       return installMidnightTasteTrigger();
     case 'getTasteRefreshStatus':
       return getTasteRefreshStatus();
+    case 'getCloudflareWorkerUsage':
+      return getCloudflareWorkerUsage(Boolean(args && args[0]));
+    case 'refreshUserTasteForAnime':
+      return refreshUserTasteForAnime(
+        args ? args[0] : (payload && payload.animeTitle),
+        args ? args[1] : (payload && payload.genres)
+      );
     case 'ping':
     case 'mobilePing':
       return {
@@ -13391,16 +13399,156 @@ function getTasteRefreshStatus() {
   return {
     ok: true,
     success: true,
+    mode: 'watch_driven',
     lastRunAt: meta.lastRunAt || '',
     usersProcessed: Number(meta.usersProcessed || 0),
     status: meta.status || 'never',
     elapsedMs: Number(meta.elapsedMs || 0),
     checkpointed: Boolean(meta.checkpointed),
     triggerCount: tasteCountTriggers_(),
-    triggerTimezone: 'Asia/Kolkata',
-    triggerHour: 0,
-    scheduleLabel: 'Daily 12:00 AM IST',
+    scheduleLabel: 'Real-time (on anime click/watch)',
   };
+}
+
+var CF_USAGE_CACHE_KEY_ = 'omniverse:cf_worker_usage_v1';
+var CF_USAGE_CACHE_TTL_SEC_ = 360; // 6 min cache
+var CF_FREE_DAILY_QUOTA_ = 100000;
+
+function getCloudflareWorkerUsage(forceRefresh) {
+  requireAdmin_('getCloudflareWorkerUsage');
+  var cache = null;
+  try {
+    if (typeof CacheService !== 'undefined') cache = CacheService.getScriptCache();
+  } catch (_cErr) { cache = null; }
+  if (!forceRefresh && cache) {
+    try {
+      var hitRaw = cache.get(CF_USAGE_CACHE_KEY_);
+      if (hitRaw) {
+        var hit = JSON.parse(hitRaw);
+        if (hit && typeof hit === 'object') {
+          hit.cached = true;
+          return hit;
+        }
+      }
+    } catch (_rErr) {}
+  }
+  var props = (typeof PropertiesService !== 'undefined') ? PropertiesService.getScriptProperties() : null;
+  var accountId = props ? String(props.getProperty('CF_ACCOUNT_ID') || '').trim() : '';
+  var apiToken = props ? String(props.getProperty('CF_ANALYTICS_TOKEN') || '').trim() : '';
+  if (!accountId || !apiToken) {
+    return {
+      ok: true,
+      success: true,
+      configured: false,
+      quota: CF_FREE_DAILY_QUOTA_,
+      requests: 0,
+      subrequests: 0,
+      errors: 0,
+      message: 'Add CF_ACCOUNT_ID & CF_ANALYTICS_TOKEN in Apps Script Properties to view live quota.',
+    };
+  }
+  var now = new Date();
+  var dayStart = now.toISOString().slice(0, 10) + 'T00:00:00Z';
+  var dayEnd = now.toISOString();
+  var gqlQuery = 'query($accountTag:string!,$start:Time!,$end:Time!){viewer{accounts(filter:{accountTag:$accountTag}){workersInvocationsAdaptive(limit:1000,filter:{datetime_geq:$start,datetime_leq:$end}){sum{requests subrequests errors}}}}}';
+  try {
+    var resp = UrlFetchApp.fetch('https://api.cloudflare.com/client/v4/graphql', {
+      method: 'post',
+      contentType: 'application/json',
+      headers: { Authorization: 'Bearer ' + apiToken },
+      payload: JSON.stringify({
+        query: gqlQuery,
+        variables: { accountTag: accountId, start: dayStart, end: dayEnd },
+      }),
+      muteHttpExceptions: true,
+    });
+    var code = resp.getResponseCode();
+    var json = JSON.parse(resp.getContentText() || '{}');
+    if (code < 200 || code >= 300 || (Array.isArray(json.errors) && json.errors.length)) {
+      var errTxt = (Array.isArray(json.errors) && json.errors[0] && json.errors[0].message)
+        ? String(json.errors[0].message).slice(0, 160)
+        : ('HTTP ' + code);
+      return { ok: true, success: true, configured: true, quota: CF_FREE_DAILY_QUOTA_, error: errTxt, fetchedAt: dayEnd };
+    }
+    var accts = (json.data && json.data.viewer && Array.isArray(json.data.viewer.accounts)) ? json.data.viewer.accounts : [];
+    var rows = (accts[0] && Array.isArray(accts[0].workersInvocationsAdaptive)) ? accts[0].workersInvocationsAdaptive : [];
+    var requests = 0;
+    var subrequests = 0;
+    var errors = 0;
+    for (var i = 0; i < rows.length; i++) {
+      var s = (rows[i] && rows[i].sum) || {};
+      requests += Number(s.requests || 0);
+      subrequests += Number(s.subrequests || 0);
+      errors += Number(s.errors || 0);
+    }
+    var result = {
+      ok: true,
+      success: true,
+      configured: true,
+      cached: false,
+      quota: CF_FREE_DAILY_QUOTA_,
+      requests: Math.round(requests),
+      subrequests: Math.round(subrequests),
+      errors: Math.round(errors),
+      dayUtc: now.toISOString().slice(0, 10),
+      fetchedAt: dayEnd,
+    };
+    if (cache) {
+      try { cache.put(CF_USAGE_CACHE_KEY_, JSON.stringify(result), CF_USAGE_CACHE_TTL_SEC_); } catch (_wErr) {}
+    }
+    return result;
+  } catch (err) {
+    return {
+      ok: true,
+      success: true,
+      configured: true,
+      quota: CF_FREE_DAILY_QUOTA_,
+      error: String((err && err.message) || 'Cloudflare GraphQL query failed.').slice(0, 160),
+      fetchedAt: dayEnd,
+    };
+  }
+}
+
+var TASTE_EVENT_COOLDOWN_SEC_ = 180; // 3 min per user + anime
+
+function refreshUserTasteForAnime(animeTitle, genres) {
+  var me = requireUser_('refreshUserTasteForAnime');
+  var email = normalizeEmail_(me.gmail);
+  var title = String(animeTitle || '').trim().slice(0, 120);
+  if (!title) return { ok: true, success: true, skipped: 'empty_title' };
+  var normT = tasteNormalizeTitle_(title).slice(0, 32) || 'anime';
+  var cache = null;
+  try {
+    if (typeof CacheService !== 'undefined') cache = CacheService.getScriptCache();
+  } catch (_cErr) { cache = null; }
+  var cdKey = 'omniverse:taste_cd:' + sha256Hex_(email).slice(0, 12) + ':' + normT;
+  if (cache) {
+    try {
+      if (cache.get(cdKey)) return { ok: true, success: true, skipped: 'cooldown', animeTitle: title };
+      cache.put(cdKey, '1', TASTE_EVENT_COOLDOWN_SEC_);
+    } catch (_cdErr) {}
+  }
+  try {
+    var curSig = readUserTasteSignals_(email) || {};
+    var nextClicked = [title].concat((curSig.lastClickedAnime || []).filter(function (x) { return tasteNormalizeTitle_(x) !== tasteNormalizeTitle_(title); })).slice(0, 20);
+    var nextHist = [title].concat((curSig.watchHistory || []).filter(function (x) { return tasteNormalizeTitle_(x) !== tasteNormalizeTitle_(title); })).slice(0, 20);
+    var mergedSig = {
+      lastClickedAnime: nextClicked,
+      lastSearchedTitles: Array.isArray(curSig.lastSearchedTitles) ? curSig.lastSearchedTitles.slice(0, 20) : [],
+      watchHistory: nextHist,
+      lastGenres: Array.isArray(genres) ? genres.slice(0, 6) : [],
+    };
+    if (cache) {
+      try { cache.put('omniverse:taste_sig:' + sha256Hex_(email).slice(0, 16), JSON.stringify(mergedSig), 21600); } catch (_sigErr) {}
+    }
+  } catch (_sErr) {}
+  var runRes = runDailyMidnightTasteRefresh({ manual: false, targetEmail: email, animeTitle: title });
+  var refreshed = getPersonalizedDashboardFeed(false);
+  return Object.assign({}, runRes, {
+    animeTitle: title,
+    feed: refreshed && refreshed.feed ? refreshed.feed : null,
+    tasteProfile: refreshed && refreshed.tasteProfile ? refreshed.tasteProfile : null,
+  });
 }
 
 function tasteBuildVector_(records, signals) {
@@ -13691,6 +13839,17 @@ function runDailyMidnightTasteRefresh(options) {
     seenEmails[em] = true;
     targets.push({ email: em, sheetName: u.role === 'admin' ? OMNIVERSE_CONFIG.ANIME_SHEET_TAB : u.sheetName });
   });
+
+  var targetFilter = (options && options.targetEmail) ? normalizeEmail_(options.targetEmail) : '';
+  if (targetFilter) {
+    targets = targets.filter(function (tgt) { return normalizeEmail_(tgt.email) === targetFilter; });
+    if (!targets.length) {
+      var foundTgt = findAppUserByGmail_(ss, targetFilter, false);
+      if (foundTgt && foundTgt.row) {
+        targets.push({ email: targetFilter, sheetName: foundTgt.row.role === 'admin' ? OMNIVERSE_CONFIG.ANIME_SHEET_TAB : foundTgt.row.sheetName });
+      }
+    }
+  }
 
   var dayStr = Utilities ? Utilities.formatDate(new Date(), 'Asia/Kolkata', 'yyyy-MM-dd') : new Date().toISOString().slice(0, 10);
   var daySeed = dayStr.split('').reduce(function (a, ch) { return a + ch.charCodeAt(0); }, 0);
