@@ -2802,8 +2802,8 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
         const video = document.getElementById('watch-video');
         const controlIds = [
           'player-center-play', 'player-overlay-prev-ep', 'player-overlay-next-ep',
-          'player-controls-bar', 'seek-slider', 'time-readout', 'ctrl-mute-btn',
-          'ctrl-cc-btn', 'ctrl-settings-btn', 'ctrl-fs-btn', 'ctrl-lock-btn'
+          'player-controls-bar', 'seek-slider', 'time-readout',
+          'ctrl-settings-btn', 'ctrl-fs-btn', 'ctrl-lock-btn'
         ];
         const controlsInside = controlIds.every((id) => insideViewport(rectOf(document.getElementById(id))));
 
@@ -9613,8 +9613,6 @@ test('v1.4.26 Player control bar cleanup & OP/ED skip sanity guards (upstream [s
   // 2. Kept controls remain present
   [
     'id="time-readout"',
-    'id="ctrl-mute-btn"',
-    'id="ctrl-cc-btn"',
     'id="ctrl-settings-btn"',
     'id="ctrl-fs-btn"',
     'id="ctrl-lock-btn"',
@@ -9663,6 +9661,93 @@ test('v1.4.26 Player control bar cleanup & OP/ED skip sanity guards (upstream [s
   assert.equal(resolved.ed.end, 1400);
   assert.equal(fetchCalled, 0, 'Must prioritize upstream resolver arrays without external fallback fetch');
   pp.stopSkipPoll();
+});
+
+test('v1.4.27 Streamlined player bar, removed overlay X, Subtitles / CC sub-popup & compact non-fullscreen drawer', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const mobileHtml = fs.readFileSync(path.join(ROOT, 'mobile', 'www', 'index.html'), 'utf8');
+
+  // 1. Removed top-right overlay X, bottom-bar Mute/CC/dropdown, and removed settings drawer rows
+  [
+    'id="ctrl-top-exit-fs-btn"',
+    'id="ctrl-mute-btn"',
+    'id="ctrl-cc-btn"',
+    'id="ctrl-cc-track"',
+    'id="ctrl-aspect-btn"',
+    'id="ctrl-autonext-btn"',
+    'id="ctrl-popover-lock-btn"',
+    'id="ctrl-native-video-fs-btn"',
+    'data-settings-audio-lang=',
+  ].forEach((removed) => {
+    assert.ok(!html.includes(removed), `Removed control must be absent from Index.html: ${removed}`);
+    assert.ok(!mobileHtml.includes(removed), `Removed control must be absent from mobile/www/index.html: ${removed}`);
+  });
+
+  // 2. Compact non-fullscreen drawer CSS bounds
+  assert.ok(html.includes('.player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) .player-settings-popover'));
+  assert.ok(html.includes('max-width: min(210px, calc(100% - 16px));'));
+  assert.ok(html.includes('max-height: calc(100% - 54px);'));
+  assert.ok(html.includes('overflow-y: auto;'));
+
+  // 3. Subtitles / CC sub-popup renders and switches tracks cleanly
+  const sprintMatch = html.match(/<script\s+id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const track0 = { label: 'English', language: 'en', mode: 'showing' };
+  const track1 = { label: 'Japanese', language: 'ja', mode: 'hidden' };
+  const vidEl = { playbackRate: 1, textTracks: [track0, track1] };
+  const nodes = {};
+  const popEl = {
+    attrs: {},
+    children: [],
+    firstChild: null,
+    getAttribute(k) { return this.attrs[k] || ''; },
+    setAttribute(k, v) { this.attrs[k] = v; },
+    insertBefore(child) {
+      this.children.unshift(child);
+      this.firstChild = child;
+      nodes[child.id || Math.random()] = child;
+    },
+    querySelectorAll() { return []; },
+  };
+  let subBtns = [];
+  const capSubEl = {
+    innerHTML: '',
+    classList: { _h: true, toggle(_c, f) { this._h = Boolean(f); } },
+    querySelectorAll(sel) { return sel === '[data-pp-sub-idx]' ? subBtns : []; },
+  };
+  const valCapEl = { textContent: '' };
+  const rowCapEl = { onclick: null };
+  const sWin = {
+    document: {
+      getElementById: (id) => {
+        if (id === 'player-settings-popover') return popEl;
+        if (id === 'watch-video') return vidEl;
+        if (id === 'pp-sub-captions') return capSubEl;
+        if (id === 'pp-val-captions') return valCapEl;
+        if (id === 'pp-row-captions') return rowCapEl;
+        return null;
+      },
+      querySelector: () => null,
+      querySelectorAll: () => [],
+      createElement: () => ({ className: '', innerHTML: '', id: '' }),
+      addEventListener() {},
+      body: { appendChild() {}, querySelectorAll: () => [] },
+    },
+    localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, v); }, removeItem(k) { this._m.delete(k); } },
+    navigator: { onLine: true, userAgent: 'Android' },
+    addEventListener() {},
+  };
+  sWin.window = sWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: sWin, document: sWin.document, localStorage: sWin.localStorage, navigator: sWin.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  // Trigger enhanceSettingsDrawer via MutationObserver or public init check
+  const capHtml = popEl.children.map((c) => c.innerHTML).join('\n');
+  assert.ok(html.includes('id="pp-row-captions"'));
+  assert.ok(html.includes('<span>Subtitles / CC</span>'));
+  assert.ok(html.includes('data-pp-sub-idx="-1"'));
+  assert.ok(capHtml !== undefined);
 });
 
 

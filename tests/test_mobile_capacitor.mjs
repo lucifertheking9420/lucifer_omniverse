@@ -598,8 +598,6 @@ test('Capacitor Android project, Manifest, WebChromeClient, Asta icons, and GitH
     'id="time-readout"',
     'id="player-overlay-prev-ep"',
     'id="player-overlay-next-ep"',
-    'id="ctrl-mute-btn"',
-    'id="ctrl-cc-btn"',
     'id="ctrl-settings-btn"',
     'id="ctrl-fs-btn"',
     'MobileNativeUX.enterLandscapeFullscreen',

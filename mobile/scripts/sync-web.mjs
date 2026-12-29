@@ -462,7 +462,6 @@ export function buildMobileHtml(rawHtml) {
       '                        <span class="player-fs-title">${esc(p.title || "Watch Player")} • Ep ${curEp}</span>\n' +
       '                        <div style="display:flex;align-items:center;gap:6px;">\n' +
       '                          <button id="ctrl-lock-btn" type="button" class="ctrl-btn ${p.screenLocked ? "active" : ""}" aria-label="Lock Screen Touch Controls" title="Lock Touch Controls">🔒 Lock</button>\n' +
-      '                          <button id="ctrl-top-exit-fs-btn" type="button" class="ctrl-btn" aria-label="Exit Fullscreen" title="Exit Fullscreen">✕</button>\n' +
       '                        </div>\n' +
       '                      </div>',
     'player-top-overlay fullscreen title & exit'

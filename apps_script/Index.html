@@ -2991,21 +2991,31 @@
 
       .player-settings-popover {
         position: absolute;
-        right: 10px;
-        bottom: 58px;
+        right: 8px;
+        bottom: 48px;
         z-index: 8;
-        width: min(260px, calc(100% - 20px));
-        max-height: calc(100% - 72px);
+        width: min(220px, calc(100% - 16px));
+        max-width: calc(100% - 16px);
+        max-height: calc(100% - 58px);
         overflow-y: auto;
-        border-radius: 14px;
+        overflow-x: hidden;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
+        box-sizing: border-box;
+        border-radius: 12px;
         border: 1px solid rgba(51, 65, 85, 0.95);
         background: rgba(11, 15, 23, 0.96);
         backdrop-filter: blur(12px);
-        padding: 10px;
+        padding: 8px;
         display: flex;
         flex-direction: column;
-        gap: 9px;
+        gap: 6px;
         box-shadow: 0 16px 36px rgba(0, 0, 0, 0.7);
+      }
+
+      .player-stage:not(.is-fullscreen):not(.is-css-fullscreen):not(.is-css-landscape) .player-settings-popover {
+        max-width: min(210px, calc(100% - 16px));
+        max-height: calc(100% - 54px);
       }
 
       .player-settings-row {
@@ -13441,45 +13451,140 @@
             pop.insertBefore(qSec, pop.firstChild);
 
             var omRef = win.OmniverseSprintModules && win.OmniverseSprintModules.OfflineManager;
-            if (omRef && omRef._playing) {
-              var capSec = doc.createElement("div");
-              capSec.className = "pp-yt-row";
-              capSec.id = "pp-row-captions";
-              var capSt = omRef._offlineSubState || { hasSubs: false, enabled: false };
-              var capLbl = !capSt.hasSubs ? "No offline SUB saved" : (capSt.enabled ? "ON" : "OFF");
-              capSec.innerHTML = '<span>Captions</span><span id="pp-val-captions" class="pp-yt-val">' + esc(capLbl) + '</span>';
-              capSec.onclick = function (e) {
-                if (e && e.stopPropagation) e.stopPropagation();
-                var res = omRef.toggleOfflineSubtitles(doc.getElementById("watch-video"));
-                var vl = doc.getElementById("pp-val-captions");
-                if (vl) vl.textContent = !res.ok ? "No offline SUB saved" : (res.enabled ? "ON" : "OFF");
-              };
-              pop.insertBefore(capSec, pop.firstChild);
-            }
+            var isOffMode = Boolean(omRef && omRef._playing);
+            var getSubMenuState = function () {
+              var vidEl = doc.getElementById("watch-video");
+              var tracks = [];
+              var enabled = false;
+              var selIdx = -1;
+              if (isOffMode) {
+                var os = omRef._offlineSubState || { hasSubs: false, enabled: false, trackIdx: 0, tracks: [] };
+                tracks = (os.tracks || []).map(function (t, i) {
+                  return { idx: i, label: String((t && (t.label || t.lang)) || ("Track " + (i + 1))) };
+                });
+                if (!tracks.length && _activeHls && Array.isArray(_activeHls.subtitleTracks) && _activeHls.subtitleTracks.length) {
+                  tracks = _activeHls.subtitleTracks.map(function (t, i) {
+                    return { idx: i, label: String((t && (t.name || t.lang)) || ("Track " + (i + 1))) };
+                  });
+                }
+                enabled = Boolean(os.enabled && tracks.length);
+                selIdx = enabled ? Math.min(Math.max(0, Number(os.trackIdx) || 0), Math.max(0, tracks.length - 1)) : -1;
+              } else {
+                var tt = vidEl && vidEl.textTracks;
+                if (tt && typeof tt.length === "number" && tt.length > 0) {
+                  for (var ti = 0; ti < tt.length; ti++) {
+                    var tr = tt[ti];
+                    tracks.push({ idx: ti, label: String((tr && (tr.label || tr.language)) || ("Track " + (ti + 1))) });
+                    if (tr && tr.mode === "showing" && selIdx === -1) { enabled = true; selIdx = ti; }
+                  }
+                } else if (_activeHls && Array.isArray(_activeHls.subtitleTracks) && _activeHls.subtitleTracks.length) {
+                  tracks = _activeHls.subtitleTracks.map(function (t, i) {
+                    return { idx: i, label: String((t && (t.name || t.lang)) || ("Track " + (i + 1))) };
+                  });
+                  if (_activeHls.subtitleTrack >= 0) { enabled = true; selIdx = Number(_activeHls.subtitleTrack); }
+                }
+              }
+              var valLabel = !tracks.length ? (isOffMode ? "No offline SUB" : "None") : (enabled && tracks[selIdx] ? tracks[selIdx].label : "Off");
+              return { tracks: tracks, enabled: enabled, selIdx: selIdx, valLabel: valLabel };
+            };
+            var subInfo = getSubMenuState();
+            var capSec = doc.createElement("div");
+            capSec.className = "player-settings-row";
+            var renderCapButtons = function (info) {
+              if (!info.tracks.length) {
+                return '<div style="font-size:11px;color:#94a3b8;padding:2px 4px;">' + (isOffMode ? "No offline SUB saved" : "No subtitle tracks available") + '</div>';
+              }
+              return '<button type="button" class="ctrl-btn ' + (!info.enabled ? "active" : "") + '" data-pp-sub-idx="-1">Off</button>' +
+                info.tracks.map(function (t) {
+                  return '<button type="button" class="ctrl-btn ' + (info.enabled && info.selIdx === t.idx ? "active" : "") + '" data-pp-sub-idx="' + t.idx + '">' + esc(t.label) + '</button>';
+                }).join("");
+            };
+            capSec.innerHTML =
+              '<button id="pp-row-captions" type="button" class="pp-yt-row"><span>Subtitles / CC</span><span id="pp-val-captions" class="pp-yt-val">' + esc(subInfo.valLabel) + '</span></button>' +
+              '<div id="pp-sub-captions" class="pp-yt-sub' + (_openSection === "captions" ? "" : " hidden") + '">' +
+              renderCapButtons(subInfo) +
+              '</div>';
+            pop.insertBefore(capSec, pop.firstChild);
+
+            var syncSections = function () {
+              var sq = doc.getElementById("pp-sub-quality");
+              var ss = doc.getElementById("pp-sub-speed");
+              var sc = doc.getElementById("pp-sub-captions");
+              if (sq && sq.classList) sq.classList.toggle("hidden", _openSection !== "quality");
+              if (ss && ss.classList) ss.classList.toggle("hidden", _openSection !== "speed");
+              if (sc && sc.classList) sc.classList.toggle("hidden", _openSection !== "captions");
+            };
+
+            var bindSubButtons = function () {
+              var sc = doc.getElementById("pp-sub-captions");
+              if (!sc) return;
+              sc.querySelectorAll("[data-pp-sub-idx]").forEach(function (btn) {
+                btn.onclick = function (e) {
+                  if (e && e.stopPropagation) e.stopPropagation();
+                  var idx = Number(btn.getAttribute("data-pp-sub-idx"));
+                  var vidEl = doc.getElementById("watch-video");
+                  if (isOffMode) {
+                    omRef.toggleOfflineSubtitles(vidEl, idx >= 0, idx >= 0 ? idx : 0);
+                  } else {
+                    if (vidEl && vidEl.textTracks && typeof vidEl.textTracks.length === "number") {
+                      for (var ti = 0; ti < vidEl.textTracks.length; ti++) {
+                        vidEl.textTracks[ti].mode = (idx >= 0 && ti === idx) ? "showing" : "hidden";
+                      }
+                    }
+                    if (_activeHls && "subtitleTrack" in _activeHls) {
+                      try { _activeHls.subtitleTrack = idx >= 0 ? idx : -1; } catch (_he) {}
+                    }
+                    try {
+                      if (win.OmniverseModules && win.OmniverseModules.Player && win.OmniverseModules.Player.State) {
+                        var st = win.__OMNIVERSE_STATE__;
+                        if (st && st.player) {
+                          st.player.ccEnabled = idx >= 0;
+                          if (idx >= 0) st.player.selectedTrackIdx = idx;
+                        }
+                      }
+                    } catch (_se) {}
+                  }
+                  var nextInfo = getSubMenuState();
+                  var vl = doc.getElementById("pp-val-captions");
+                  if (vl) vl.textContent = nextInfo.valLabel;
+                  sc.innerHTML = renderCapButtons(nextInfo);
+                  bindSubButtons();
+                };
+              });
+            };
+            bindSubButtons();
 
             var syncSpeedLabel = function () {
               var vl = doc.getElementById("pp-val-speed");
               if (vl) vl.textContent = getCurrentPlaybackRate() + "x • Skip " + (getAutoSkip() ? "ON" : "OFF");
             };
 
+            var rc = doc.getElementById("pp-row-captions");
+            if (rc) rc.onclick = function (e) {
+              if (e && e.stopPropagation) e.stopPropagation();
+              _openSection = _openSection === "captions" ? "" : "captions";
+              if (_openSection === "captions") {
+                var refreshed = getSubMenuState();
+                var sc = doc.getElementById("pp-sub-captions");
+                var vl = doc.getElementById("pp-val-captions");
+                if (vl) vl.textContent = refreshed.valLabel;
+                if (sc) { sc.innerHTML = renderCapButtons(refreshed); bindSubButtons(); }
+              }
+              syncSections();
+            };
+
             var rq = doc.getElementById("pp-row-quality");
             if (rq) rq.onclick = function (e) {
               if (e && e.stopPropagation) e.stopPropagation();
               _openSection = _openSection === "quality" ? "" : "quality";
-              var sq = doc.getElementById("pp-sub-quality");
-              var ss = doc.getElementById("pp-sub-speed");
-              if (sq && sq.classList) sq.classList.toggle("hidden", _openSection !== "quality");
-              if (ss && ss.classList) ss.classList.toggle("hidden", _openSection !== "speed");
+              syncSections();
             };
 
             var rs = doc.getElementById("pp-row-speed");
             if (rs) rs.onclick = function (e) {
               if (e && e.stopPropagation) e.stopPropagation();
               _openSection = _openSection === "speed" ? "" : "speed";
-              var sq = doc.getElementById("pp-sub-quality");
-              var ss = doc.getElementById("pp-sub-speed");
-              if (ss && ss.classList) ss.classList.toggle("hidden", _openSection !== "speed");
-              if (sq && sq.classList) sq.classList.toggle("hidden", _openSection !== "quality");
+              syncSections();
               if (_openSection === "speed") refreshSkipUi();
             };
 
@@ -26703,43 +26808,7 @@
                       <div id="player-plugin-stage-slot" class="player-plugin-stage-slot">
                         ${PlayerPlugins.collectHtml("onRenderStageSlots", pluginCtx)}
                       </div>
-                      <div id="player-settings-popover" class="player-settings-popover ${p.settingsOpen ? "" : "hidden"}" role="dialog" aria-label="Player Settings">
-                        <div class="player-settings-inline">
-                          <span class="player-settings-label">Aspect Ratio</span>
-                          <button id="ctrl-aspect-btn" type="button" class="ctrl-btn ${p.aspectFit === "cover" ? "active" : ""}">${p.aspectFit === "cover" ? "Fill" : "Fit"}</button>
-                        </div>
-                        <div class="player-settings-inline">
-                          <span class="player-settings-label">Auto-Next Ep</span>
-                          <button id="ctrl-autonext-btn" type="button" class="ctrl-btn ${p.autoNextEnabled ? "active" : ""}">${p.autoNextEnabled ? "ON" : "OFF"}</button>
-                        </div>
-                        <div class="player-settings-inline">
-                          <span class="player-settings-label">Auto-Track 85%</span>
-                          <button id="ctrl-autotrack-btn" type="button" class="ctrl-btn ${p.autoTrack85Enabled ? "active" : ""}">${p.autoTrack85Enabled ? "ON" : "OFF"}</button>
-                        </div>
-                        <div class="player-settings-inline">
-                          <span class="player-settings-label">Touch Lock</span>
-                          <button id="ctrl-popover-lock-btn" type="button" class="ctrl-btn">🔒 Lock</button>
-                        </div>
-                        <div class="player-settings-inline">
-                          <span class="player-settings-label">System Fullscreen</span>
-                          <button id="ctrl-native-video-fs-btn" type="button" class="ctrl-btn" title="Force native browser video fullscreen">Native Video FS</button>
-                        </div>
-                        ${
-                          (data?.available_audio_types || []).length > 1
-                            ? `<div class="player-settings-row">
-                                <div class="player-settings-label"><span>Audio</span><span>${esc(p.audioType.toUpperCase())}</span></div>
-                                <div class="player-settings-pills">
-                                  ${(data?.available_audio_types || [])
-                                    .map(
-                                      (lang) =>
-                                        `<button type="button" class="ctrl-btn ${p.audioType === lang ? "active" : ""}" data-settings-audio-lang="${lang}">${lang.toUpperCase()}</button>`
-                                    )
-                                    .join("")}
-                                </div>
-                              </div>`
-                            : ""
-                        }
-                      </div>
+                      <div id="player-settings-popover" class="player-settings-popover ${p.settingsOpen ? "" : "hidden"}" role="dialog" aria-label="Player Settings"></div>
                       <div id="player-controls-bar" class="player-controls-bar" aria-hidden="false">
                         <div class="seek-track-wrap">
                           <div class="seek-rail">
@@ -26755,19 +26824,7 @@
                             <span id="time-readout" class="time-readout">${PlayerControls.formatTime(p.currentTime)} / ${PlayerControls.formatTime(p.duration)}</span>
                           </div>
                           <div class="controls-right">
-                            <button id="ctrl-mute-btn" type="button" class="ctrl-btn" aria-label="Mute or Unmute">${p.muted || p.volume === 0 ? "Muted" : "Mute"}</button>
-                            <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>
-                            ${
-                              (activeSrv.subtitles || []).length > 1
-                                ? `<select id="ctrl-cc-track" class="select-input" style="padding:3px 6px;font-size:11px;">
-                                    ${(activeSrv.subtitles || [])
-                                      .map((tr, i) => `<option value="${i}" ${i === p.selectedTrackIdx ? "selected" : ""}>${esc(tr.label)}</option>`)
-                                      .join("")}
-                                  </select>`
-                                : ""
-                            }
-                            <span id="player-plugin-controls-slot">${PlayerPlugins.collectHtml("onRenderControlExtras", pluginCtx)}</span>
-                            <button id="ctrl-settings-btn" type="button" class="ctrl-btn ${p.settingsOpen ? "active" : ""}" aria-label="Player Settings" title="Speed, Aspect Ratio, Auto-Next">⚙</button>
+                            <button id="ctrl-settings-btn" type="button" class="ctrl-btn ${p.settingsOpen ? "active" : ""}" aria-label="Player Settings" title="Quality, Speed, Subtitles">⚙</button>
                             <button id="ctrl-fs-btn" type="button" class="ctrl-btn" aria-label="Enter Fullscreen" title="Fullscreen">⛶</button>
                           </div>
                         </div>
