@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.22"; window.__APP_WEB_CODE__ = 46;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.23"; window.__APP_WEB_CODE__ = 47;</script>
     <script>
       (function () {
         try {
@@ -418,15 +418,31 @@
       }
       .admin-console-tabs {
         display: flex;
-        gap: 6px;
-        padding: 10px 16px;
+        flex-wrap: wrap;
+        gap: 4px;
+        padding: 8px 10px;
         border-bottom: 1px solid rgba(255, 255, 255, 0.08);
         background: #0b0d12;
         overflow-x: auto;
+        scrollbar-width: none;
+      }
+      .admin-console-tabs::-webkit-scrollbar {
+        display: none;
+      }
+      .admin-console-tabs .pill-btn {
+        flex: 1 1 auto;
+        min-width: 0;
+        padding: 6px 8px;
+        font-size: 11px;
+        line-height: 1.15;
+        white-space: nowrap;
+        text-align: center;
       }
       .admin-console-body {
         flex: 1;
         overflow-y: auto;
+        -webkit-overflow-scrolling: touch;
+        overscroll-behavior: contain;
         padding: 14px 16px 32px;
         max-width: 900px;
         width: 100%;
@@ -439,6 +455,40 @@
         padding: 14px;
         margin-bottom: 12px;
         transition: border-color 0.18s ease;
+      }
+      .admin-user-card {
+        content-visibility: auto;
+        contain-intrinsic-size: 190px;
+        contain: layout style paint;
+      }
+      .admin-presence-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 4px;
+        padding: 2px 7px;
+        border-radius: 999px;
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.01em;
+        white-space: nowrap;
+      }
+      .admin-presence-pill.is-online {
+        color: #4ade80;
+        background: rgba(34, 197, 94, 0.14);
+        border: 1px solid rgba(34, 197, 94, 0.38);
+      }
+      .admin-presence-pill.is-online::before {
+        content: "";
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: #22c55e;
+        box-shadow: 0 0 6px rgba(34, 197, 94, 0.8);
+      }
+      .admin-presence-pill.is-offline {
+        color: #94a3b8;
+        background: rgba(148, 163, 184, 0.1);
+        border: 1px solid rgba(148, 163, 184, 0.24);
       }
       .admin-card:hover {
         border-color: rgba(255, 42, 75, 0.3);
@@ -19738,15 +19788,179 @@
           _badgeCheckedAt: 0,
           _diag: null,
           _peek: null,
+          _peekCache: {},
+          _peekWarming: false,
+          _peekWarmGen: 0,
+          _PEEK_TTL_MS: 180000,
+          _PEEK_WARM_CONCURRENCY: 2,
+          _PEEK_WARM_CAP: 10,
+          _PEEK_WARM_DELAY_MS: 150,
+          _PRESENCE_ONLINE_MS: 120000,
+          _HEARTBEAT_MIN_MS: 45000,
+          _lastPingAt: 0,
+          _heartbeatBound: false,
+          _heartbeatTimer: null,
           _loading: false,
           _error: "",
           _hooks: {},
           configure: function (hooks) { this._hooks = hooks || {}; },
           isOpen: function () { return this._open; },
+          formatPresence: function (u, nowMs) {
+            var now = Number(nowMs || Date.now());
+            var rawTs = Number(u && u.lastSeenAt) || Date.parse((u && u.lastActiveAt) || "") || 0;
+            var age = rawTs > 0 ? Math.max(0, now - rawTs) : Infinity;
+            var isVis = !(u && u.presenceVisible === false);
+            var explicitlyOffline = Boolean(u && u.isOnline === false);
+            var online = Boolean(!explicitlyOffline && isVis && rawTs > 0 && age <= this._PRESENCE_ONLINE_MS);
+            if (online) return { isOnline: true, label: "Online", ts: rawTs };
+            if (!rawTs || !isFinite(age)) return { isOnline: false, label: "Offline", ts: 0 };
+            var sec = Math.floor(age / 1000);
+            if (sec < 60) return { isOnline: false, label: "Last seen " + Math.max(1, sec) + "s ago", ts: rawTs };
+            var min = Math.floor(sec / 60);
+            if (min < 60) return { isOnline: false, label: "Last seen " + min + "m ago", ts: rawTs };
+            var hr = Math.floor(min / 60);
+            if (hr < 24) return { isOnline: false, label: "Last seen " + hr + "h ago", ts: rawTs };
+            var dStr = "";
+            try { dStr = new Date(rawTs).toISOString().slice(0, 10); } catch (_e) { dStr = String((u && u.lastActiveAt) || "").slice(0, 10); }
+            return { isOnline: false, label: dStr ? ("Last seen " + dStr) : "Offline", ts: rawTs };
+          },
+          sendPresencePing: function (visible, force) {
+            var u = this._hooks.state && this._hooks.state.currentUser;
+            var callFn = this._hooks.gasCall;
+            if (!u || !callFn) return Promise.resolve(false);
+            if (win && win.navigator && win.navigator.onLine === false) return Promise.resolve(false);
+            var docRef = win && win.document;
+            var isVis = typeof visible === "boolean" ? visible : !(docRef && docRef.hidden);
+            var now = Date.now();
+            if (isVis && !force && (now - this._lastPingAt) < this._HEARTBEAT_MIN_MS) {
+              return Promise.resolve(false);
+            }
+            if (isVis) this._lastPingAt = now;
+            return Promise.resolve(callFn("pingUserPresence", [isVis], ""))
+              .then(function () { return true; })
+              .catch(function () { return false; });
+          },
+          _startPresenceHeartbeat: function () {
+            var u = this._hooks.state && this._hooks.state.currentUser;
+            if (!u || !this._hooks.gasCall) return;
+            var self = this;
+            if (!this._heartbeatBound && win) {
+              this._heartbeatBound = true;
+              var docRef = win.document;
+              if (docRef && typeof docRef.addEventListener === "function") {
+                docRef.addEventListener("visibilitychange", function () {
+                  if (docRef.hidden) void self.sendPresencePing(false, true);
+                  else void self.sendPresencePing(true, false);
+                });
+              }
+              if (typeof win.addEventListener === "function") {
+                win.addEventListener("pagehide", function () {
+                  void self.sendPresencePing(false, true);
+                });
+              }
+              try {
+                var appPl = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.App;
+                if (appPl && typeof appPl.addListener === "function") {
+                  appPl.addListener("appStateChange", function (st) {
+                    if (st && st.isActive) void self.sendPresencePing(true, false);
+                    else void self.sendPresencePing(false, true);
+                  });
+                }
+              } catch (_apErr) {}
+              this._heartbeatTimer = setInterval(function () {
+                var d = win.document;
+                if (d && d.hidden) return;
+                void self.sendPresencePing(true, false);
+              }, 60000);
+              if (this._heartbeatTimer && typeof this._heartbeatTimer.unref === "function") this._heartbeatTimer.unref();
+            }
+            if (!(win && win.document && win.document.hidden)) {
+              void this.sendPresencePing(true, false);
+            }
+          },
+          _peekKey: function (gmail) {
+            return "admin_peek:" + String(gmail || "").trim().toLowerCase();
+          },
+          _isPeekEntryFresh: function (entry) {
+            if (!entry || !entry.savedAt) return false;
+            return (Date.now() - Number(entry.savedAt)) < Number(entry.ttlMs || this._PEEK_TTL_MS);
+          },
+          warmPeekCache: function (usersList) {
+            var u = this._hooks.state && this._hooks.state.currentUser;
+            if (!u || u.role !== "admin") return Promise.resolve({ warmed: 0, skipped: "non_admin" });
+            if (win && win.navigator && win.navigator.onLine === false) return Promise.resolve({ warmed: 0, skipped: "offline" });
+            var callFn = this._hooks.gasCall;
+            if (!callFn) return Promise.resolve({ warmed: 0, skipped: "no_rpc" });
+            if (this._peekWarming) return Promise.resolve({ warmed: 0, skipped: "busy" });
+            var raw = Array.isArray(usersList) ? usersList : (this._users || []);
+            var self = this;
+            var targets = raw
+              .filter(function (x) { return x && x.gmail; })
+              .slice()
+              .sort(function (a, b) {
+                var ta = Math.max(Number(a.lastSeenAt) || 0, Date.parse(a.lastWatchingAt || a.lastActiveAt || "") || 0);
+                var tb = Math.max(Number(b.lastSeenAt) || 0, Date.parse(b.lastWatchingAt || b.lastActiveAt || "") || 0);
+                return tb - ta;
+              })
+              .slice(0, this._PEEK_WARM_CAP);
+            if (!targets.length) return Promise.resolve({ warmed: 0, skipped: "empty" });
+            this._peekWarming = true;
+            var gen = ++this._peekWarmGen;
+            var idx = 0;
+            var warmed = 0;
+            var delay = function (ms) {
+              return ms > 0 ? new Promise(function (res) { var t = setTimeout(res, ms); if (t && typeof t.unref === "function") t.unref(); }) : Promise.resolve();
+            };
+            var worker = function () {
+              var next = function () {
+                if (gen !== self._peekWarmGen || idx >= targets.length) return Promise.resolve();
+                if (win && win.navigator && win.navigator.onLine === false) return Promise.resolve();
+                var user = targets[idx++];
+                var em = String(user.gmail || "").trim().toLowerCase();
+                var mem = self._peekCache[em];
+                if (self._isPeekEntryFresh(mem)) return next();
+                var dbCheck = (win.OmniDBCache && typeof win.OmniDBCache.getAsync === "function")
+                  ? win.OmniDBCache.getAsync(self._peekKey(em))
+                  : Promise.resolve(null);
+                return dbCheck.then(function (dbHit) {
+                  if (dbHit && dbHit.data && self._isPeekEntryFresh(dbHit)) {
+                    self._peekCache[em] = dbHit;
+                    return next();
+                  }
+                  return delay(self._PEEK_WARM_DELAY_MS).then(function () {
+                    if (gen !== self._peekWarmGen) return null;
+                    return Promise.resolve(callFn("peekUserWatchlist", [user.gmail], ""))
+                      .then(function (res) {
+                        if (!res || typeof res !== "object") return;
+                        var entry = { savedAt: Date.now(), ttlMs: self._PEEK_TTL_MS, data: res };
+                        self._peekCache[em] = entry;
+                        if (win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
+                          win.OmniDBCache.set(self._peekKey(em), res, self._PEEK_TTL_MS);
+                        }
+                        warmed += 1;
+                      })
+                      .catch(function () {});
+                  }).then(next);
+                });
+              };
+              return next();
+            };
+            var pool = [];
+            var conc = Math.min(this._PEEK_WARM_CONCURRENCY, targets.length);
+            for (var w = 0; w < conc; w++) pool.push(worker());
+            return Promise.all(pool).then(function () {
+              self._peekWarming = false;
+              return { warmed: warmed, total: targets.length };
+            }).catch(function () {
+              self._peekWarming = false;
+              return { warmed: warmed, total: targets.length };
+            });
+          },
           syncHeaderButton: function () {
             var adminBtn = win && win.document ? win.document.getElementById("header-admin-btn") : null;
             var u = this._hooks.state && this._hooks.state.currentUser;
             var isAdmin = Boolean(u && u.role === "admin");
+            if (u && this._hooks.gasCall) this._startPresenceHeartbeat();
             if (isAdmin && win.OmniverseModules && win.OmniverseModules.AuthGate) {
               if (u.sheetName !== "Anime Watchlist" || u.status !== "Active" || this._hooks.state.authGateMode === "onboarding") {
                 win.OmniverseModules.AuthGate.enforceAdminSession(u);
@@ -19979,22 +20193,63 @@
                   win.OmniDBCache.setHeaderSync(false);
                 }
                 var nextHash = win.OmniDBCache ? win.OmniDBCache.hash({ u: self._users.length, f: self._feedback.length, a: self._activity.length }) : "";
-                if (!hadCache || prevHash !== nextHash || self._error || self._tab === "health" || self._tab === "releases") {
+                if (!hadCache || prevHash !== nextHash || self._error || self._tab === "health" || self._tab === "releases" || self._tab === "users") {
                   self.render();
+                }
+                if (self._open && self._users.length) {
+                  void self.warmPeekCache(self._users);
                 }
               });
           },
-          peekUser: function (gmail) {
+          peekUser: function (gmail, forceRefresh) {
             var self = this;
+            var em = String(gmail || "").trim().toLowerCase();
+            if (!em) return Promise.resolve(null);
             var callFn = this._hooks.gasCall;
-            if (!callFn) return;
-            this._loading = true;
-            this._error = "";
-            this.render();
-            Promise.resolve(callFn("peekUserWatchlist", [gmail], ""))
-              .then(function (res) { self._peek = res || null; })
-              .catch(function (err) { self._error = err && err.message ? err.message : "Failed to load user watchlist."; })
-              .finally(function () { self._loading = false; self.render(); });
+            var mem = this._peekCache[em];
+            if (!forceRefresh && mem && mem.data) {
+              this._peek = Object.assign({}, mem.data, { _cachedAt: mem.savedAt, _fromCache: true });
+              this._loading = false;
+              this._error = "";
+              this.render();
+              if (this._isPeekEntryFresh(mem) || !callFn) return Promise.resolve(this._peek);
+            }
+            var fetchRemote = function () {
+              if (!callFn) return Promise.resolve(null);
+              if (!self._peek) {
+                self._loading = true;
+                self._error = "";
+                self.render();
+              }
+              return Promise.resolve(callFn("peekUserWatchlist", [gmail], ""))
+                .then(function (res) {
+                  if (res && typeof res === "object") {
+                    var savedAt = Date.now();
+                    self._peekCache[em] = { savedAt: savedAt, ttlMs: self._PEEK_TTL_MS, data: res };
+                    if (win.OmniDBCache && typeof win.OmniDBCache.set === "function") {
+                      win.OmniDBCache.set(self._peekKey(em), res, self._PEEK_TTL_MS);
+                    }
+                    self._peek = Object.assign({}, res, { _cachedAt: savedAt, _fromCache: false });
+                  }
+                  return self._peek;
+                })
+                .catch(function (err) { self._error = err && err.message ? err.message : "Failed to load user watchlist."; return null; })
+                .finally(function () { self._loading = false; self.render(); });
+            };
+            if (!forceRefresh && !mem && win.OmniDBCache && typeof win.OmniDBCache.getAsync === "function") {
+              return win.OmniDBCache.getAsync(this._peekKey(em)).then(function (dbHit) {
+                if (dbHit && dbHit.data) {
+                  self._peekCache[em] = dbHit;
+                  self._peek = Object.assign({}, dbHit.data, { _cachedAt: dbHit.savedAt, _fromCache: true });
+                  self._loading = false;
+                  self._error = "";
+                  self.render();
+                  if (self._isPeekEntryFresh(dbHit)) return self._peek;
+                }
+                return fetchRemote();
+              });
+            }
+            return fetchRemote();
           },
           render: function () {
             var self = this;
@@ -20021,8 +20276,10 @@
                 '<div class="admin-card">' +
                 '<div class="section-header" style="margin:0 0 8px;">' +
                 '<div><h3 style="margin:0;">' + esc(pu.displayName || pu.gmail) + ' — Read-Only Peek</h3>' +
-                '<div class="admin-user-sub">' + esc(pu.gmail || "") + ' • ' + esc(this._peek.sheetName || "") + ' (' + recs.length + ' titles)</div></div>' +
-                '<button id="adm-peek-back" type="button" class="btn-ghost">← Back</button></div>' +
+                '<div class="admin-user-sub">' + esc(pu.gmail || "") + ' • ' + esc(this._peek.sheetName || "") + ' (' + recs.length + ' titles)' + (this._peek._fromCache ? ' • Cached' : '') + '</div></div>' +
+                '<div style="display:flex;gap:6px;flex-shrink:0;">' +
+                '<button id="adm-peek-refresh" type="button" class="btn-ghost" data-adm-peek-refresh="' + esc(pu.gmail || "") + '">↻ Refresh</button>' +
+                '<button id="adm-peek-back" type="button" class="btn-ghost">← Back</button></div></div>' +
                 (recs.length === 0
                   ? '<p class="muted-note">Empty watchlist tab.</p>'
                   : recs.map(function (r) {
@@ -20106,16 +20363,19 @@
                   : this._users.map(function (u) {
                       var isBlk = u.status === "Blocked";
                       var isAdm = u.role === "admin";
-                      return '<div class="admin-card">' +
+                      var pres = self.formatPresence(u);
+                      var badgeHtml = isBlk
+                        ? '<span class="btn-chip status-pill-blocked" style="padding:1px 7px;font-size:10px;">Blocked</span>'
+                        : '<span class="admin-presence-pill ' + (pres.isOnline ? "is-online" : "is-offline") + '">' + esc(pres.label) + '</span>';
+                      return '<div class="admin-card admin-user-card">' +
                         '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">' +
                         '<div class="admin-user-meta">' +
-                        '<div class="admin-user-name">' + esc(u.displayName || u.gmail) +
-                        ' <span class="btn-chip ' + (isBlk ? "status-pill-blocked" : "status-pill-active") + '" style="padding:1px 7px;font-size:10px;">' + esc(u.status) + '</span>' +
+                        '<div class="admin-user-name">' + esc(u.displayName || u.gmail) + ' ' + badgeHtml +
                         (isAdm ? ' <span class="btn-chip btn-chip-cyan" style="padding:1px 7px;font-size:10px;">ADMIN</span>' : '') + '</div>' +
                         '<div class="admin-user-sub">' + esc(u.gmail) + '</div>' +
-                        '<div class="admin-user-sub">Tab: ' + esc(u.sheetName || "—") + (u.lastActiveAt ? ' • Active ' + esc(String(u.lastActiveAt).slice(0, 10)) : '') + '</div>' +
+                        '<div class="admin-user-sub">Tab: ' + esc(u.sheetName || "—") + '</div>' +
                         '<div class="admin-user-sub" style="margin-top:3px;color:#cbd5e1;">' +
-                        (u.currentAnime ? '▶ ' + esc(u.currentAnime) + (u.currentEpLabel ? ' · ' + esc(u.currentEpLabel) : '') : 'No active stream yet') + '</div>' +
+                        (u.currentAnime ? '▶ ' + esc(u.currentAnime) + (u.currentEpLabel ? ' • ' + esc(u.currentEpLabel) : '') : 'No active stream yet') + '</div>' +
                         '</div></div>' +
                         '<div class="admin-actions-row">' +
                         '<button type="button" class="btn-ghost" data-adm-peek="' + esc(u.gmail) + '">👁 Peek Watchlist</button>' +
@@ -20152,8 +20412,8 @@
               '<button type="button" class="pill-btn ' + (this._tab === "users" ? "active" : "") + '" data-adm-tab="users">Users &amp; Access</button>' +
               '<button type="button" class="pill-btn ' + (this._tab === "feedback" ? "active" : "") + '" data-adm-tab="feedback">Feedback' + (this._unreadFeedback > 0 ? ' (' + this._unreadFeedback + ')' : '') + '</button>' +
               '<button type="button" class="pill-btn ' + (this._tab === "activity" ? "active" : "") + '" data-adm-tab="activity">Live Activity</button>' +
-              '<button type="button" class="pill-btn ' + (this._tab === "health" ? "active" : "") + '" data-adm-tab="health">System &amp; Health</button>' +
               (showRelTab ? '<button type="button" class="pill-btn ' + (this._tab === "releases" ? "active" : "") + '" data-adm-tab="releases">Releases</button>' : '') +
+              '<button type="button" class="pill-btn ' + (this._tab === "health" ? "active" : "") + '" data-adm-tab="health">System</button>' +
               '</div>' +
               '<div class="admin-console-body">' + body + '</div>';
             if (this._tab === "releases" && showRelTab) {
@@ -20166,6 +20426,8 @@
             if (refBtn) refBtn.onclick = function () { void self.refresh(); };
             var backPeek = win.document.getElementById("adm-peek-back");
             if (backPeek) backPeek.onclick = function () { self._peek = null; self.render(); };
+            var refPeek = win.document.getElementById("adm-peek-refresh");
+            if (refPeek) refPeek.onclick = function () { void self.peekUser(refPeek.getAttribute("data-adm-peek-refresh"), true); };
             var previewLogin = win.document.getElementById("adm-preview-login");
             if (previewLogin) {
               previewLogin.onclick = function () {

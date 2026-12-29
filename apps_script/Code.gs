@@ -2598,6 +2598,12 @@ function getAdminDashboardBundle(forceRefresh) {
         var hit = JSON.parse(raw);
         if (hit && typeof hit === 'object') {
           hit.cached = true;
+          if (hit.users && Array.isArray(hit.users.users)) {
+            hit.users.users = enrichUsersWithPresence_(hit.users.users);
+          }
+          if (hit.liveActivity && Array.isArray(hit.liveActivity.activity)) {
+            hit.liveActivity.activity = enrichUsersWithPresence_(hit.liveActivity.activity);
+          }
           return hit;
         }
       }
@@ -4451,6 +4457,103 @@ function handleAuthSignOut_(e, payload) {
   });
 }
 
+var USER_PRESENCE_CACHE_TTL_SEC_ = 21600; // 6h in CacheService (zero Sheet writes per heartbeat)
+var USER_PRESENCE_ONLINE_MS_ = 120000;    // 2 min active window
+
+function presenceCacheKey_(gmail) {
+  return 'omniverse:presence:' + sha256Hex_(normalizeEmail_(gmail)).slice(0, 16);
+}
+
+function readPresenceMap_(users) {
+  var out = {};
+  var list = Array.isArray(users) ? users : [];
+  if (!list.length) return out;
+  var cache = null;
+  try {
+    if (typeof CacheService !== 'undefined') cache = CacheService.getScriptCache();
+  } catch (_cErr) { cache = null; }
+  if (!cache) return out;
+  try {
+    var keyToEmail = {};
+    var keys = [];
+    for (var i = 0; i < list.length; i++) {
+      var em = normalizeEmail_(list[i] && list[i].gmail);
+      if (!em) continue;
+      var k = presenceCacheKey_(em);
+      if (!keyToEmail[k]) {
+        keyToEmail[k] = em;
+        keys.push(k);
+      }
+    }
+    if (!keys.length) return out;
+    var rawMap = (typeof cache.getAll === 'function') ? cache.getAll(keys) : null;
+    if (rawMap && typeof rawMap === 'object') {
+      for (var rk in rawMap) {
+        if (!Object.prototype.hasOwnProperty.call(rawMap, rk) || !rawMap[rk]) continue;
+        try {
+          var parsed = JSON.parse(rawMap[rk]);
+          if (parsed && typeof parsed === 'object' && keyToEmail[rk]) out[keyToEmail[rk]] = parsed;
+        } catch (_pErr) {}
+      }
+      return out;
+    }
+    for (var j = 0; j < keys.length; j++) {
+      var val = cache.get(keys[j]);
+      if (!val) continue;
+      try {
+        var p2 = JSON.parse(val);
+        if (p2 && typeof p2 === 'object') out[keyToEmail[keys[j]]] = p2;
+      } catch (_pErr2) {}
+    }
+  } catch (_rErr) {}
+  return out;
+}
+
+function enrichUsersWithPresence_(users) {
+  var list = Array.isArray(users) ? users : [];
+  var pMap = readPresenceMap_(list);
+  var now = Date.now();
+  return list.map(function (u) {
+    if (!u || typeof u !== 'object') return u;
+    var em = normalizeEmail_(u.gmail);
+    var p = em ? pMap[em] : null;
+    var fallbackTs = Date.parse(u.lastActiveAt || '') || 0;
+    var lastSeenAt = (p && Number(p.lastSeenAt) > 0) ? Number(p.lastSeenAt) : fallbackTs;
+    var isVis = p ? (p.visible !== false) : false;
+    var isOnline = Boolean(p && isVis && lastSeenAt > 0 && (now - lastSeenAt) <= USER_PRESENCE_ONLINE_MS_);
+    return Object.assign({}, u, {
+      lastSeenAt: lastSeenAt,
+      isOnline: isOnline,
+      presenceVisible: isVis,
+    });
+  });
+}
+
+function pingUserPresence(visible) {
+  var me = requireUser_('pingUserPresence');
+  var isVis = visible !== false;
+  var now = Date.now();
+  var key = presenceCacheKey_(me.gmail);
+  try {
+    if (typeof CacheService !== 'undefined') {
+      var cache = CacheService.getScriptCache();
+      var ts = now;
+      if (!isVis) {
+        var prevRaw = cache.get(key);
+        if (prevRaw) {
+          try {
+            var prev = JSON.parse(prevRaw);
+            if (prev && Number(prev.lastSeenAt) > 0) ts = Number(prev.lastSeenAt);
+          } catch (_pe) {}
+        }
+      }
+      cache.put(key, JSON.stringify({ lastSeenAt: ts, visible: isVis }), USER_PRESENCE_CACHE_TTL_SEC_);
+      return { ok: true, success: true, lastSeenAt: ts, isOnline: isVis };
+    }
+  } catch (_cErr) {}
+  return { ok: true, success: true, lastSeenAt: now, isOnline: isVis };
+}
+
 function touchUserLastActiveThrottled_(sheet, row) {
   if (!sheet || !row) return;
   try {
@@ -4688,7 +4791,7 @@ function listAppUsers() {
     throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
   }
   var reg = readAppUsersRows_(ss, true);
-  var users = reg.rows.map(sanitizePublicUser_);
+  var users = enrichUsersWithPresence_(reg.rows.map(sanitizePublicUser_));
   var activeCount = 0;
   var blockedCount = 0;
   for (var i = 0; i < users.length; i++) {
@@ -4808,12 +4911,11 @@ function getAdminActivityFeed() {
   var ss = SpreadsheetApp.getActiveSpreadsheet();
   if (!ss) throw makeError_('No active Spreadsheet bound to this Apps Script project.', 'configuration_error', 503);
   var reg = readAppUsersRows_(ss, true);
-  var items = reg.rows
-    .map(sanitizePublicUser_)
-    .filter(function (u) { return Boolean(u.currentAnime || u.lastWatchingAt || u.lastActiveAt); })
+  var items = enrichUsersWithPresence_(reg.rows.map(sanitizePublicUser_))
+    .filter(function (u) { return Boolean(u.currentAnime || u.lastWatchingAt || u.lastActiveAt || u.lastSeenAt); })
     .sort(function (a, b) {
-      var ta = Date.parse(a.lastWatchingAt || a.lastActiveAt || '') || 0;
-      var tb = Date.parse(b.lastWatchingAt || b.lastActiveAt || '') || 0;
+      var ta = Math.max(Number(a.lastSeenAt) || 0, Date.parse(a.lastWatchingAt || a.lastActiveAt || '') || 0);
+      var tb = Math.max(Number(b.lastSeenAt) || 0, Date.parse(b.lastWatchingAt || b.lastActiveAt || '') || 0);
       return tb - ta;
     });
   return {
@@ -5050,6 +5152,8 @@ function dispatchAction_(action, payload) {
       return peekUserWatchlist(args ? args[0] : (payload && payload.gmail));
     case 'getAdminActivityFeed':
       return getAdminActivityFeed();
+    case 'pingUserPresence':
+      return pingUserPresence(args ? args[0] : (payload && payload.visible));
     case 'runSecuritySelfTest':
       return runSecuritySelfTest();
     case 'checkPlayerHost':

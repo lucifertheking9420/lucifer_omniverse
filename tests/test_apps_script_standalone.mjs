@@ -9132,6 +9132,167 @@ test('v1.4.11 Offline launch with rejected fetch & short-circuit local episode o
   assert.equal(pMiss.loading, false);
 });
 
+test('v1.4.23 Admin Command Center: compact Releases tab, WhatsApp-style live presence, scroll CSS & bounded Peek Watchlist warm-up', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const codeGs = fs.readFileSync(CODE_GS_PATH, 'utf8');
+
+  // 1. CSS optimizations & compact tab bar
+  assert.ok(html.includes('.admin-user-card {'));
+  assert.ok(html.includes('content-visibility: auto;'));
+  assert.ok(html.includes('contain-intrinsic-size: 190px;'));
+  assert.ok(html.includes('data-adm-tab="releases"'));
+  assert.ok(html.indexOf('data-adm-tab="activity"') < html.indexOf('data-adm-tab="releases"'));
+  assert.ok(html.indexOf('data-adm-tab="releases"') < html.indexOf('data-adm-tab="health"'));
+
+  // 2. Backend Code.gs wires pingUserPresence & enrichUsersWithPresence_
+  assert.ok(codeGs.includes('function pingUserPresence('));
+  assert.ok(codeGs.includes('function enrichUsersWithPresence_('));
+  assert.ok(codeGs.includes("case 'pingUserPresence':"));
+
+  // 3. Evaluate core AdminConsole module in isolation
+  const coreMatch = html.match(/<script\s+id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  assert.ok(coreMatch, 'omniverse-core-modules script block must exist');
+
+  const cacheMap = new Map();
+  const overlayEl = {
+    innerHTML: '',
+    classList: { add() {}, remove() {}, toggle() {} },
+    querySelectorAll: () => [],
+  };
+  const win = {
+    document: {
+      hidden: false,
+      getElementById: (id) => (id === 'admin-console-overlay' ? overlayEl : null),
+      querySelectorAll: () => [],
+      addEventListener() {},
+      createElement: () => ({ style: {}, classList: { add() {}, remove() {}, toggle() {} }, appendChild() {}, setAttribute() {} }),
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { onLine: true },
+    OmniDBCache: {
+      getSync: (k) => cacheMap.get(k) || null,
+      getAsync: (k) => Promise.resolve(cacheMap.get(k) || null),
+      set: (k, data, ttlMs) => { const e = { savedAt: Date.now(), ttlMs, data }; cacheMap.set(k, e); return e; },
+      hash: (x) => JSON.stringify(x),
+      setHeaderSync() {},
+    },
+    OmniverseSprintModules: {
+      AppUpdater: {
+        isAdminReleaseControlVisible: () => true,
+        renderAdminReleaseHtml: () => '<div>Releases Panel</div>',
+        bindAdminReleaseEvents() {},
+      },
+    },
+    addEventListener() {},
+  };
+  win.window = win;
+  vm.runInNewContext(coreMatch[1], {
+    window: win, document: win.document, localStorage: win.localStorage, navigator: win.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+
+  const adm = win.OmniverseModules.AdminConsole;
+  const now = Date.now();
+
+  // Presence formatting: Online (<=120s & visible), hidden tab -> offline, Last seen Xs/Xm/Xh/date
+  const pOnline = adm.formatPresence({ lastSeenAt: now - 30_000, isOnline: true, presenceVisible: true }, now);
+  assert.equal(pOnline.isOnline, true);
+  assert.equal(pOnline.label, 'Online');
+  assert.equal(pOnline.ts, now - 30_000);
+  assert.equal(adm.formatPresence({ lastSeenAt: now - 10_000, presenceVisible: false }, now).isOnline, false);
+  assert.equal(adm.formatPresence({ lastSeenAt: now - 10_000, isOnline: false }, now).isOnline, false);
+  assert.equal(adm.formatPresence({ lastSeenAt: now - 45_000, presenceVisible: false }, now).label, 'Last seen 45s ago');
+  assert.equal(adm.formatPresence({ lastSeenAt: now - 5 * 60_000, isOnline: false }, now).label, 'Last seen 5m ago');
+  assert.equal(adm.formatPresence({ lastSeenAt: now - 3 * 3600_000, isOnline: false }, now).label, 'Last seen 3h ago');
+  assert.equal(adm.formatPresence({ lastSeenAt: now - 48 * 3600_000, isOnline: false }, now).label, 'Last seen ' + new Date(now - 48 * 3600_000).toISOString().slice(0, 10));
+  assert.equal(adm.formatPresence({}, now).label, 'Offline');
+
+  // Non-admin must NOT run peek warm-up
+  let peekCalls = 0;
+  adm.configure({
+    state: { currentUser: { gmail: 'friend@example.com', role: 'user' } },
+    gasCall: () => { peekCalls += 1; return Promise.resolve({ ok: true, records: [] }); },
+  });
+  const nonAdmRes = await adm.warmPeekCache([{ gmail: 'a@example.com', lastSeenAt: now }]);
+  assert.equal(nonAdmRes.skipped, 'non_admin');
+  assert.equal(peekCalls, 0);
+
+  // Admin bounded peek warm-up: concurrency <= 2, capped to _PEEK_WARM_CAP, instant cache hit on peekUser()
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const peekedEmails = [];
+  adm._PEEK_WARM_DELAY_MS = 10;
+  adm._PEEK_WARM_CAP = 5;
+  adm._peekCache = {};
+  adm.configure({
+    state: { currentUser: { gmail: 'owner@example.com', role: 'admin' } },
+    gasCall: async (rpc, args) => {
+      if (rpc === 'peekUserWatchlist') {
+        peekCalls += 1;
+        inFlight += 1;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        peekedEmails.push(args[0]);
+        await new Promise((r) => setTimeout(r, 15));
+        inFlight -= 1;
+        return { ok: true, user: { gmail: args[0], displayName: args[0] }, sheetName: 'Tab_' + args[0], records: [{ name: 'Dragon Ball', status: 'Ongoing', episode_watching_now: 63, episodes_in_season: 153 }] };
+      }
+      return { ok: true };
+    },
+  });
+  const manyUsers = Array.from({ length: 12 }, (_, i) => ({
+    gmail: `u${i}@example.com`,
+    displayName: `User ${i}`,
+    status: 'Active',
+    role: 'user',
+    lastSeenAt: now - i * 10_000,
+    isOnline: i < 2,
+    currentAnime: i === 0 ? 'Dragon Ball' : '',
+    currentEpLabel: i === 0 ? 'Ep 63 / 153' : '',
+  }));
+  const warmRes = await adm.warmPeekCache(manyUsers);
+  assert.equal(warmRes.warmed, 5, 'Warm-up must cap to _PEEK_WARM_CAP (5)');
+  assert.ok(maxInFlight <= 2, `Warm-up concurrency must stay <= 2, got ${maxInFlight}`);
+
+  // Clicking Peek Watchlist for a warmed user renders instantly with ZERO extra network calls
+  const beforeInstant = peekCalls;
+  adm._open = true;
+  const instantPeek = await adm.peekUser('u0@example.com', false);
+  assert.equal(peekCalls, beforeInstant, 'Warmed Peek Watchlist must serve from cache with 0 network calls');
+  assert.equal(instantPeek._fromCache, true);
+
+  // Manual refresh bypasses cache
+  await adm.peekUser('u0@example.com', true);
+  assert.equal(peekCalls, beforeInstant + 1, 'Manual Refresh must fetch fresh data');
+
+  // Rendered Users & Access HTML shows Online, Last seen, active playback, and Releases tab
+  adm._peek = null;
+  adm._tab = 'users';
+  adm._users = manyUsers.slice(0, 3);
+  adm._users[2].lastSeenAt = now - 5 * 60_000;
+  adm._users[2].isOnline = false;
+  adm.render();
+  assert.ok(overlayEl.innerHTML.includes('data-adm-tab="releases"'));
+  assert.ok(overlayEl.innerHTML.includes('admin-user-card'));
+  assert.ok(overlayEl.innerHTML.includes('admin-presence-pill is-online'));
+  assert.ok(overlayEl.innerHTML.includes('Online'));
+  assert.ok(overlayEl.innerHTML.includes('Last seen'));
+  assert.ok(overlayEl.innerHTML.includes('Dragon Ball'));
+  assert.ok(overlayEl.innerHTML.includes('Ep 63 / 153'));
+
+  // Heartbeat throttling: 1st visible ping goes through, immediate 2nd visible ping throttled
+  let pingCalls = 0;
+  adm._lastPingAt = 0;
+  adm.configure({
+    state: { currentUser: { gmail: 'u0@example.com', role: 'user' } },
+    gasCall: async (rpc) => { if (rpc === 'pingUserPresence') pingCalls += 1; return { ok: true }; },
+  });
+  assert.equal(await adm.sendPresencePing(true, false), true);
+  assert.equal(await adm.sendPresencePing(true, false), false, 'Visible ping within 45s must be throttled');
+  assert.equal(await adm.sendPresencePing(false, true), true, 'Hidden transition ping must fire');
+  assert.equal(pingCalls, 2);
+});
+
 
 
 
