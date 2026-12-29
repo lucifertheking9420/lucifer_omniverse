@@ -903,16 +903,20 @@ test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB dow
         const errTxt = document.getElementById('watch-player-content')?.querySelector('.alert-error')?.innerText || '';
         await new Promise((r) => setTimeout(r, 80));
         const vid = document.getElementById('watch-video');
+        const allTrackEls = vid ? [...vid.querySelectorAll('track')] : [];
         const trackEls = vid ? [...vid.querySelectorAll('track[data-omni-offline-sub="1"]')] : [];
         const trackSrcs = trackEls.map((t) => String(t.getAttribute('src') || ''));
-        const modeBefore = (vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '';
+        const trackKinds = trackEls.map((t) => String(t.getAttribute('kind') || ''));
+        const hasDeadEmptyTrack = allTrackEls.some((t) => !String(t.getAttribute('src') || '').trim());
+        const blobMime = trackSrcs[0] ? await fetch(trackSrcs[0]).then((r) => r.headers.get('content-type') || '').catch(() => '') : '';
+        const modeBefore = (trackEls[0] && trackEls[0].track) ? trackEls[0].track.mode : ((vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '');
         const tOff = om.toggleOfflineSubtitles(vid, false);
-        const modeOff = (vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '';
+        const modeOff = (trackEls[0] && trackEls[0].track) ? trackEls[0].track.mode : ((vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '');
         const tOn = om.toggleOfflineSubtitles(vid, true);
-        const modeOn = (vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '';
+        const modeOn = (trackEls[0] && trackEls[0].track) ? trackEls[0].track.mode : ((vid && vid.textTracks && vid.textTracks.length) ? vid.textTracks[0].mode : '');
         const subNotice = document.getElementById('omni-offline-sub-notice')?.textContent || '';
         window.OmniverseModules.Player.Engine.close(false);
-        return JSON.stringify({ backend: local.storageBackend, ready, dur, evs, header, errTxt, trackCount: trackEls.length, trackSrcs, modeBefore, modeOff, modeOn, tOff, tOn, subNotice });
+        return JSON.stringify({ backend: local.storageBackend, ready, dur, evs, header, errTxt, allTrackCount: allTrackEls.length, trackCount: trackEls.length, trackKinds, hasDeadEmptyTrack, blobMime, trackSrcs, modeBefore, modeOff, modeOn, tOff, tOn, subNotice });
       })()`,
       awaitPromise: true, returnByValue: true,
     }, sessionId)).result.value);
@@ -927,7 +931,11 @@ test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB dow
     assert.equal(p1.errTxt, '');
     assert.ok(p1.header.includes('Ep 1/8'), `Expected true total Ep 1/8 from cached watchlist, got: ${p1.header}`);
     assert.equal(p1.trackCount, 1, 'Ep 1 must attach offline <track> element');
+    assert.equal(p1.allTrackCount, 1, 'Ep 1 must NOT leave any stale empty <track src=""> elements');
+    assert.equal(p1.hasDeadEmptyTrack, false, 'No empty <track src=""> may be rendered');
+    assert.equal(p1.trackKinds[0], 'subtitles', 'Offline track must have kind="subtitles"');
     assert.ok(p1.trackSrcs[0].startsWith('blob:'), `Offline track must use blob: URL, got: ${p1.trackSrcs[0]}`);
+    assert.ok(p1.blobMime.includes('text/vtt'), `Offline track blob must be text/vtt, got: ${p1.blobMime}`);
     assert.equal(p1.modeBefore, 'showing');
     assert.equal(p1.modeOff, 'hidden');
     assert.equal(p1.modeOn, 'showing');
@@ -1034,6 +1042,42 @@ test('v1.4.19 Dual-Environment E2E: shell v1.2.1 (NO Filesystem -> IndexedDB dow
     assert.equal(fsSim.srcBackend, 'fs');
     assert.equal(fsSim.hasM3u8, true);
     assert.equal(fsSim.countAfterClear, 0);
+
+    // Cold Boot -> ALWAYS Dashboard (preserving downloadsIndex) + Background Resume -> Keeps Discover
+    const navCheck = JSON.parse((await cdp('Runtime.evaluate', {
+      expression: `(async () => {
+        const om = window.OmniverseSprintModules.OfflineManager;
+        await om.registerCompletedDownload({
+          id: 'dl_keep_me_ep_1_sub', title: 'Keep Me', slug: 'keep_me', episode: 1, totalEpisodes: 12,
+          audioMode: 'sub', storageBackend: 'idb', storage: 'idb', chunkPrefix: 'dl_keep_me_ep_1_sub::',
+          format: 'hls_dat', formatVersion: 2, playlistFile: 'm.dat', totalBytes: 2048,
+        });
+        // Persist previously closed tab = discover
+        window.OmniDBCache.saveUiState({ domain: 'anime', tab: 'discover', watchlistFilter: 'All' });
+        const coldState = { domain: 'anime', tab: 'discover', watchlistFilter: 'All', loading: true, loadError: null, domainData: { anime: {} } };
+        om.hydrateColdStart(coldState, { readBootstrap: () => null }, { getCacheKey: () => 'k' }, (x) => x);
+        const coldTab = coldState.tab;
+        const keptDownloads = om.getCompletedDownloads().length;
+        // Now simulate user switching to Discover, backgrounding, and resuming via visibilitychange + appStateChange
+        const discBtn = document.querySelector('[data-tab-btn="discover"]');
+        if (discBtn) discBtn.click();
+        await new Promise((r) => setTimeout(r, 50));
+        const beforeResumeActive = document.querySelector('.nav-btn.active')?.getAttribute('data-tab-btn') || '';
+        document.dispatchEvent(new Event('visibilitychange'));
+        const appPl = window.Capacitor && window.Capacitor.Plugins && window.Capacitor.Plugins.App;
+        if (appPl && typeof appPl.emit === 'function') appPl.emit('appStateChange', { isActive: true });
+        await new Promise((r) => setTimeout(r, 50));
+        const afterResumeActive = document.querySelector('.nav-btn.active')?.getAttribute('data-tab-btn') || '';
+        await om.deleteEpisode('keep_me:ep_1_sub');
+        return JSON.stringify({ coldTab, keptDownloads, beforeResumeActive, afterResumeActive });
+      })()`,
+      awaitPromise: true, returnByValue: true,
+    }, sessionId)).result.value);
+    console.log('Cold boot & resume tab check:', navCheck);
+    assert.equal(navCheck.coldTab, 'dashboard', 'Cold boot must always land on Dashboard even if ui_state saved discover');
+    assert.equal(navCheck.keptDownloads, 1, 'Cold boot must preserve cached downloadsIndex');
+    assert.equal(navCheck.beforeResumeActive, 'discover', 'User must be on Discover before backgrounding');
+    assert.equal(navCheck.afterResumeActive, 'discover', 'Background resume must stay on Discover');
 
     assert.deepEqual(pageErrors, [], `Expected zero page errors, got: ${pageErrors.join('; ')}`);
   } finally {

@@ -8968,7 +8968,7 @@ test('v1.4.8 Offline Cold Boot & DownloadsIndex: Coming Soon gate, instant Watch
   const stOff = { domain: 'anime', tab: 'dashboard', watchlistFilter: 'All', loading: true, loadError: null, domainData: { anime: {} } };
   const okBoot = omOff.hydrateColdStart(stOff, { readBootstrap: () => null }, { getCacheKey: () => 'k' }, (x) => x);
   assert.equal(okBoot, true, 'Offline cold start must hydrate from OmniDBCache even when ClientCache misses');
-  assert.equal(stOff.tab, 'watchlist', 'Last route (watchlist) must restore on offline cold boot');
+  assert.equal(stOff.tab, 'dashboard', 'Cold boot must always land on dashboard instead of restoring previous tab');
   assert.equal(stOff.watchlistFilter, 'Downloaded', 'Last watchlist filter must restore on offline cold boot');
   assert.equal(stOff.loading, false);
   assert.equal(omOff.hasDownloaded('Dr. Stone', 77, 'sub'), true, 'Reopen check must suppress re-download after cold boot');
@@ -9106,7 +9106,7 @@ test('v1.4.11 Offline launch with rejected fetch & short-circuit local episode o
   om.saveLastView({ domain: 'anime', tab: 'watchlist', watchlistFilter: 'Downloaded' });
   const st = { domain: 'anime', tab: 'dashboard', watchlistFilter: 'All', loading: true, loadError: null, domainData: { anime: {} } };
   assert.equal(om.hydrateColdStart(st, { readBootstrap: () => null }, { getCacheKey: () => 'k' }, (x) => x), true);
-  assert.equal(st.tab, 'watchlist');
+  assert.equal(st.tab, 'dashboard');
   assert.equal(st.loadError, null);
   await w.OmniDBCache.prefetchAdminBundle(() => { fetchRejectCount += 1; return Promise.reject(new Error('offline')); });
   assert.equal(fetchRejectCount, 0, 'Offline cold boot must not fire failing fetches');

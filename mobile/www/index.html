@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.21"; window.__APP_WEB_CODE__ = 45;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.22"; window.__APP_WEB_CODE__ = 46;</script>
     <script>
       (function () {
         try {
@@ -2833,6 +2833,31 @@
         display: block;
         background: #000;
         object-fit: contain;
+      }
+
+      #watch-video::cue {
+        background: rgba(2, 6, 23, 0.84);
+        color: #f8fafc;
+        font-family: "Inter", system-ui, -apple-system, sans-serif;
+        font-size: clamp(14px, 2.8vw, 22px);
+        font-weight: 600;
+        line-height: 1.35;
+        text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+        white-space: pre-line;
+      }
+
+      #watch-video::-webkit-media-text-track-container {
+        z-index: 6;
+        overflow: visible;
+        pointer-events: none;
+      }
+
+      #watch-video::-webkit-media-text-track-display {
+        margin-bottom: 18px;
+      }
+
+      .player-stage:not(.is-ios-native-hls):not(.controls-hidden) #watch-video::-webkit-media-text-track-display {
+        margin-bottom: 58px;
       }
 
       .player-loading-overlay {
@@ -7015,6 +7040,7 @@
             return Boolean(this.DOWNLOADS_ENABLED);
           },
           _activeSubBlobUrls: [],
+          _activeSubTrackEls: [],
           _offlineSubState: { hasSubs: false, enabled: false, trackIdx: 0, tracks: [] },
           _subNoticeTimer: null,
           revokeOfflineSubs: function () {
@@ -7022,6 +7048,7 @@
               try { if (u && win.URL && typeof win.URL.revokeObjectURL === "function") win.URL.revokeObjectURL(u); } catch (_e) {}
             });
             this._activeSubBlobUrls = [];
+            this._activeSubTrackEls = [];
             try {
               if (doc && doc.querySelectorAll) {
                 doc.querySelectorAll("video track[data-omni-offline-sub='1']").forEach(function (el) {
@@ -7029,6 +7056,33 @@
                 });
               }
             } catch (_e2) {}
+          },
+          _applyOfflineSubModes: function (video, enabled, trackIdx) {
+            var v = video || (doc && doc.getElementById("watch-video"));
+            var els = this._activeSubTrackEls || [];
+            var appliedViaEls = false;
+            if (els.length) {
+              for (var ei = 0; ei < els.length; ei++) {
+                var trObj = els[ei] && els[ei].track;
+                if (trObj) {
+                  try { trObj.mode = (enabled && ei === trackIdx) ? "showing" : "hidden"; appliedViaEls = true; } catch (_e) {}
+                }
+              }
+            }
+            if (!appliedViaEls && v && v.textTracks && typeof v.textTracks.length === "number") {
+              for (var ti = 0; ti < v.textTracks.length; ti++) {
+                try { v.textTracks[ti].mode = (enabled && ti === trackIdx) ? "showing" : "hidden"; } catch (_e2) {}
+              }
+            }
+          },
+          _syncOfflineSubControls: function (hasSubs, enabled, label) {
+            var ccBtn = doc && doc.getElementById("ctrl-cc-btn");
+            if (ccBtn) {
+              if (ccBtn.classList) ccBtn.classList.toggle("active", Boolean(hasSubs && enabled));
+              if (ccBtn.setAttribute) ccBtn.setAttribute("title", hasSubs ? "Toggle SUB captions" : "No offline SUB saved");
+            }
+            var ppVal = doc && doc.getElementById("pp-val-captions");
+            if (ppVal) ppVal.textContent = !hasSubs ? "No offline SUB saved" : (enabled ? (label || "ON") : "OFF");
           },
           showSubNotice: function (msg) {
             try {
@@ -7038,7 +7092,7 @@
               if (!el) {
                 el = doc.createElement("div");
                 el.id = "omni-offline-sub-notice";
-                el.style.cssText = "position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:25;padding:6px 12px;border-radius:999px;background:rgba(15,23,42,0.92);border:1px solid rgba(255,255,255,0.2);color:#f8fafc;font-size:12px;font-weight:600;pointer-events:none;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;";
+                el.style.cssText = "position:absolute;top:14px;left:50%;transform:translateX(-50%);z-index:26;padding:6px 12px;border-radius:999px;background:rgba(15,23,42,0.92);border:1px solid rgba(255,255,255,0.2);color:#f8fafc;font-size:12px;font-weight:600;pointer-events:none;white-space:nowrap;max-width:90%;overflow:hidden;text-overflow:ellipsis;";
                 host.appendChild(el);
               }
               el.textContent = String(msg || "");
@@ -7079,9 +7133,11 @@
               });
               return cues.length > 2 ? cues.join("\n") : "";
             }
-            // SRT -> WEBVTT (convert comma ms separator to dot)
-            if (/\d{2}:\d{2}:\d{2},\d{3}\s*-->\s*\d{2}:\d{2}:\d{2},\d{3}/.test(txt) || /\.srt(\?|$)/i.test(lowerHint)) {
-              var bodySrt = txt.replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, "$1.$2");
+            // SRT -> WEBVTT (normalize hour padding & comma ms separator to 3-digit dot)
+            if (/\d{1,2}:\d{2}:\d{2},\d{1,3}\s*-->\s*\d{1,2}:\d{2}:\d{2},\d{1,3}/.test(txt) || /\.srt(\?|$)/i.test(lowerHint)) {
+              var bodySrt = txt.replace(/(\d{1,2}):(\d{2}):(\d{2}),(\d{1,3})/g, function (_all, h, m, s, ms) {
+                return (h.length < 2 ? "0" + h : h) + ":" + m + ":" + s + "." + (ms + "000").slice(0, 3);
+              });
               return "WEBVTT\n\n" + bodySrt;
             }
             return "WEBVTT\n\n" + txt;
@@ -7132,9 +7188,32 @@
                     var trimmed = String(txt || "").trim();
                     if (!trimmed) return null;
                     if (trimmed.indexOf("#EXTM3U") === 0) {
-                      var segs = self.parseMediaPlaylist(trimmed, cand.url).segments || [];
+                      var segs = (self.parseMediaPlaylist(trimmed, cand.url).segments || []).slice(0, 400);
                       if (!segs.length) return null;
-                      return self._fetchWithRetry(segs[0], {}, 1).then(function (sr) { return sr.text(); });
+                      var seenCues = {};
+                      var merged = ["WEBVTT", ""];
+                      return segs.reduce(function (sc, segUrl) {
+                        return sc.then(function () {
+                          return self._fetchWithRetry(segUrl, {}, 1)
+                            .then(function (sr) { return sr.text(); })
+                            .then(function (segTxt) {
+                              var norm = self.convertToWebVtt(segTxt, segUrl);
+                              if (!norm) return;
+                              var body = norm.replace(/^WEBVTT[^\n]*\n+/i, "").trim();
+                              if (!body) return;
+                              body.split(/\n{2,}/).forEach(function (blk) {
+                                var b = blk.trim();
+                                if (!b || /^(NOTE|STYLE|REGION)\b/i.test(b) || seenCues[b]) return;
+                                seenCues[b] = true;
+                                merged.push(b);
+                                merged.push("");
+                              });
+                            })
+                            .catch(function () {});
+                        });
+                      }, Promise.resolve()).then(function () {
+                        return merged.length > 2 ? merged.join("\n") : null;
+                      });
                     }
                     return trimmed;
                   })
@@ -7166,11 +7245,22 @@
             var self = this;
             this.revokeOfflineSubs();
             if (!video) return Promise.resolve([]);
+            // Remove any stale dead <track> nodes without a real src so textTracks indices stay 1:1 with offline tracks
+            try {
+              if (typeof video.querySelectorAll === "function") {
+                video.querySelectorAll("track").forEach(function (oldEl) {
+                  var rawSrc = oldEl && oldEl.getAttribute ? String(oldEl.getAttribute("src") || "").trim() : "";
+                  if (!rawSrc || (oldEl.getAttribute && oldEl.getAttribute("data-omni-offline-sub") === "1")) {
+                    if (oldEl.parentNode) oldEl.parentNode.removeChild(oldEl);
+                  }
+                });
+              }
+            } catch (_clrErr) {}
             var metaList = (srv && Array.isArray(srv.subtitles) && srv.subtitles.length)
               ? srv.subtitles
               : (resolved && Array.isArray(resolved.subtitles) ? resolved.subtitles : []);
             var loadMetaFallback = function () {
-              if (metaList.length) return Promise.resolve(metaList);
+              if (metaList.length && metaList.some(function (t) { return t && t.file; })) return Promise.resolve(metaList);
               if (resolved && resolved.backend === "idb") {
                 return self.idbGetChunk(resolved.chunkPrefix + "meta.json")
                   .then(function (m) {
@@ -7191,14 +7281,18 @@
             };
             return loadMetaFallback().then(function (tracksMeta) {
               var cleanMeta = (Array.isArray(tracksMeta) ? tracksMeta : []).filter(function (t) { return t && t.file; });
+              var hlsRef = self._playingHls || null;
+              var hasEmbedded = Boolean(hlsRef && Array.isArray(hlsRef.subtitleTracks) && hlsRef.subtitleTracks.length > 0);
               if (!cleanMeta.length) {
-                self._offlineSubState = { hasSubs: false, enabled: false, trackIdx: 0, tracks: [] };
+                self._offlineSubState = { hasSubs: hasEmbedded, enabled: Boolean(hasEmbedded && !(playerState && playerState.ccEnabled === false)), trackIdx: 0, tracks: [] };
                 if (srv) srv.subtitles = [];
+                self._syncOfflineSubControls(hasEmbedded, self._offlineSubState.enabled, hasEmbedded ? "Embedded" : "");
                 return [];
               }
               var ccOn = !(playerState && playerState.ccEnabled === false);
               var selIdx = Math.min(Math.max(0, Number((playerState && playerState.selectedTrackIdx) || 0)), cleanMeta.length - 1);
               var attached = [];
+              var trackEls = [];
               return cleanMeta.reduce(function (chain, tr, idx) {
                 return chain.then(function () {
                   var readProm = resolved.backend === "idb"
@@ -7219,8 +7313,16 @@
                     trackEl.srclang = String(tr.lang || "en");
                     trackEl.src = blobUrl;
                     if (trackEl.setAttribute) trackEl.setAttribute("data-omni-offline-sub", "1");
-                    if (idx === selIdx && ccOn) trackEl.default = true;
+                    var myIdx = attached.length;
+                    if (myIdx === selIdx && ccOn) trackEl.default = true;
+                    if (typeof trackEl.addEventListener === "function") {
+                      trackEl.addEventListener("load", function () {
+                        var cur = self._offlineSubState;
+                        if (self._playing && cur && cur.hasSubs) self._applyOfflineSubModes(video, cur.enabled, cur.trackIdx);
+                      });
+                    }
                     video.appendChild(trackEl);
+                    trackEls.push(trackEl);
                     attached.push({
                       id: tr.id || ("sub_" + idx),
                       label: trackEl.label,
@@ -7233,14 +7335,32 @@
                   }).catch(function () {});
                 });
               }, Promise.resolve()).then(function () {
+                self._activeSubTrackEls = trackEls;
                 if (srv) srv.subtitles = attached;
-                var tt = video.textTracks;
-                if (tt && typeof tt.length === "number") {
-                  for (var ti = 0; ti < tt.length; ti++) {
-                    tt[ti].mode = (ccOn && ti === selIdx) ? "showing" : "hidden";
-                  }
+                var finalIdx = attached.length ? Math.min(selIdx, attached.length - 1) : 0;
+                var hlsNow = self._playingHls || null;
+                var embeddedNow = Boolean(hlsNow && Array.isArray(hlsNow.subtitleTracks) && hlsNow.subtitleTracks.length > 0);
+                var hasAny = attached.length > 0 || embeddedNow;
+                var isOn = Boolean(ccOn && hasAny);
+                self._offlineSubState = { hasSubs: hasAny, enabled: isOn, trackIdx: finalIdx, tracks: attached };
+                if (playerState) {
+                  playerState.ccEnabled = isOn;
+                  playerState.selectedTrackIdx = finalIdx;
                 }
-                self._offlineSubState = { hasSubs: attached.length > 0, enabled: Boolean(ccOn && attached.length > 0), trackIdx: selIdx, tracks: attached };
+                if (hlsNow && embeddedNow && "subtitleTrack" in hlsNow) {
+                  try { hlsNow.subtitleTrack = isOn ? finalIdx : -1; } catch (_he) {}
+                }
+                self._applyOfflineSubModes(video, isOn, finalIdx);
+                if (typeof video.addEventListener === "function" && (!video.getAttribute || video.getAttribute("data-omni-sub-meta") !== "1")) {
+                  if (typeof video.setAttribute === "function") video.setAttribute("data-omni-sub-meta", "1");
+                  video.addEventListener("loadedmetadata", function () {
+                    var cur = self._offlineSubState;
+                    if (self._playing && cur && cur.hasSubs) {
+                      self._applyOfflineSubModes(video, cur.enabled, cur.trackIdx);
+                    }
+                  });
+                }
+                self._syncOfflineSubControls(hasAny, isOn, attached[finalIdx] ? attached[finalIdx].label : (embeddedNow ? "Embedded" : ""));
                 return attached;
               });
             });
@@ -7248,28 +7368,25 @@
           toggleOfflineSubtitles: function (video, forceEnable, trackIdx) {
             var st = this._offlineSubState || { hasSubs: false, enabled: false, trackIdx: 0, tracks: [] };
             var v = video || (doc && doc.getElementById("watch-video"));
-            if (!st.hasSubs) {
+            var hls = this._playingHls || null;
+            var hasEmbedded = Boolean(hls && Array.isArray(hls.subtitleTracks) && hls.subtitleTracks.length > 0);
+            if (!st.hasSubs && !hasEmbedded) {
               this.showSubNotice("No offline SUB saved");
+              this._syncOfflineSubControls(false, false, "");
               return { ok: false, reason: "no_offline_sub", enabled: false };
             }
+            var maxCount = Math.max(st.tracks.length, hasEmbedded ? hls.subtitleTracks.length : 0, 1);
             var nextOn = typeof forceEnable === "boolean" ? forceEnable : !st.enabled;
-            var nextIdx = typeof trackIdx === "number" ? Math.max(0, Math.min(trackIdx, st.tracks.length - 1)) : st.trackIdx;
+            var nextIdx = typeof trackIdx === "number" ? Math.max(0, Math.min(trackIdx, maxCount - 1)) : st.trackIdx;
+            st.hasSubs = true;
             st.enabled = nextOn;
             st.trackIdx = nextIdx;
             this._offlineSubState = st;
-            var hls = this._playingHls || null;
             if (hls && "subtitleTrack" in hls) {
               try { hls.subtitleTrack = nextOn ? nextIdx : -1; } catch (_e) {}
             }
-            if (v && v.textTracks && typeof v.textTracks.length === "number") {
-              for (var i = 0; i < v.textTracks.length; i++) {
-                v.textTracks[i].mode = (nextOn && i === nextIdx) ? "showing" : "hidden";
-              }
-            }
-            var ccBtn = doc && doc.getElementById("ctrl-cc-btn");
-            if (ccBtn && ccBtn.classList) ccBtn.classList.toggle("active", nextOn);
-            var ppVal = doc && doc.getElementById("pp-val-captions");
-            if (ppVal) ppVal.textContent = nextOn ? (st.tracks[nextIdx] ? st.tracks[nextIdx].label : "ON") : "OFF";
+            this._applyOfflineSubModes(v, nextOn, nextIdx);
+            this._syncOfflineSubControls(true, nextOn, st.tracks[nextIdx] ? st.tracks[nextIdx].label : (hasEmbedded ? "Embedded" : "ON"));
             return { ok: true, enabled: nextOn, trackIdx: nextIdx };
           },
           _bindOfflineCcInterceptor: function () {
@@ -8005,13 +8122,12 @@
             var ui = (win.OmniDBCache && typeof win.OmniDBCache.readUiState === "function") ? win.OmniDBCache.readUiState() : null;
             if (ui && typeof ui === "object") {
               if (ui.domain === "anime" || ui.domain === "movies") stateObj.domain = ui.domain;
-              if (ui.tab && ["dashboard", "watchlist", "discover", "together", "hub", "health"].indexOf(ui.tab) >= 0) {
-                stateObj.tab = ui.tab;
-              }
               if (typeof ui.watchlistFilter === "string" && ui.watchlistFilter) {
                 stateObj.watchlistFilter = ui.watchlistFilter;
               }
             }
+            // Always land on Dashboard on cold boot (background/minimize resume never calls hydrateColdStart)
+            stateObj.tab = "dashboard";
             // Hide Capacitor SplashScreen immediately after local mount (never block on network)
             try {
               var sp = win.Capacitor && win.Capacitor.Plugins && win.Capacitor.Plugins.SplashScreen;
@@ -8698,10 +8814,10 @@
                 var c = list[i++];
                 return self._fetchWithRetry(c.url, {}, 1).then(function (r) {
                   var ct = String((r.headers && r.headers.get && r.headers.get("content-type")) || "").toLowerCase();
-                  if (ct.indexOf("video/mp4") >= 0) return { url: c.url, format: "mp4", referer: c.referer, origin: c.origin, subtitles: metaSubs };
+                  if (ct.indexOf("video/mp4") >= 0) return { url: c.url, format: "mp4", referer: c.referer, origin: c.origin, subtitles: (Array.isArray(c.subtitles) && c.subtitles.length) ? c.subtitles : metaSubs };
                   return r.text().then(function (txt) {
                     if (txt && txt.trim().indexOf("#EXTM3U") === 0) {
-                      return { url: c.url, format: "hls", manifestText: txt, referer: c.referer, origin: c.origin, subtitles: metaSubs };
+                      return { url: c.url, format: "hls", manifestText: txt, referer: c.referer, origin: c.origin, subtitles: (Array.isArray(c.subtitles) && c.subtitles.length) ? c.subtitles : metaSubs };
                     }
                     return next();
                   });
@@ -8720,7 +8836,7 @@
                   var rSrvs = (res && Array.isArray(res.servers)) ? res.servers : [];
                   rSrvs.forEach(function (s) {
                     if (!s || !s.stream_url) return;
-                    if (s.playback_mode === "hls" || s.playback_mode === "mp4") extra.push({ url: s.stream_url, mode: s.playback_mode, referer: s.referer || "", origin: s.origin || "" });
+                    if (s.playback_mode === "hls" || s.playback_mode === "mp4") extra.push({ url: s.stream_url, mode: s.playback_mode, referer: s.referer || "", origin: s.origin || "", subtitles: (Array.isArray(s.subtitles) && s.subtitles.length) ? s.subtitles : metaSubs });
                   });
                   return testCandidates(extra);
                 }).catch(function () { return null; });
@@ -9345,6 +9461,18 @@
                   if (typeof applySeekAndPlay === "function") applySeekAndPlay();
                 });
               }
+              if (win.Hls.Events && win.Hls.Events.SUBTITLE_TRACKS_UPDATED) {
+                hls.on(win.Hls.Events.SUBTITLE_TRACKS_UPDATED, function (_ev, data) {
+                  var eTracks = (data && Array.isArray(data.subtitleTracks)) ? data.subtitleTracks : [];
+                  if (eTracks.length && self._offlineSubState && !self._offlineSubState.tracks.length) {
+                    var on = !(playerState && playerState.ccEnabled === false);
+                    self._offlineSubState.hasSubs = true;
+                    self._offlineSubState.enabled = on;
+                    try { hls.subtitleTrack = on ? 0 : -1; } catch (_se) {}
+                    self._syncOfflineSubControls(true, on, (eTracks[0] && eTracks[0].name) || "Embedded");
+                  }
+                });
+              }
               if (win.Hls.Events && win.Hls.Events.ERROR) {
                 hls.on(win.Hls.Events.ERROR, function (_ev, errData) {
                   if (!errData || !errData.fatal) return;
@@ -9363,6 +9491,7 @@
               showErr("Legacy offline format (v" + (srv.formatVersion || 1) + ") — tap Delete & Re-download.");
               return true;
             }
+            if (!self._playing) self._playing = self._sanitizeRecord(srv);
             this._bindOfflineCcInterceptor();
             // SINGLE Zero-Network Virtual-Origin OfflineHlsLoader path (ZERO 127.0.0.1, XHR, fetch, blob:, or _capacitor_file_)
             void self.resolveOfflineEpisodeSource(srv)
@@ -18656,7 +18785,8 @@
             var prox = Boolean(isProxyFn && isProxyFn());
             return (activeSrv.subtitles || [])
               .map(function (tr, idx) {
-                var rawUrl = String(tr.url || "");
+                var rawUrl = String((tr && tr.url) || "").trim();
+                if (!rawUrl) return "";
                 var src = (prox && !/^(blob:|data:)/i.test(rawUrl)) ? buildProxiedFn(rawUrl, activeSrv.referer, activeSrv.origin) : rawUrl;
                 return '<track kind="subtitles" label="' + esc(tr.label) + '" srclang="' + esc(tr.lang) + '" src="' + esc(src) + '" ' + (idx === p.selectedTrackIdx && p.ccEnabled ? "default" : "") + " />";
               })
