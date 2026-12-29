@@ -468,13 +468,7 @@ export function buildMobileHtml(rawHtml) {
     'player-top-overlay fullscreen title & exit'
   );
 
-  html = replaceOnce(
-    html,
-    '                            <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>',
-    '                            <button id="ctrl-audio-btn" type="button" class="ctrl-btn ${((data?.available_audio_types || []).length > 1) ? "active" : ""}" aria-label="Toggle SUB or DUB" title="Toggle SUB / DUB">${esc((p.audioType || "sub").toUpperCase())}</button>\n' +
-      '                            <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>',
-    'ctrl-audio-btn in player-controls-bar'
-  );
+  // Bottom control bar keeps Mute, CC, Settings gear, and Fullscreen (no duplicate DUB/SUB button)
 
   // 7. Bind Mobile connection controls inside openProxyModal()
   html = replaceOnce(

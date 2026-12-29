@@ -2802,7 +2802,7 @@ test('Real Chrome mobile portrait E2E: true edge-to-edge CSS Landscape Fullscree
         const video = document.getElementById('watch-video');
         const controlIds = [
           'player-center-play', 'player-overlay-prev-ep', 'player-overlay-next-ep',
-          'player-controls-bar', 'seek-slider', 'ctrl-back10-btn', 'ctrl-fwd10-btn',
+          'player-controls-bar', 'seek-slider', 'time-readout', 'ctrl-mute-btn',
           'ctrl-cc-btn', 'ctrl-settings-btn', 'ctrl-fs-btn', 'ctrl-lock-btn'
         ];
         const controlsInside = controlIds.every((id) => insideViewport(rectOf(document.getElementById(id))));
@@ -9588,6 +9588,81 @@ test('v1.4.25 Admin System: Cloudflare Worker Usage card, zero Taste toast, and 
   assert.equal(tasteCalls, 1, 'First click/watch on Naruto must trigger refreshUserTasteForAnime');
   assert.equal(te.triggerWatchRefresh({ title: 'Naruto', genres: ['Action'] }, mockRpc), false, 'Rapid repeat click must respect cooldown');
   assert.equal(tasteCalls, 1);
+});
+
+test('v1.4.26 Player control bar cleanup & OP/ED skip sanity guards (upstream [start,end] arrays)', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const mobileHtml = fs.readFileSync(path.join(ROOT, 'mobile', 'www', 'index.html'), 'utf8');
+
+  // 1. Removed center Play/Pause ripple text banner and bottom-bar buttons
+  assert.ok(!html.includes('showStageRipple("center", "▶ Play")'));
+  assert.ok(!html.includes('showStageRipple("center", "❚❚ Pause")'));
+  [
+    'id="ctrl-play-btn"',
+    'id="ctrl-back10-btn"',
+    'id="ctrl-fwd10-btn"',
+    'id="ctrl-vol-down"',
+    'id="volume-slider"',
+    'id="ctrl-vol-up"',
+    'id="ctrl-audio-btn"',
+  ].forEach((removed) => {
+    assert.ok(!html.includes(removed), `Removed button must be absent from Index.html: ${removed}`);
+    assert.ok(!mobileHtml.includes(removed), `Removed button must be absent from mobile/www/index.html: ${removed}`);
+  });
+
+  // 2. Kept controls remain present
+  [
+    'id="time-readout"',
+    'id="ctrl-mute-btn"',
+    'id="ctrl-cc-btn"',
+    'id="ctrl-settings-btn"',
+    'id="ctrl-fs-btn"',
+    'id="ctrl-lock-btn"',
+  ].forEach((kept) => {
+    assert.ok(html.includes(kept), `Kept control must remain in Index.html: ${kept}`);
+    assert.ok(mobileHtml.includes(kept), `Kept control must remain in mobile/www/index.html: ${kept}`);
+  });
+
+  // 3. PlayerPro skip sanity guards + upstream [start, end] array normalization
+  const sprintMatch = html.match(/<script\s+id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const sWin = {
+    document: { getElementById: () => null, querySelector: () => null, querySelectorAll: () => [], addEventListener() {}, body: { appendChild() {}, querySelectorAll: () => [] } },
+    localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, v); }, removeItem(k) { this._m.delete(k); } },
+    navigator: { onLine: true, userAgent: 'Android' },
+    addEventListener() {},
+  };
+  sWin.window = sWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: sWin, document: sWin.document, localStorage: sWin.localStorage, navigator: sWin.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  const pp = sWin.OmniverseSprintModules.PlayerPro;
+
+  // Valid formats
+  assert.equal(pp.sanitizeSkipInterval([85, 175], 1440).start, 85);
+  assert.equal(pp.sanitizeSkipInterval([85, 175], 1440).end, 175);
+  assert.equal(pp.sanitizeSkipInterval({ start: 1320, end: 1410 }, 1440).end, 1410);
+  assert.equal(pp.sanitizeSkipInterval({ startTime: 90, endTime: 180 }, 1440).start, 90);
+  assert.equal(pp.sanitizeSkipInterval([1350, 1441], 1440).end, 1440, 'Clamps end within 2s tolerance');
+
+  // Invalid / bogus intervals rejected
+  assert.equal(pp.sanitizeSkipInterval([-5, 85], 1440), null, 'Negative start rejected');
+  assert.equal(pp.sanitizeSkipInterval([100, 90], 1440), null, 'Inverted range rejected');
+  assert.equal(pp.sanitizeSkipInterval([100, 105], 1440), null, 'Too-short (<10s) interval rejected');
+  assert.equal(pp.sanitizeSkipInterval([0, 900], 1440), null, 'Too-long (>210s) interval rejected');
+  assert.equal(pp.sanitizeSkipInterval([1400, 1500], 1440), null, 'Out-of-bounds end rejected');
+
+  // Upstream [start, end] array from Code.gs resolver takes priority over AniList/AniSkip fallback
+  let fetchCalled = 0;
+  sWin.fetch = () => { fetchCalled += 1; return Promise.reject(new Error('should not fetch')); };
+  const resolved = await pp.resolveSkipIntervals('My Hero Academia', 89, 1440, { intro: [82, 172], outro: [1310, 1400] });
+  assert.equal(resolved.op.start, 82);
+  assert.equal(resolved.op.end, 172);
+  assert.equal(resolved.ed.start, 1310);
+  assert.equal(resolved.ed.end, 1400);
+  assert.equal(fetchCalled, 0, 'Must prioritize upstream resolver arrays without external fallback fetch');
+  pp.stopSkipPoll();
 });
 
 

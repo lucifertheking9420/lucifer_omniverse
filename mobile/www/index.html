@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#000000" />
-    <script>window.__APP_WEB_VERSION__ = "1.4.25"; window.__APP_WEB_CODE__ = 49;</script>
+    <script>window.__APP_WEB_VERSION__ = "1.4.26"; window.__APP_WEB_CODE__ = 50;</script>
     <script>
       (function () {
         try {
@@ -13000,14 +13000,40 @@
             return SKIP_CACHE_PREFIX + norm + ":ep" + Math.max(1, Number(ep) || 1);
           }
 
-          function setSkipIntervals(slug, ep, intervals) {
+          function sanitizeSkipInterval(seg, duration) {
+            if (!seg) return null;
+            var s = NaN;
+            var e = NaN;
+            if (Array.isArray(seg) && seg.length >= 2) {
+              s = Number(seg[0]);
+              e = Number(seg[1]);
+            } else if (typeof seg === "object") {
+              s = Number(seg.start !== undefined ? seg.start : seg.startTime);
+              e = Number(seg.end !== undefined ? seg.end : seg.endTime);
+            }
+            if (!isFinite(s) || !isFinite(e) || s < 0 || e <= s) return null;
+            var span = e - s;
+            if (span < 10 || span > 210) return null;
+            var dur = (duration !== undefined && duration !== null && isFinite(Number(duration)) && Number(duration) > 0) ? Number(duration) : 0;
+            if (dur > 0) {
+              if (s >= dur) return null;
+              if (e > dur + 2) return null;
+              if (e > dur) e = dur;
+              if (e - s < 10) return null;
+            }
+            return { start: s, end: e };
+          }
+
+          function setSkipIntervals(slug, ep, intervals, duration) {
             var key = skipKey(slug, ep);
+            var cleanOp = sanitizeSkipInterval(intervals && intervals.op, duration);
+            var cleanEd = sanitizeSkipInterval(intervals && intervals.ed, duration);
             var clean = {
-              op: (intervals && intervals.op && intervals.op.end > intervals.op.start) ? { start: Number(intervals.op.start), end: Number(intervals.op.end) } : null,
-              ed: (intervals && intervals.ed && intervals.ed.end > intervals.ed.start) ? { start: Number(intervals.ed.start), end: Number(intervals.ed.end) } : null,
+              op: cleanOp,
+              ed: cleanEd,
               malId: Number((intervals && intervals.malId) || 0),
               localEp: Number((intervals && intervals.localEp) || 0),
-              status: (intervals && intervals.status) || ((intervals && (intervals.op || intervals.ed)) ? "found" : "none"),
+              status: (intervals && intervals.status) || ((cleanOp || cleanEd) ? "found" : "none"),
               reason: String((intervals && intervals.reason) || ""),
               savedAt: Date.now(),
             };
@@ -13088,10 +13114,10 @@
             if (!iv || (!iv.op && !iv.ed)) return 0;
             var count = 0;
             [["op", "intro"], ["ed", "outro"]].forEach(function (pair) {
-              var seg = iv[pair[0]];
-              if (!seg || !isFinite(seg.start) || !isFinite(seg.end) || seg.end <= seg.start) return;
-              var leftPct = Math.max(0, Math.min(100, (Number(seg.start) / dur) * 100));
-              var rightPct = Math.max(leftPct, Math.min(100, (Number(seg.end) / dur) * 100));
+              var seg = sanitizeSkipInterval(iv[pair[0]], dur);
+              if (!seg) return;
+              var leftPct = Math.max(0, Math.min(100, (seg.start / dur) * 100));
+              var rightPct = Math.max(leftPct, Math.min(100, (seg.end / dur) * 100));
               var widthPct = rightPct - leftPct;
               if (widthPct <= 0.1 || !doc.createElement) return;
               var mk = doc.createElement("div");
@@ -13134,14 +13160,25 @@
             if (!cleanTitle) return Promise.resolve(null);
             var key = skipKey(cleanTitle, epNum);
 
-            // 1. Direct embedded chapter/skip hints from stream or Apps Script resolver
+            // 1. Direct upstream/resolver skip hints FIRST (supports [start, end] arrays, {start,end}, {startTime,endTime})
             var h = hintObj && typeof hintObj === "object" ? hintObj : null;
             var hSegs = (h && h.skipSegments && typeof h.skipSegments === "object") ? h.skipSegments : null;
-            var hSrv0 = (h && Array.isArray(h.servers) && h.servers[0]) ? h.servers[0] : null;
-            var hIntro = (h && (h.intro || h.op)) || (hSegs && hSegs.intro) || (hSrv0 && (hSrv0.intro || hSrv0.op)) || null;
-            var hOutro = (h && (h.outro || h.ed)) || (hSegs && hSegs.outro) || (hSrv0 && (hSrv0.outro || hSrv0.ed)) || null;
-            if ((hIntro && hIntro.end > hIntro.start) || (hOutro && hOutro.end > hOutro.start)) {
-              var savedHint = setSkipIntervals(cleanTitle, epNum, { op: hIntro || null, ed: hOutro || null, status: "found", reason: "stream_chapters" });
+            var hSkip = (h && h.skip_times && typeof h.skip_times === "object") ? h.skip_times : null;
+            var hChap = (h && h.chapters && typeof h.chapters === "object") ? h.chapters : null;
+            var rawIntro = (h && (h.intro || h.op)) || (hSegs && hSegs.intro) || (hSkip && (hSkip.intro || hSkip.op)) || (hChap && (hChap.intro || hChap.op)) || null;
+            var rawOutro = (h && (h.outro || h.ed)) || (hSegs && hSegs.outro) || (hSkip && (hSkip.outro || hSkip.ed)) || (hChap && (hChap.outro || hChap.ed)) || null;
+            if ((!rawIntro || !rawOutro) && h && Array.isArray(h.servers)) {
+              for (var si = 0; si < h.servers.length; si++) {
+                var srvObj = h.servers[si];
+                if (!srvObj) continue;
+                if (!rawIntro && (srvObj.intro || srvObj.op)) rawIntro = srvObj.intro || srvObj.op;
+                if (!rawOutro && (srvObj.outro || srvObj.ed)) rawOutro = srvObj.outro || srvObj.ed;
+              }
+            }
+            var hIntro = sanitizeSkipInterval(rawIntro, duration);
+            var hOutro = sanitizeSkipInterval(rawOutro, duration);
+            if (hIntro || hOutro) {
+              var savedHint = setSkipIntervals(cleanTitle, epNum, { op: hIntro, ed: hOutro, status: "found", reason: "stream_chapters" }, duration);
               syncSkipSegments(_activePlayerObj, savedHint);
               logSkip('Loaded embedded skip intervals for "' + cleanTitle + '" Ep ' + epNum, savedHint);
               refreshSkipUi();
@@ -13187,12 +13224,16 @@
               .then(function (j) {
                 var media = (j && j.data && j.data.Page && Array.isArray(j.data.Page.media)) ? j.data.Page.media : [];
                 var baseLower = cleanTitle.toLowerCase();
+                var spinRe = /\b(?:vigilantes|chibi|junior|mini|sd|specials?|ova|recap|memories)\b/i;
                 var filtered = media.filter(function (m) {
                   var en = String((m && m.title && m.title.english) || "").toLowerCase();
                   var ro = String((m && m.title && m.title.romaji) || "").toLowerCase();
+                  if ((en && spinRe.test(en)) || (ro && spinRe.test(ro))) return false;
                   return (en && en.indexOf(baseLower) >= 0) || (ro && ro.indexOf(baseLower) >= 0);
                 });
-                var pool = filtered.length ? filtered : media;
+                var pool = (filtered.length ? filtered : media).slice().sort(function (a, b) {
+                  return (Number(a && a.seasonYear) || 9999) - (Number(b && b.seasonYear) || 9999);
+                });
                 var mapped = resolveSeasonEpisode(pool, epNum);
                 if (!mapped || !mapped.malId) {
                   var missMap = setSkipIntervals(cleanTitle, epNum, { op: null, ed: null, status: "none", reason: "no_mal_match" });
@@ -13277,7 +13318,7 @@
             for (var i = 0; i < kinds.length; i++) {
               var k = kinds[i][0];
               var lbl = kinds[i][1];
-              var winRange = iv[k];
+              var winRange = sanitizeSkipInterval(iv[k], video.duration);
               if (!winRange) continue;
               if (cur >= winRange.start && cur < winRange.end - 1) {
                 var onceKey = skipKey(slug, ep) + ":" + k;
@@ -13652,6 +13693,7 @@
             checkAutoSkip: checkAutoSkip,
             renderSeekMarkers: renderSeekMarkers,
             syncSkipSegments: syncSkipSegments,
+            sanitizeSkipInterval: sanitizeSkipInterval,
             stopSkipPoll: stopSkipPoll,
             enhanceSettingsDrawer: enhanceSettingsDrawer,
             attachHold2x: attachHold2x,
@@ -25409,7 +25451,6 @@
             const video = videoEl || document.getElementById("watch-video");
             if (!video) return;
             if (video.paused || video.ended) {
-              if (showFeedback) this.showStageRipple("center", "▶ Play");
               const p = video.play();
               this.syncFromVideo(video);
               PlayerOverlayTimer.onPlaybackStateChange(video);
@@ -25424,7 +25465,6 @@
               }
             } else {
               video.pause();
-              if (showFeedback) this.showStageRipple("center", "❚❚ Pause");
               this.syncFromVideo(video);
               PlayerOverlayTimer.onPlaybackStateChange(video);
             }
@@ -26973,17 +27013,10 @@
                         </div>
                         <div class="controls-row">
                           <div class="controls-left">
-                            <button id="ctrl-play-btn" type="button" class="ctrl-btn">${p.playing ? "Pause" : "Play"}</button>
-                            <button id="ctrl-back10-btn" type="button" class="ctrl-btn ctrl-seek-step ctrl-desktop-only" aria-label="Rewind 10 seconds">-10s</button>
-                            <button id="ctrl-fwd10-btn" type="button" class="ctrl-btn ctrl-seek-step ctrl-desktop-only" aria-label="Forward 10 seconds">+10s</button>
                             <span id="time-readout" class="time-readout">${PlayerControls.formatTime(p.currentTime)} / ${PlayerControls.formatTime(p.duration)}</span>
                           </div>
                           <div class="controls-right">
-                            <button id="ctrl-vol-down" type="button" class="ctrl-btn ctrl-desktop-only" title="Volume Down">Vol-</button>
                             <button id="ctrl-mute-btn" type="button" class="ctrl-btn" aria-label="Mute or Unmute">${p.muted || p.volume === 0 ? "Muted" : "Mute"}</button>
-                            <input id="volume-slider" class="volume-slider ctrl-desktop-only" type="range" min="0" max="1" step="0.05" value="${p.muted ? 0 : p.volume}" aria-label="Volume" />
-                            <button id="ctrl-vol-up" type="button" class="ctrl-btn ctrl-desktop-only" title="Volume Up">Vol+</button>
-                            <button id="ctrl-audio-btn" type="button" class="ctrl-btn ${((data?.available_audio_types || []).length > 1) ? "active" : ""}" aria-label="Toggle SUB or DUB" title="Toggle SUB / DUB">${esc((p.audioType || "sub").toUpperCase())}</button>
                             <button id="ctrl-cc-btn" type="button" class="ctrl-btn ${p.ccEnabled ? "active" : ""}">CC</button>
                             ${
                               (activeSrv.subtitles || []).length > 1
