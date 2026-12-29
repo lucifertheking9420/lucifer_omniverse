@@ -9293,6 +9293,153 @@ test('v1.4.23 Admin Command Center: compact Releases tab, WhatsApp-style live pr
   assert.equal(pingCalls, 2);
 });
 
+test('v1.4.24 Peek Watchlist 1-step back + wrap AND PlayerPro skipSegments timeline markers + Auto-Skip/Undo', async () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  assert.ok(html.includes('.seek-skip-marker.is-intro'));
+  assert.ok(html.includes('.seek-skip-marker.is-outro'));
+  assert.ok(html.includes('AdminConsole.handleBack(fromPopState)'));
+
+  // 1. AdminConsole Read-Only Peek 1-step back navigation & long tab wrap
+  const coreMatch = html.match(/<script\s+id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const histStack = [];
+  const overlayEl = {
+    innerHTML: '',
+    classList: { add() {}, remove() {}, toggle() {} },
+    querySelectorAll: () => [],
+  };
+  const cWin = {
+    document: {
+      hidden: false,
+      getElementById: (id) => (id === 'admin-console-overlay' ? overlayEl : null),
+      querySelectorAll: () => [],
+      addEventListener() {},
+    },
+    history: {
+      pushState: (st) => histStack.push(st),
+      back: () => histStack.pop(),
+      go: (n) => { for (let i = 0; i < Math.abs(n); i++) histStack.pop(); },
+    },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { onLine: true },
+    OmniDBCache: { getSync: () => null, getAsync: () => Promise.resolve(null), set: (k, d, t) => ({ savedAt: Date.now(), ttlMs: t, data: d }), hash: JSON.stringify, setHeaderSync() {} },
+    OmniverseSprintModules: { AppUpdater: { isAdminReleaseControlVisible: () => false } },
+    addEventListener() {},
+  };
+  cWin.window = cWin;
+  vm.runInNewContext(coreMatch[1], {
+    window: cWin, document: cWin.document, localStorage: cWin.localStorage, navigator: cWin.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+
+  const adm = cWin.OmniverseModules.AdminConsole;
+  adm.configure({
+    state: { currentUser: { gmail: 'owner@example.com', role: 'admin' } },
+    gasCall: (rpc) => rpc === 'peekUserWatchlist'
+      ? Promise.resolve({ ok: true, user: { gmail: 'longname@example.com', displayName: 'Long User' }, sheetName: 'Watchlist_VeryLongFriendSheetName_2026', records: [] })
+      : Promise.resolve({ ok: true, users: [], feedback: { items: [] }, liveActivity: { activity: [] } }),
+  });
+  adm.open('users');
+  assert.equal(histStack.at(-1)?.view, 'admin-console');
+  await adm.peekUser('longname@example.com', false);
+  assert.equal(adm.isPeekOpen(), true);
+  assert.equal(histStack.at(-1)?.view, 'admin-peek');
+  assert.ok(overlayEl.innerHTML.includes('overflow-wrap:anywhere;word-break:break-word;'), 'Long tab name must wrap cleanly');
+  assert.ok(overlayEl.innerHTML.includes('Watchlist_VeryLongFriendSheetName_2026'));
+
+  // Back #1 closes Read-Only Peek ONLY (keeps Admin Command Center open on Users & Access)
+  assert.equal(adm.handleBack(false), 'admin-peek');
+  assert.equal(adm.isPeekOpen(), false);
+  assert.equal(adm.isOpen(), true);
+  assert.equal(histStack.at(-1)?.view, 'admin-console');
+
+  // Back #2 closes Admin Command Center
+  assert.equal(adm.handleBack(false), 'admin-console');
+  assert.equal(adm.isOpen(), false);
+
+  // 2. PlayerPro skipSegments, seek bar percentage markers, Auto-Skip once + Undo + manual pill
+  const sprintMatch = html.match(/<script\s+id="omniverse-sprint-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const markers = [];
+  const railEl = {
+    children: markers,
+    querySelectorAll: () => markers.slice(),
+    appendChild: (el) => { el.parentNode = railEl; markers.push(el); },
+    removeChild: (el) => { const idx = markers.indexOf(el); if (idx >= 0) markers.splice(idx, 1); },
+  };
+  const pills = {};
+  const stageEl = {
+    appendChild: (el) => { el.parentNode = stageEl; pills[el.id] = el; },
+    removeChild: (el) => { delete pills[el.id]; },
+  };
+  const makeEl = (tag) => ({
+    tag, id: '', className: '', innerHTML: '', style: {}, attrs: {},
+    setAttribute(k, v) { this.attrs[k] = v; },
+    getAttribute(k) { return this.attrs[k]; },
+    addEventListener() {},
+  });
+  const sWin = {
+    document: {
+      getElementById: (id) => (id === 'pp-skip-pill' ? (pills['pp-skip-pill'] || null) : (id === 'pp-skip-undo-btn' ? { onclick: null } : (id === 'pp-skip-manual-btn' ? { onclick: null } : null))),
+      querySelector: (sel) => (sel.includes('seek-rail') ? railEl : (sel.includes('player-stage') ? stageEl : null)),
+      querySelectorAll: () => [],
+      createElement: makeEl,
+      addEventListener() {},
+      body: { appendChild() {}, querySelectorAll: () => [] },
+    },
+    localStorage: { _m: new Map(), getItem(k) { return this._m.get(k) ?? null; }, setItem(k, v) { this._m.set(k, v); }, removeItem(k) { this._m.delete(k); } },
+    navigator: { onLine: true, userAgent: 'Android' },
+    addEventListener() {},
+  };
+  sWin.window = sWin;
+  vm.runInNewContext(sprintMatch[1], {
+    window: sWin, document: sWin.document, localStorage: sWin.localStorage, navigator: sWin.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+
+  const pp = sWin.OmniverseSprintModules.PlayerPro;
+  const fakeVid = { currentTime: 0, duration: 1000, paused: false, setAttribute() {}, getAttribute() { return ''; }, addEventListener() {} };
+  const playerState = { title: 'Test Show', slug: 'test_show', episode: 3, data: { intro: { start: 100, end: 190 }, outro: { start: 850, end: 940 } } };
+  pp.attachVideo(fakeVid, playerState);
+  await new Promise((r) => setTimeout(r, 10));
+  assert.equal(playerState.skipSegments.intro.start, 100);
+  assert.equal(playerState.skipSegments.intro.end, 190);
+  assert.equal(playerState.skipSegments.outro.start, 850);
+  assert.equal(playerState.skipSegments.outro.end, 940);
+
+  // Seek bar markers positioned accurately in percent
+  const count = pp.renderSeekMarkers(fakeVid, 'Test Show', 3);
+  assert.equal(count, 2);
+  assert.equal(markers[0].className, 'seek-skip-marker is-intro');
+  assert.equal(markers[0].style.left, '10.00%');
+  assert.equal(markers[0].style.width, '9.00%');
+  assert.equal(markers[1].className, 'seek-skip-marker is-outro');
+  assert.equal(markers[1].style.left, '85.00%');
+  assert.equal(markers[1].style.width, '9.00%');
+
+  // Auto-Skip ON fires once and provides undoTo === segment.start
+  pp.setAutoSkip(true);
+  fakeVid.currentTime = 110;
+  const a1 = pp.checkAutoSkip(fakeVid, 'Test Show', 3);
+  assert.equal(a1.action, 'auto_skipped');
+  assert.equal(fakeVid.currentTime, 190);
+  assert.equal(a1.undoTo, 100);
+  assert.ok(pills['pp-skip-pill'] && pills['pp-skip-pill'].innerHTML.includes('Undo'));
+
+  // Auto-Skip OFF shows tappable Skip Outro pill
+  pp.setAutoSkip(false);
+  fakeVid.currentTime = 860;
+  const m1 = pp.checkAutoSkip(fakeVid, 'Test Show', 3);
+  assert.equal(m1.action, 'manual_prompt');
+  assert.ok(pills['pp-skip-pill'] && pills['pp-skip-pill'].innerHTML.includes('Skip Outro'));
+
+  // Leaving segment removes manual pill
+  fakeVid.currentTime = 500;
+  assert.equal(pp.checkAutoSkip(fakeVid, 'Test Show', 3), null);
+  assert.equal(pills['pp-skip-pill'], undefined);
+  pp.stopSkipPoll();
+});
+
 
 
 

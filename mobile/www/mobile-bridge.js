@@ -1256,7 +1256,7 @@
           return 'player';
         }
         if (typeof h.isAdminConsoleOpen === 'function' && h.isAdminConsoleOpen()) {
-          if (typeof h.closeAdminConsole === 'function') h.closeAdminConsole();
+          if (typeof h.closeAdminConsole === 'function') return h.closeAdminConsole() || 'admin-console';
           return 'admin-console';
         }
         if (global && global.OmniverseSprintModules && global.OmniverseSprintModules.WatchTogether && typeof global.OmniverseSprintModules.WatchTogether.isOpen === 'function' && global.OmniverseSprintModules.WatchTogether.isOpen()) {

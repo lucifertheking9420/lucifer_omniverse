@@ -3238,6 +3238,7 @@
         left: 0;
         top: 0;
         bottom: 0;
+        z-index: 0;
         background: rgba(148, 163, 184, 0.45);
       }
 
@@ -3246,7 +3247,27 @@
         left: 0;
         top: 0;
         bottom: 0;
+        z-index: 1;
         background: linear-gradient(90deg, var(--cyan), var(--indigo));
+      }
+
+      .seek-skip-marker {
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        z-index: 2;
+        border-radius: 2px;
+        pointer-events: none;
+      }
+
+      .seek-skip-marker.is-intro {
+        background: rgba(251, 191, 36, 0.88);
+        box-shadow: 0 0 6px rgba(251, 191, 36, 0.55);
+      }
+
+      .seek-skip-marker.is-outro {
+        background: rgba(167, 139, 250, 0.88);
+        box-shadow: 0 0 6px rgba(167, 139, 250, 0.55);
       }
 
       .seek-slider {
@@ -12642,8 +12663,13 @@
           var _skipIntervals = {};
           var _skipInFlight = {};
           var _skippedOnce = {};
+          var _skippedIds = typeof Set === "function" ? new Set() : null;
+          var _skipPollTimer = null;
+          var _activePlayerObj = null;
+          var _activeVideoEl = null;
           var _lastUndo = null;
           var _toastTimer = null;
+          var _pillMode = "";
           var _moBound = false;
           var _holdBound = false;
           var _lastMetaKey = "";
@@ -12857,30 +12883,123 @@
             });
           }
 
+          function syncSkipSegments(playerObj, iv) {
+            var segs = {
+              intro: (iv && iv.op && iv.op.end > iv.op.start) ? { start: Number(iv.op.start), end: Number(iv.op.end) } : null,
+              outro: (iv && iv.ed && iv.ed.end > iv.ed.start) ? { start: Number(iv.ed.start), end: Number(iv.ed.end) } : null,
+            };
+            var target = playerObj || _activePlayerObj;
+            if (target && typeof target === "object") {
+              target.skipSegments = segs;
+            }
+            return segs;
+          }
+
+          function renderSeekMarkers(video, slug, ep) {
+            if (!doc || typeof doc.querySelector !== "function") return 0;
+            var rail = doc.querySelector("#player-controls-bar .seek-rail") || doc.querySelector(".seek-rail");
+            if (!rail) return 0;
+            if (typeof rail.querySelectorAll === "function") {
+              rail.querySelectorAll(".seek-skip-marker").forEach(function (old) {
+                if (old && old.parentNode && typeof old.parentNode.removeChild === "function") old.parentNode.removeChild(old);
+              });
+            }
+            var v = video || _activeVideoEl || (doc.getElementById && doc.getElementById("watch-video"));
+            var dur = (v && isFinite(v.duration) && v.duration > 0) ? Number(v.duration) : 0;
+            if (!dur) return 0;
+            var meta = (slug && ep) ? { title: slug, episode: ep } : getActiveMeta();
+            var iv = meta.title ? getSkipIntervals(meta.title, meta.episode) : null;
+            if (!iv || (!iv.op && !iv.ed)) return 0;
+            var count = 0;
+            [["op", "intro"], ["ed", "outro"]].forEach(function (pair) {
+              var seg = iv[pair[0]];
+              if (!seg || !isFinite(seg.start) || !isFinite(seg.end) || seg.end <= seg.start) return;
+              var leftPct = Math.max(0, Math.min(100, (Number(seg.start) / dur) * 100));
+              var rightPct = Math.max(leftPct, Math.min(100, (Number(seg.end) / dur) * 100));
+              var widthPct = rightPct - leftPct;
+              if (widthPct <= 0.1 || !doc.createElement) return;
+              var mk = doc.createElement("div");
+              mk.className = "seek-skip-marker is-" + pair[1];
+              if (typeof mk.setAttribute === "function") mk.setAttribute("data-skip-kind", pair[1]);
+              if (mk.style) {
+                mk.style.left = leftPct.toFixed(2) + "%";
+                mk.style.width = widthPct.toFixed(2) + "%";
+              }
+              if (typeof rail.appendChild === "function") rail.appendChild(mk);
+              count += 1;
+            });
+            return count;
+          }
+
+          function stopSkipPoll() {
+            if (_skipPollTimer) {
+              clearInterval(_skipPollTimer);
+              _skipPollTimer = null;
+            }
+          }
+
+          function startSkipPoll() {
+            stopSkipPoll();
+            if (typeof setInterval !== "function") return;
+            _skipPollTimer = setInterval(function () {
+              var vid = (doc && doc.getElementById && doc.getElementById("watch-video")) || _activeVideoEl;
+              if (!vid) { stopSkipPoll(); return; }
+              var m = getActiveMeta();
+              if (!m.title) return;
+              renderSeekMarkers(vid, m.title, m.episode);
+              if (!vid.paused) checkAutoSkip(vid, m.title, m.episode);
+            }, 500);
+            if (_skipPollTimer && typeof _skipPollTimer.unref === "function") _skipPollTimer.unref();
+          }
+
           function resolveSkipIntervals(title, ep, duration, hintObj) {
             var epNum = Math.max(1, Math.floor(Number(ep) || 1));
             var cleanTitle = normalizeBaseTitle(title);
             if (!cleanTitle) return Promise.resolve(null);
             var key = skipKey(cleanTitle, epNum);
 
-            // 1. Direct embedded chapter/skip hints if provided
+            // 1. Direct embedded chapter/skip hints from stream or Apps Script resolver
             var h = hintObj && typeof hintObj === "object" ? hintObj : null;
-            if (h && ((h.intro && h.intro.end > h.intro.start) || (h.outro && h.outro.end > h.outro.start))) {
-              var savedHint = setSkipIntervals(cleanTitle, epNum, { op: h.intro || null, ed: h.outro || null, status: "found", reason: "stream_chapters" });
+            var hSegs = (h && h.skipSegments && typeof h.skipSegments === "object") ? h.skipSegments : null;
+            var hSrv0 = (h && Array.isArray(h.servers) && h.servers[0]) ? h.servers[0] : null;
+            var hIntro = (h && (h.intro || h.op)) || (hSegs && hSegs.intro) || (hSrv0 && (hSrv0.intro || hSrv0.op)) || null;
+            var hOutro = (h && (h.outro || h.ed)) || (hSegs && hSegs.outro) || (hSrv0 && (hSrv0.outro || hSrv0.ed)) || null;
+            if ((hIntro && hIntro.end > hIntro.start) || (hOutro && hOutro.end > hOutro.start)) {
+              var savedHint = setSkipIntervals(cleanTitle, epNum, { op: hIntro || null, ed: hOutro || null, status: "found", reason: "stream_chapters" });
+              syncSkipSegments(_activePlayerObj, savedHint);
               logSkip('Loaded embedded skip intervals for "' + cleanTitle + '" Ep ' + epNum, savedHint);
               refreshSkipUi();
+              renderSeekMarkers(_activeVideoEl, cleanTitle, epNum);
               return Promise.resolve(savedHint);
             }
 
             // 2. Cache hit (memory / IndexedDB)
             var cached = getSkipIntervals(cleanTitle, epNum);
             if (cached && (Date.now() - Number(cached.savedAt || 0) < (cached.status === "found" ? SKIP_FOUND_TTL_MS : SKIP_NONE_TTL_MS))) {
+              syncSkipSegments(_activePlayerObj, cached);
+              renderSeekMarkers(_activeVideoEl, cleanTitle, epNum);
               if (cached.status === "none") logSkip('Cached miss: no OP/ED intervals for "' + cleanTitle + '" Ep ' + epNum + (cached.reason ? (' (' + cached.reason + ')') : ''));
               return Promise.resolve(cached);
             }
 
             if (_skipInFlight[key]) return _skipInFlight[key];
             if (typeof fetch !== "function") return Promise.resolve(null);
+
+            // 2b. Direct MAL ID shortcut if resolver provided one
+            var directMal = Number((h && (h.mal_id || h.malId || h.idMal)) || 0);
+            if (directMal > 0) {
+              _skipInFlight[key] = fetchAniskip(directMal, epNum, duration).then(function (r) {
+                var saved = (r && (r.op || r.ed))
+                  ? setSkipIntervals(cleanTitle, epNum, { op: r.op, ed: r.ed, malId: directMal, localEp: epNum, status: "found", reason: "direct_mal" })
+                  : setSkipIntervals(cleanTitle, epNum, { op: null, ed: null, malId: directMal, localEp: epNum, status: "none", reason: "mal=" + directMal + " ep=" + epNum + " not_indexed" });
+                syncSkipSegments(_activePlayerObj, saved);
+                delete _skipInFlight[key];
+                refreshSkipUi();
+                renderSeekMarkers(_activeVideoEl, cleanTitle, epNum);
+                return saved;
+              }).catch(function () { delete _skipInFlight[key]; return null; });
+              return _skipInFlight[key];
+            }
 
             var gql = "query($s:String){Page(perPage:15){media(search:$s,type:ANIME,format:TV,sort:START_DATE){id idMal title{romaji english} episodes seasonYear}}}";
             _skipInFlight[key] = Promise.resolve(fetch("https://graphql.anilist.co", {
@@ -12931,11 +13050,20 @@
               })
               .then(function (finalVal) {
                 delete _skipInFlight[key];
+                syncSkipSegments(_activePlayerObj, finalVal);
                 refreshSkipUi();
+                renderSeekMarkers(_activeVideoEl, cleanTitle, epNum);
                 return finalVal;
               });
 
             return _skipInFlight[key];
+          }
+
+          function hideManualSkipPill() {
+            if (_pillMode !== "manual" || !doc || typeof doc.getElementById !== "function") return;
+            var el = doc.getElementById("pp-skip-pill");
+            if (el && el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el);
+            _pillMode = "";
           }
 
           function showSkipPill(label, undoFn, seekFn) {
@@ -12950,22 +13078,24 @@
             }
             if (_toastTimer) { clearTimeout(_toastTimer); _toastTimer = null; }
             if (undoFn) {
+              _pillMode = "undo";
               el.innerHTML = '<span>' + esc(label) + '</span><button id="pp-skip-undo-btn" type="button" class="pp-skip-undo">Undo</button>';
               var ub = doc.getElementById("pp-skip-undo-btn");
-              if (ub) ub.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); undoFn(); if (el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); };
-              _toastTimer = setTimeout(function () { if (el && el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); }, 4500);
+              if (ub) ub.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); _pillMode = ""; undoFn(); if (el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); };
+              _toastTimer = setTimeout(function () { _pillMode = ""; if (el && el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); }, 4500);
               if (_toastTimer && typeof _toastTimer.unref === "function") _toastTimer.unref();
             } else {
+              _pillMode = "manual";
               el.innerHTML = '<button id="pp-skip-manual-btn" type="button" class="pp-skip-undo" style="padding:3px 10px;">' + esc(label) + '</button>';
               var mb = doc.getElementById("pp-skip-manual-btn");
-              if (mb) mb.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); if (seekFn) seekFn(); };
+              if (mb) mb.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); _pillMode = ""; if (seekFn) seekFn(); if (el.parentNode && typeof el.parentNode.removeChild === "function") el.parentNode.removeChild(el); };
             }
           }
 
           function checkAutoSkip(video, slug, ep) {
             if (!video || !isFinite(video.currentTime)) return null;
             var iv = getSkipIntervals(slug, ep);
-            if (!iv || (!iv.op && !iv.ed)) return null;
+            if (!iv || (!iv.op && !iv.ed)) { hideManualSkipPill(); return null; }
             var cur = Number(video.currentTime);
             var kinds = [["op", "Intro"], ["ed", "Outro"]];
             for (var i = 0; i < kinds.length; i++) {
@@ -12973,22 +13103,27 @@
               var lbl = kinds[i][1];
               var winRange = iv[k];
               if (!winRange) continue;
-              if (cur >= winRange.start && cur < winRange.end - 1.5) {
+              if (cur >= winRange.start && cur < winRange.end - 1) {
                 var onceKey = skipKey(slug, ep) + ":" + k;
-                if (getAutoSkip() && !_skippedOnce[onceKey]) {
+                var alreadySkipped = _skippedIds ? _skippedIds.has(onceKey) : Boolean(_skippedOnce[onceKey]);
+                if (getAutoSkip() && !alreadySkipped) {
                   _skippedOnce[onceKey] = true;
-                  _lastUndo = { from: cur, to: winRange.end, kind: k };
+                  if (_skippedIds) _skippedIds.add(onceKey);
+                  var undoStart = Number(winRange.start);
+                  _lastUndo = { from: undoStart, to: winRange.end, kind: k };
                   video.currentTime = winRange.end;
-                  showSkipPill("Skipped " + lbl, function () { video.currentTime = cur; });
-                  return { action: "auto_skipped", kind: k, to: winRange.end };
+                  showSkipPill("Skipped " + lbl, function () { video.currentTime = undoStart; });
+                  return { action: "auto_skipped", kind: k, to: winRange.end, undoTo: undoStart };
                 }
                 showSkipPill("Skip " + lbl + " ▸", null, function () {
                   _skippedOnce[onceKey] = true;
+                  if (_skippedIds) _skippedIds.add(onceKey);
                   video.currentTime = winRange.end;
                 });
                 return { action: "manual_prompt", kind: k, to: winRange.end };
               }
             }
+            hideManualSkipPill();
             return null;
           }
 
@@ -13015,6 +13150,8 @@
 
           function attachVideo(video, playerObj) {
             if (!video) return;
+            _activeVideoEl = video;
+            _activePlayerObj = playerObj || null;
             var p = playerObj || {};
             var title = String(p.title || "").trim();
             var ep = Math.max(1, Number(p.episode) || 1);
@@ -13030,19 +13167,31 @@
             if (_lastMetaKey !== mKey && title) {
               _lastMetaKey = mKey;
               void resolveSkipIntervals(title, ep, video.duration || 0, p.data || null);
+            } else if (title) {
+              syncSkipSegments(p, getSkipIntervals(title, ep));
+              renderSeekMarkers(video, title, ep);
             }
+            startSkipPoll();
             if (typeof video.addEventListener === "function" && (!video.getAttribute || video.getAttribute("data-pp-tu") !== "1")) {
               if (typeof video.setAttribute === "function") video.setAttribute("data-pp-tu", "1");
               video.addEventListener("timeupdate", function () {
                 var m = getActiveMeta();
-                if (m.title) checkAutoSkip(video, m.title, m.episode);
+                if (m.title) {
+                  renderSeekMarkers(video, m.title, m.episode);
+                  checkAutoSkip(video, m.title, m.episode);
+                }
               });
               video.addEventListener("loadedmetadata", function () {
                 var m = getActiveMeta();
-                if (m.title && !getSkipIntervals(m.title, m.episode)) {
-                  void resolveSkipIntervals(m.title, m.episode, video.duration || 0, null);
+                if (m.title) {
+                  if (!getSkipIntervals(m.title, m.episode)) {
+                    void resolveSkipIntervals(m.title, m.episode, video.duration || 0, null);
+                  } else {
+                    renderSeekMarkers(video, m.title, m.episode);
+                  }
                 }
               });
+              video.addEventListener("ended", stopSkipPoll);
             }
           }
 
@@ -13322,6 +13471,9 @@
             getSkipIntervals: getSkipIntervals,
             resolveSkipIntervals: resolveSkipIntervals,
             checkAutoSkip: checkAutoSkip,
+            renderSeekMarkers: renderSeekMarkers,
+            syncSkipSegments: syncSkipSegments,
+            stopSkipPoll: stopSkipPoll,
             enhanceSettingsDrawer: enhanceSettingsDrawer,
             attachHold2x: attachHold2x,
             init: init,
@@ -19664,6 +19816,7 @@
           _badgeCheckedAt: 0,
           _diag: null,
           _peek: null,
+          _peekHistoryPushed: false,
           _peekCache: {},
           _peekWarming: false,
           _peekWarmGen: 0,
@@ -19914,14 +20067,41 @@
           },
           close: function (fromPopState) {
             var hadHist = this._historyPushed;
+            var hadPeekHist = this._peekHistoryPushed;
             this._historyPushed = false;
+            this._peekHistoryPushed = false;
             this._open = false;
             this._peek = null;
             var el = this.getOverlay();
             if (el) el.classList.add("hidden");
-            if (hadHist && !fromPopState) {
+            if ((hadHist || hadPeekHist) && !fromPopState) {
+              try {
+                if (win.history && typeof win.history.back === "function") {
+                  if (hadHist && hadPeekHist && typeof win.history.go === "function") win.history.go(-2);
+                  else win.history.back();
+                }
+              } catch (_hb) {}
+            }
+          },
+          isPeekOpen: function () { return Boolean(this._open && this._peek); },
+          closePeek: function (fromPopState) {
+            if (!this._peek) return false;
+            var hadPeekHist = this._peekHistoryPushed;
+            this._peekHistoryPushed = false;
+            this._peek = null;
+            this.render();
+            if (hadPeekHist && !fromPopState) {
               try { if (win.history && typeof win.history.back === "function") win.history.back(); } catch (_hb) {}
             }
+            return true;
+          },
+          handleBack: function (fromPopState) {
+            if (this._peek) {
+              this.closePeek(fromPopState);
+              return "admin-peek";
+            }
+            this.close(fromPopState);
+            return "admin-console";
           },
           _hydrateFromCache: function () {
             var c = win.OmniDBCache && typeof win.OmniDBCache.getSync === "function"
@@ -20081,6 +20261,14 @@
             var self = this;
             var em = String(gmail || "").trim().toLowerCase();
             if (!em) return Promise.resolve(null);
+            if (!this._peekHistoryPushed && !forceRefresh) {
+              try {
+                if (win.history && typeof win.history.pushState === "function") {
+                  win.history.pushState({ omniverseInternal: true, view: "admin-peek" }, "");
+                  this._peekHistoryPushed = true;
+                }
+              } catch (_pe) {}
+            }
             var callFn = this._hooks.gasCall;
             var mem = this._peekCache[em];
             if (!forceRefresh && mem && mem.data) {
@@ -20151,8 +20339,8 @@
               body +=
                 '<div class="admin-card">' +
                 '<div class="section-header" style="margin:0 0 8px;">' +
-                '<div><h3 style="margin:0;">' + esc(pu.displayName || pu.gmail) + ' — Read-Only Peek</h3>' +
-                '<div class="admin-user-sub">' + esc(pu.gmail || "") + ' • ' + esc(this._peek.sheetName || "") + ' (' + recs.length + ' titles)' + (this._peek._fromCache ? ' • Cached' : '') + '</div></div>' +
+                '<div style="flex:1;min-width:0;"><h3 style="margin:0;overflow-wrap:anywhere;word-break:break-word;">' + esc(pu.displayName || pu.gmail) + ' — Read-Only Peek</h3>' +
+                '<div class="admin-user-sub" style="overflow-wrap:anywhere;word-break:break-word;">' + esc(pu.gmail || "") + ' • ' + esc(this._peek.sheetName || "") + ' (' + recs.length + ' titles)' + (this._peek._fromCache ? ' • Cached' : '') + '</div></div>' +
                 '<div style="display:flex;gap:6px;flex-shrink:0;">' +
                 '<button id="adm-peek-refresh" type="button" class="btn-ghost" data-adm-peek-refresh="' + esc(pu.gmail || "") + '">↻ Refresh</button>' +
                 '<button id="adm-peek-back" type="button" class="btn-ghost">← Back</button></div></div>' +
@@ -20301,7 +20489,7 @@
             var refBtn = win.document.getElementById("adm-refresh-btn");
             if (refBtn) refBtn.onclick = function () { void self.refresh(); };
             var backPeek = win.document.getElementById("adm-peek-back");
-            if (backPeek) backPeek.onclick = function () { self._peek = null; self.render(); };
+            if (backPeek) backPeek.onclick = function () { self.closePeek(false); };
             var refPeek = win.document.getElementById("adm-peek-refresh");
             if (refPeek) refPeek.onclick = function () { void self.peekUser(refPeek.getAttribute("data-adm-peek-refresh"), true); };
             var previewLogin = win.document.getElementById("adm-preview-login");
@@ -21509,7 +21697,7 @@
 
         function applyBack(fromPopState = false) {
           if (AdminConsole.isOpen()) {
-            AdminConsole.close(fromPopState);
+            AdminConsole.handleBack(fromPopState);
             return;
           }
           if (state.proxyModalOpen) {

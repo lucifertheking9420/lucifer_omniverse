@@ -543,7 +543,7 @@ export function buildMobileHtml(rawHtml) {
       '              isPlayerOpen: () => state.player.open,\n' +
       '              closePlayer: () => closeWatchPlayer(false),\n' +
       '              isAdminConsoleOpen: () => typeof AdminConsole !== "undefined" && AdminConsole.isOpen(),\n' +
-      '              closeAdminConsole: () => { if (typeof AdminConsole !== "undefined") AdminConsole.close(); },\n' +
+      '              closeAdminConsole: () => { if (typeof AdminConsole !== "undefined") return (typeof AdminConsole.handleBack === "function" ? AdminConsole.handleBack(false) : (AdminConsole.close(), "admin-console")); },\n' +
       '              isOnboardingOpen: () => state.authGateMode === "onboarding",\n' +
       '              closeOnboarding: () => { if (typeof AuthGate !== "undefined") void AuthGate.showLogin(""); },\n' +
       '              isProxyModalOpen: () => state.proxyModalOpen,\n' +
