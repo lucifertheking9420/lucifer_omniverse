@@ -3597,6 +3597,26 @@
         gap: 6px;
         flex-wrap: wrap;
       }
+      .watch-autoskip-label {
+        display: inline-flex;
+        align-items: center;
+        gap: 5px;
+        padding: 4px 9px;
+        border-radius: 999px;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: rgba(15, 23, 42, 0.65);
+        color: #e2e8f0;
+        font-size: 11px;
+        font-weight: 700;
+        cursor: pointer;
+        user-select: none;
+        white-space: nowrap;
+      }
+      .watch-autoskip-label input {
+        margin: 0;
+        accent-color: var(--cyan, #22d3ee);
+        cursor: pointer;
+      }
 
       .server-pill {
         border-radius: 10px;
@@ -13429,16 +13449,12 @@
             var spdSec = doc.createElement("div");
             spdSec.className = "player-settings-row";
             spdSec.innerHTML =
-              '<button id="pp-row-speed" type="button" class="pp-yt-row"><span>Playback speed</span><span id="pp-val-speed" class="pp-yt-val">' + curRate + 'x • Skip ' + (skipOn ? "ON" : "OFF") + '</span></button>' +
+              '<button id="pp-row-speed" type="button" class="pp-yt-row"><span>Playback speed</span><span id="pp-val-speed" class="pp-yt-val">' + curRate + 'x</span></button>' +
               '<div id="pp-sub-speed" class="pp-yt-sub' + (_openSection === "speed" ? "" : " hidden") + '" style="flex-direction:column;gap:6px;">' +
                 '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
                 SPEEDS.map(function (spd) {
                   return '<button type="button" class="ctrl-btn ' + (curRate === spd ? "active" : "") + '" data-pp-speed="' + spd + '">' + spd + 'x</button>';
                 }).join("") +
-                '</div>' +
-                '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding-top:4px;border-top:1px solid rgba(148,163,184,0.18);">' +
-                  '<span style="font-size:11px;color:#cbd5e1;">Auto-Skip OP/ED</span>' +
-                  '<button id="pp-btn-autoskip" type="button" class="ctrl-btn ' + (skipOn ? "active" : "") + '">' + (skipOn ? "ON" : "OFF") + '</button>' +
                 '</div>' +
                 '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
                   '<button id="pp-manual-skip-op" type="button" class="ctrl-btn" ' + ((iv && iv.op) ? "" : "disabled") + '>' + ((iv && iv.op) ? ("Skip Intro (" + formatSec(iv.op.start) + "–" + formatSec(iv.op.end) + ")") : "Skip Intro") + '</button>' +
@@ -13556,7 +13572,7 @@
 
             var syncSpeedLabel = function () {
               var vl = doc.getElementById("pp-val-speed");
-              if (vl) vl.textContent = getCurrentPlaybackRate() + "x • Skip " + (getAutoSkip() ? "ON" : "OFF");
+              if (vl) vl.textContent = getCurrentPlaybackRate() + "x";
             };
 
             var rc = doc.getElementById("pp-row-captions");
@@ -13610,15 +13626,6 @@
                 syncSpeedLabel();
               };
             });
-
-            var askBtn = doc.getElementById("pp-btn-autoskip");
-            if (askBtn) askBtn.onclick = function (e) {
-              if (e && e.stopPropagation) e.stopPropagation();
-              var next = setAutoSkip(!getAutoSkip());
-              askBtn.textContent = next ? "ON" : "OFF";
-              if (askBtn.classList) askBtn.classList.toggle("active", next);
-              syncSpeedLabel();
-            };
 
             var opBtn = doc.getElementById("pp-manual-skip-op");
             if (opBtn) opBtn.onclick = function (e) {
@@ -15522,16 +15529,8 @@
                   activityDate: nowDate,
                 };
                 self._lastUndo = updEntry;
-                var label = info.autoTriggered ? "Auto-tracked" : "Marked watched";
-                var suffix = rec.status === "Completed" && prev.status !== "Completed" ? " (Completed)" : "";
-                deps.pushToast(
-                  "success",
-                  label + ": '" + rec.name + "' Ep " + rec.episode_watching_now + "/" + (rec.episodes_in_season || "?") + suffix,
-                  { onUndo: function () { return self.undoEntry(updEntry, deps); } }
-                );
-              } else if (info.autoTriggered) {
-                deps.pushToast("success", "Auto-tracked: '" + rec.name + "' Ep " + rec.episode_watching_now + " / " + rec.episodes_in_season);
               }
+              // Silent background auto-complete: no toast/banner popup
             } else {
               deps.pushToast("success", "Synced '" + rec.name + "' Ep " + rec.episode_watching_now + " / " + rec.episodes_in_season);
             }
@@ -25997,19 +25996,19 @@
             const p = state.player;
             if (!p.open || p.track85TriggeredEp === p.episode) return;
             const progressRatio = video.currentTime / video.duration;
-            if (progressRatio >= 0.85 && (this._isCurrentEpUntracked() || this._needsFinalCompletion())) {
+            const whMod = window.OmniverseSprintModules?.WatchHealth;
+            const whVerified = Boolean(whMod && typeof whMod.isEpisodeVerified === "function" && whMod.isEpisodeVerified(video.currentTime, video.duration));
+            if ((progressRatio >= 0.85 || whVerified) && (this._isCurrentEpUntracked() || this._needsFinalCompletion())) {
               p.track85TriggeredEp = p.episode;
               if (p.autoTrack85Enabled && AppConfig.FEATURES.AUTO_WATCH) {
                 void PlayerEngine.syncEpisodeToSheet({ autoTriggered: true });
-              } else if (this._isCurrentEpUntracked()) {
-                this._renderPrompt();
               }
             }
           },
           onEnded() {
             if (!AppConfig.FEATURES.AUTO_WATCH) return;
             const p = state.player;
-            if (!p.open || p.track85TriggeredEp === p.episode) return;
+            if (!p.open) return;
             if (this._isCurrentEpUntracked() || this._needsFinalCompletion()) {
               p.track85TriggeredEp = p.episode;
               void PlayerEngine.syncEpisodeToSheet({ autoTriggered: true });
@@ -26289,14 +26288,7 @@
             const curEp = p.episode;
             const rec = PlayerState.findSheetRecord();
             const isMovFilm = p.mediaType === "movie";
-            if (rec) {
-              const label = isMovFilm
-                ? (rec.status === "Completed" ? "✓ Watched in Sheet" : "✓ Mark Movie Watched")
-                : `✓ Mark Ep ${curEp} Watched • Sheet: ${rec.episode_watching_now}/${rec.episodes_in_season || "?"}`;
-              return `<button id="watch-mark-ep-btn" type="button" class="btn-chip btn-chip-emerald" ${p.savingToSheet ? "disabled" : ""}>
-                ${p.savingToSheet ? "Syncing Sheet..." : label}
-              </button>`;
-            }
+            if (rec) return "";
             return `<button id="watch-add-sheet-btn" type="button" class="btn-chip btn-chip-cyan" ${p.savingToSheet ? "disabled" : ""}>
               ${p.savingToSheet ? "Saving..." : isMovFilm ? "+ Add to Movies Watchlist" : p.discoverPreview ? "+ Add to Watchlist" : `+ Add to Google Sheet (Ongoing · Ep ${curEp})`}
             </button>`;
@@ -26732,7 +26724,6 @@
                   <button id="watch-popup-block-btn" type="button" class="ctrl-btn ${p.popupBlockEnabled ? "active" : ""}" title="Blocks new-tab popups and top redirects inside embedded players">
                     ${p.popupBlockEnabled ? "Popup Block: ON" : "Popup Block: OFF"}
                   </button>` : ""}
-                  <button id="watch-close-x" type="button" class="icon-btn" aria-label="Close">✕</button>
                 </div>
               </div>
 
@@ -26862,6 +26853,10 @@
                     ${(data?.available_audio_types || ["sub"])
                       .map((lang) => `<button type="button" class="pill-btn ${p.audioType === lang ? "active" : ""}" data-audio-lang="${lang}">${lang.toUpperCase()}</button>`)
                       .join("")}${window.OmniverseSprintModules?.OfflineManager?.renderPlayerAudioDlButtonHtml(p.title, curEp) || ""}
+                    <label class="watch-autoskip-label" title="Auto-Skip Intro / Outro">
+                      <input id="watch-autoskip-checkbox" type="checkbox" ${window.OmniverseSprintModules?.PlayerPro?.getAutoSkip?.() !== false ? "checked" : ""} />
+                      <span>Auto-Skip OP/ED</span>
+                    </label>
                   </div>
                 </div>
 
@@ -26869,7 +26864,6 @@
                   <div class="btn-group">
                     <button id="watch-prev-ep" type="button" class="btn-ghost" ${curEp <= 1 ? "disabled" : ""}>← Prev Ep</button>
                     <button id="watch-next-ep" type="button" class="btn-ghost" ${curEp >= totalEp ? "disabled" : ""}>Next Ep →</button>
-                    <button id="watch-fs-fallback" type="button" class="btn-ghost">Fullscreen</button>
                     <span id="player-plugin-utils-slot">${PlayerPlugins.collectHtml("onRenderUtilsExtras", pluginCtx)}</span>
                   </div>
 
@@ -26966,7 +26960,9 @@
                 if (slug) void this.applySelectedMatchSlug(slug);
               });
             });
-            document.getElementById("watch-fs-fallback")?.addEventListener("click", () => PlayerFullscreen.toggle());
+            document.getElementById("watch-autoskip-checkbox")?.addEventListener("change", (e) => {
+              window.OmniverseSprintModules?.PlayerPro?.setAutoSkip?.(Boolean(e.target?.checked));
+            });
             if (PlayerHelpers.isIOSWeb()) PlayerHelpers.bindIosEmbedChoice(document, state, this);
             document.getElementById("watch-reopen-top-btn")?.addEventListener("click", () => {
               const s = PlayerState.getActiveServer();

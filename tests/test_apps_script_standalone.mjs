@@ -1267,8 +1267,7 @@ test('Mobile header layout, 2-line card clamping, DetailModal, EpisodeListView, 
   ex.state.player.autoTrack85Enabled = false;
   ex.state.player.track85TriggeredEp = null;
   ex.SmartWatchTrackerPlugin.onTimeUpdate({ video: { currentTime: 86, duration: 100 } });
-  assert.ok(stageSlotEl.innerHTML.includes('stage-mark-ep-btn'));
-  assert.ok(stageSlotEl.innerHTML.includes('Mark Ep 13 Watched'));
+  assert.ok(!stageSlotEl.innerHTML.includes('stage-mark-ep-btn'), 'Manual Mark Watched prompt must stay suppressed');
 
   ex.state.player.episode = 14;
   ex.state.player.autoTrack85Enabled = true;
@@ -2235,14 +2234,14 @@ test('Resume episode resolver uses saved Ep 79/80 across Search, DetailModal, Co
   assert.equal(resolveCalls[0].slug, 'naruto-shippuden-g83');
   assert.equal(resolveCalls[0].episode, 79);
   assert.equal(ex.state.player.episode, 79);
-  assert.ok(playerContentEl.innerHTML.includes('✓ Mark Ep 79 Watched • Sheet: 79/500'));
+  assert.ok(!playerContentEl.innerHTML.includes('watch-mark-ep-btn'), 'Manual Mark Watched button must be absent');
 
   // 3. Switching to Ep 145 syncs epRangeStart (101-200) and saves Ep 145 to Sheet
   await ex.PlayerEngine.loadEpisode(145, 'sub', false);
   await new Promise((r) => setTimeout(r, 20));
   assert.equal(ex.state.player.epRangeStart, 101);
   assert.equal(ex.state.bootstrap.records[0].episode_watching_now, 145);
-  assert.ok(syncSlotEl.innerHTML.includes('✓ Mark Ep 145 Watched • Sheet: 145/500'));
+  assert.ok(!syncSlotEl.innerHTML.includes('watch-mark-ep-btn'), 'Manual Mark Watched button must remain absent');
 
   // 4. Error card renders "Wrong anime? Switch match" and selecting a candidate saves Col P permanently
   failNextResolve = true;
@@ -3483,27 +3482,34 @@ test('STEP 4 Feature 2: Auto-Watch marks episodes watched on open & finish behin
   };
   sandbox.window.document = sandbox.document;
   sandbox.window.google = sandbox.google;
-  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_2 = { AppConfig, AutoWatch, SmartWatchTrackerPlugin, PlayerEngine, state };`;
+  const code = `${extractCombinedInlineJs(html)}\n;this.__step4_2 = { AppConfig, AutoWatch, SmartWatchTrackerPlugin, PlayerEngine, applyRecordLocally, state };`;
   vm.runInNewContext(code, sandbox, { filename: 'Index.html' });
 
-  const { AppConfig, AutoWatch, SmartWatchTrackerPlugin, PlayerEngine, state } = sandbox.__step4_2;
+  const { AppConfig, AutoWatch, SmartWatchTrackerPlugin, PlayerEngine, applyRecordLocally, state } = sandbox.__step4_2;
   assert.equal(AppConfig.FEATURES.AUTO_WATCH, true);
   state.bootstrap = { records: sheetRecords.map((r) => ({ ...r })), kpis: {}, capacity: { used_slots: 1, total_slots: 69 } };
 
-  // 1. Opening Ep 4 auto-marks Ep 4 watched with an Undo toast button
+  // 1. Opening Ep 4 auto-marks Ep 4 watched silently (zero toast popup) while keeping AutoWatch.undoLast intact
   await PlayerEngine.open({ slug: 'solo-leveling-1', title: 'Solo Leveling', episode: 4 });
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(state.bootstrap.records[0].episode_watching_now, 4);
   const undoToast = toastNodes.find((t) => t.innerHTML.includes('toast-undo-btn') && t.innerHTML.includes('Ep 4/12'));
-  assert.ok(undoToast, 'Expected Undo toast after auto-marking opened episode');
+  assert.equal(undoToast, undefined, 'Auto-marking opened episode must be silent (no toast)');
+  assert.ok(AutoWatch._lastUndo && AutoWatch._lastUndo.name === 'Solo Leveling');
 
-  // Click Undo button on toast -> reverts Ep 4 back to Ep 3 in Sheet & local state
-  undoToast._undoBtn.dispatch('click');
+  // Undo via AutoWatch.undoLast -> reverts Ep 4 back to Ep 3 in Sheet & local state
+  await AutoWatch.undoLast({
+    state,
+    applyRecordLocally,
+    gasCall: (fn, args) => new Promise((res, rej) => makeRunner().withSuccessHandler(res).withFailureHandler(rej)[fn](...args)),
+    pushToast: () => {},
+    render: () => {},
+  });
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(state.bootstrap.records[0].episode_watching_now, 3);
   assert.equal(state.bootstrap.records[0].status, 'Ongoing');
 
-  // 2. Finishing final episode (onEnded on Ep 12) auto-marks Completed & Undo reverts back
+  // 2. Finishing final episode (onEnded on Ep 12) silently auto-marks Completed & Undo reverts back
   await PlayerEngine.loadEpisode(12, 'sub', false);
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(state.bootstrap.records[0].episode_watching_now, 12);
@@ -3511,10 +3517,15 @@ test('STEP 4 Feature 2: Auto-Watch marks episodes watched on open & finish behin
   SmartWatchTrackerPlugin.onEnded();
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(state.bootstrap.records[0].status, 'Completed');
-  // Undo via last toast button reverts Completed -> Ongoing
   const finishToast = toastNodes.find((t) => t.innerHTML.includes('Completed') && t._undoBtn);
-  assert.ok(finishToast);
-  finishToast._undoBtn.dispatch('click');
+  assert.equal(finishToast, undefined, 'Silent auto-complete must not emit a toast banner');
+  await AutoWatch.undoLast({
+    state,
+    applyRecordLocally,
+    gasCall: (fn, args) => new Promise((res, rej) => makeRunner().withSuccessHandler(res).withFailureHandler(rej)[fn](...args)),
+    pushToast: () => {},
+    render: () => {},
+  });
   await new Promise((r) => setTimeout(r, 25));
   assert.equal(state.bootstrap.records[0].status, 'Ongoing');
 
@@ -7985,7 +7996,7 @@ test('v1.3.4 player top-bar Proxy ON and Popup Block: ON strictly Admin-only on 
   const topbarSlice = html.slice(html.indexOf('const isAdm = state.currentUser?.role === "admin";'), html.indexOf('showProxyHint && isAdm') + 40);
   assert.ok(!/isIOS|isAndroid|standalone/i.test(topbarSlice), 'Must not have platform bypasses in player top-bar role gate');
   assert.ok(topbarSlice.includes('watch-proxy-btn') && topbarSlice.includes('watch-popup-block-btn'));
-  assert.ok(topbarSlice.includes('watch-close-x'));
+  assert.ok(!topbarSlice.includes('watch-close-x'));
 
   // Verify runtime behavior for both standard user and admin on Android & iOS
   const evaluate = (role, ua) => {
@@ -7993,12 +8004,11 @@ test('v1.3.4 player top-bar Proxy ON and Popup Block: ON strictly Admin-only on 
     const isProxy = true;
     const p = { title: 'Test', popupBlockEnabled: true };
     void ua;
-    return `${isAdm ? `<button id="watch-proxy-btn">${isProxy ? 'Proxy ON' : 'Proxy OFF'}</button><button id="watch-popup-block-btn">${p.popupBlockEnabled ? 'Popup Block: ON' : 'Popup Block: OFF'}</button>` : ''}<button id="watch-close-x">✕</button>`;
+    return `${isAdm ? `<button id="watch-proxy-btn">${isProxy ? 'Proxy ON' : 'Proxy OFF'}</button><button id="watch-popup-block-btn">${p.popupBlockEnabled ? 'Popup Block: ON' : 'Popup Block: OFF'}</button>` : ''}`;
   };
   for (const ua of ['Android', 'iPhone Safari PWA']) {
     const userHtml = evaluate('user', ua);
     assert.ok(!userHtml.includes('Proxy ON') && !userHtml.includes('Popup Block: ON'), `Standard user on ${ua} must not see admin pills`);
-    assert.ok(userHtml.includes('watch-close-x'));
     const adminHtml = evaluate('admin', ua);
     assert.ok(adminHtml.includes('Proxy ON') && adminHtml.includes('Popup Block: ON'), `Admin on ${ua} must see both pills`);
   }
@@ -9748,6 +9758,54 @@ test('v1.4.27 Streamlined player bar, removed overlay X, Subtitles / CC sub-popu
   assert.ok(html.includes('<span>Subtitles / CC</span>'));
   assert.ok(html.includes('data-pp-sub-idx="-1"'));
   assert.ok(capHtml !== undefined);
+});
+
+test('v1.4.28 Watch screen cleanup: no header X / action Fullscreen / Mark Watched, Auto-Skip checkbox & silent auto-complete', () => {
+  const html = fs.readFileSync(INDEX_HTML_PATH, 'utf8');
+  const mobileHtml = fs.readFileSync(path.join(ROOT, 'mobile', 'www', 'index.html'), 'utf8');
+
+  // (a) Removed header X, action-row Fullscreen, manual Mark Watched button & fullscreen Auto-Skip toggle
+  [
+    'id="watch-close-x"',
+    'id="watch-fs-fallback"',
+    'id="watch-mark-ep-btn"',
+    'id="pp-btn-autoskip"',
+  ].forEach((removed) => {
+    assert.ok(!html.includes(removed), `Removed watch control must be absent from Index.html: ${removed}`);
+    assert.ok(!mobileHtml.includes(removed), `Removed watch control must be absent from mobile/www/index.html: ${removed}`);
+  });
+
+  // (b) Left ← back button & Auto-Skip OP/ED checkbox exist on watch page
+  assert.ok(html.includes('id="watch-close-btn"'));
+  assert.ok(html.includes('id="watch-autoskip-checkbox"'));
+  assert.ok(mobileHtml.includes('id="watch-autoskip-checkbox"'));
+  assert.ok(html.includes('Auto-Skip OP/ED'));
+
+  // (c) AutoWatch.notifyAfterPersist with autoTriggered: true emits ZERO toast/banner popup
+  const coreMatch = html.match(/<script\s+id="omniverse-core-modules"[^>]*>([\s\S]*?)<\/script>/i);
+  const toasts = [];
+  const cWin = {
+    document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {} },
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+    navigator: { onLine: true },
+    addEventListener() {},
+  };
+  cWin.window = cWin;
+  vm.runInNewContext(coreMatch[1], {
+    window: cWin, document: cWin.document, localStorage: cWin.localStorage, navigator: cWin.navigator,
+    console, Date, Math, JSON, URL, Promise, Set, Map, Array, Object, String, Number, Boolean, RegExp, Error,
+    setTimeout, clearTimeout, setInterval: () => 1, clearInterval, encodeURIComponent, decodeURIComponent, parseInt, parseFloat, isNaN, isFinite,
+  });
+  cWin.OmniverseModules.AutoWatch.notifyAfterPersist(
+    {
+      kind: 'update',
+      autoTriggered: true,
+      prev: { ep: 1, total: 12, status: 'Ongoing' },
+      record: { row_number: 10, name: 'Test Anime', episode_watching_now: 2, episodes_in_season: 12, status: 'Ongoing' },
+    },
+    { pushToast: (k, m) => toasts.push({ k, m }) }
+  );
+  assert.equal(toasts.length, 0, 'Silent auto-complete must emit ZERO toast/banner popups');
 });
 
 

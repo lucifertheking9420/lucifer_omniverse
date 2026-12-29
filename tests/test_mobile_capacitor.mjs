@@ -931,7 +931,7 @@ test('Status bar inset sync (--status-bar-height / --safe-top) clears headers, b
     assert.ok(mobileHtml.includes(token), `Expected safe-top CSS token in mobile/www/index.html: ${token}`);
   });
   assert.ok(!mobileHtml.includes('margin: 0 -14px;'), 'watch-topbar must not use negative horizontal margins that clip on mobile');
-  assert.ok(mobileHtml.includes('.watch-topbar-actions #watch-close-x'), 'close button should stay pinned right without flex-end left clipping');
+  assert.ok(!mobileHtml.includes('id="watch-close-x"'), 'redundant header X close button must be removed');
 
   // Verify consistent debug keystore step in APK workflow & direct-to-phone script
   const apkWf = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'build-android-apk.yml'), 'utf8');
